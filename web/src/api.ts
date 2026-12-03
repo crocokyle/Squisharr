@@ -74,6 +74,13 @@ export interface QueueBucketStats {
   estimated_sec_eta: number;
 }
 
+export interface JobStatusCounts {
+  queue: number;
+  active: number;
+  success: number;
+  failures: number;
+}
+
 export interface DashboardStats {
   throughput: ThroughputPoint[];
   queue_buckets: QueueBucketStats[];
@@ -82,6 +89,7 @@ export interface DashboardStats {
   total_completed_count: number;
   workers: WorkerCounts;
   test_running?: boolean;
+  job_counts?: JobStatusCounts;
 }
 
 async function req<T>(url: string, init?: RequestInit): Promise<T> {

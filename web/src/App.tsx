@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Activity, Sliders, LogOut, Lock, FlaskConical } from 'lucide-react';
-import { api, AuthStatus } from './api';
+import { api, AuthStatus, JobStatusCounts } from './api';
 import { Dashboard } from './components/Dashboard';
 import { ActiveJobsCard, JobTabsCard } from './components/JobsView';
 import { SetupWizard } from './components/SetupWizard';
@@ -31,6 +31,7 @@ export default function App() {
   const [tab, setTab] = useState<NavTab>(() => tabFromPath(window.location.pathname));
   const [historyTarget, setHistoryTarget] = useState<{ id: number; path: string; mode: 'live' | 'test' } | null>(null);
   const [workersPaused, setWorkersPaused] = useState<boolean>(false);
+  const [liveJobCounts, setLiveJobCounts] = useState<JobStatusCounts | undefined>();
 
   const navigate = (next: NavTab) => {
     setTab(next);
@@ -160,9 +161,9 @@ export default function App() {
       <main className="mx-auto max-w-7xl px-6 py-6">
         {tab === 'dashboard' && (
           <div className="space-y-6">
-            <Dashboard />
+            <Dashboard onStats={(s) => { if (s.job_counts) setLiveJobCounts(s.job_counts); }} />
             <ActiveJobsCard onOpenHistory={(id, path) => openHistory(id, path, 'live')} />
-            <JobTabsCard onOpenHistory={(id, path) => openHistory(id, path, 'live')} />
+            <JobTabsCard counts={liveJobCounts} onOpenHistory={(id, path) => openHistory(id, path, 'live')} />
           </div>
         )}
         {tab === 'setup' && <SetupWizard />}

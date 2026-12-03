@@ -529,6 +529,7 @@ func (s *Server) handleDashboardStatsForMode(isTest bool) http.HandlerFunc {
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 			return
 		}
+		jobCounts, _ := s.store.GetJobStatusCounts(isTest)
 		var workers any
 		testRunning := false
 		if isTest {
@@ -558,6 +559,7 @@ func (s *Server) handleDashboardStatsForMode(isTest bool) http.HandlerFunc {
 			"total_completed_count": completedCount,
 			"workers":               workers,
 			"test_running":          testRunning,
+			"job_counts":            jobCounts,
 		})
 	}
 }

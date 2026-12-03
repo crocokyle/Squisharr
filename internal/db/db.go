@@ -581,7 +581,7 @@ func (d *DB) ListEnrichedJobsByStatus(status JobStatus, isTest bool, limit int) 
 		FROM jobs j
 		JOIN media_files m ON m.id = j.file_id
 		WHERE j.status = ? AND j.is_test = ?
-		ORDER BY j.queued_at DESC, j.rowid DESC
+		ORDER BY COALESCE(j.finished_at, j.queued_at) DESC, j.rowid DESC
 		LIMIT ?`,
 		string(status), boolToInt(isTest), limit,
 	)
@@ -835,6 +835,42 @@ func (d *DB) SaveWorkerSettings(isTest bool, gpu, cpu, io int) error {
 		key, string(payload),
 	)
 	return err
+}
+
+// GetJobStatusCounts returns total counts per UI tab (queue, active, success, failures) for live or test mode.
+func (d *DB) GetJobStatusCounts(isTest bool) (map[string]int, error) {
+	counts := map[string]int{
+		"queue":    0,
+		"active":   0,
+		"success":  0,
+		"failures": 0,
+	}
+	rows, err := d.sql.Query(
+		`SELECT status, COUNT(*) FROM jobs WHERE is_test = ? GROUP BY status`,
+		boolToInt(isTest),
+	)
+	if err != nil {
+		return counts, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var st string
+		var cnt int
+		if err := rows.Scan(&st, &cnt); err != nil {
+			return counts, err
+		}
+		switch JobStatus(st) {
+		case JobStatusQueued:
+			counts["queue"] = cnt
+		case JobStatusRunning:
+			counts["active"] = cnt
+		case JobStatusSuccess:
+			counts["success"] = cnt
+		case JobStatusFailed:
+			counts["failures"] = cnt
+		}
+	}
+	return counts, rows.Err()
 }
 
 // GetTotalSpaceSaved returns the net total bytes saved across completed jobs for the given mode

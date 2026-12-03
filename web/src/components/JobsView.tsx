@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { RotateCcw, EyeOff, History, XCircle, Cpu, Zap, ArrowUp, ArrowDown, ArrowUpDown } from 'lucide-react';
-import { api, EnrichedJob, formatBytes, formatDurationSec } from '../api';
+import { api, EnrichedJob, formatBytes, formatDurationSec, JobStatusCounts } from '../api';
 
 interface TableProps {
   tab: 'queue' | 'active' | 'success' | 'failures';
@@ -136,9 +136,11 @@ type SortKey = 'file' | 'tasks' | 'progress' | 'eta' | 'status' | 'original' | '
 function JobTable({ tab, mode = 'live', refreshKey = 0, onOpenHistory }: TableProps) {
   const [jobs, setJobs] = useState<EnrichedJob[]>([]);
   const [loading, setLoading] = useState(true);
+  const [pageIndex, setPageIndex] = useState(0);
   const [sortKey, setSortKey] = useState<SortKey | null>(null);
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('asc');
   const fetchSeqRef = useRef(0);
+  const pageSize = 50;
 
   const toggleSort = (key: SortKey) => {
     if (sortKey === key) {
@@ -206,6 +208,7 @@ function JobTable({ tab, mode = 'live', refreshKey = 0, onOpenHistory }: TablePr
   };
 
   useEffect(() => {
+    setPageIndex(0);
     load(true);
     const timer = setInterval(() => {
       load(false);
@@ -235,6 +238,13 @@ function JobTable({ tab, mode = 'live', refreshKey = 0, onOpenHistory }: TablePr
     await api.ignoreJob(id);
     load(false);
   };
+
+  const totalPages = Math.max(1, Math.ceil(sortedJobs.length / pageSize));
+  const safePage = Math.min(pageIndex, totalPages - 1);
+  const pagedJobs = useMemo(
+    () => sortedJobs.slice(safePage * pageSize, (safePage + 1) * pageSize),
+    [sortedJobs, safePage],
+  );
 
   if (loading) {
     return <div className="p-6 text-sm text-neutral-400">Loading...</div>;
@@ -280,7 +290,7 @@ function JobTable({ tab, mode = 'live', refreshKey = 0, onOpenHistory }: TablePr
           </tr>
         </thead>
         <tbody className="divide-y divide-neutral-800/60">
-          {sortedJobs.map((job) => {
+          {pagedJobs.map((job) => {
             const workerRowClass =
               tab === 'active'
                 ? job.worker_type === 'gpu'
@@ -318,7 +328,7 @@ function JobTable({ tab, mode = 'live', refreshKey = 0, onOpenHistory }: TablePr
                   <span className="truncate">{job.file_path}</span>
                 </div>
               </td>
-              <td className="px-4 py-3 text-xs">
+              <td className="min-w-[160px] px-4 py-3 text-xs">
                 <div className="flex flex-wrap items-center gap-1.5">
                   {getWorkerCriteriaBadges(job).map((badge, idx) => {
                     const toneClass =
@@ -390,7 +400,7 @@ function JobTable({ tab, mode = 'live', refreshKey = 0, onOpenHistory }: TablePr
                 </td>
               )}
               {tab !== 'active' && (
-                <td className="px-4 py-3 text-xs text-neutral-400">
+                <td className="whitespace-nowrap px-4 py-3 text-xs text-neutral-400">
                   {new Date(job.finished_at || job.queued_at).toLocaleString()}
                 </td>
               )}
@@ -439,6 +449,34 @@ function JobTable({ tab, mode = 'live', refreshKey = 0, onOpenHistory }: TablePr
           })}
         </tbody>
       </table>
+      {totalPages > 1 && (
+        <div className="flex items-center justify-between border-t border-neutral-800/80 px-4 py-2.5 text-xs text-neutral-400">
+          <span>
+            Showing {safePage * pageSize + 1}–{Math.min((safePage + 1) * pageSize, sortedJobs.length)} of {sortedJobs.length}
+          </span>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              disabled={safePage === 0}
+              onClick={() => setPageIndex((p) => Math.max(0, p - 1))}
+              className="rounded-md border border-neutral-800 bg-black px-2.5 py-1 text-neutral-300 hover:bg-neutral-900 disabled:opacity-40"
+            >
+              Prev
+            </button>
+            <span>
+              Page {safePage + 1} / {totalPages}
+            </span>
+            <button
+              type="button"
+              disabled={safePage >= totalPages - 1}
+              onClick={() => setPageIndex((p) => Math.min(totalPages - 1, p + 1))}
+              className="rounded-md border border-neutral-800 bg-black px-2.5 py-1 text-neutral-300 hover:bg-neutral-900 disabled:opacity-40"
+            >
+              Next
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
@@ -478,10 +516,12 @@ export function ActiveJobsCard({
 export function JobTabsCard({
   mode = 'live',
   refreshKey = 0,
+  counts,
   onOpenHistory,
 }: {
   mode?: 'live' | 'test';
   refreshKey?: number;
+  counts?: JobStatusCounts;
   onOpenHistory: (fileId: number, filePath: string) => void;
 }) {
   const [subTab, setSubTab] = useState<'queue' | 'success' | 'failures'>('queue');
@@ -497,20 +537,29 @@ export function JobTabsCard({
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-neutral-800/80 px-5 py-3">
         <div className="inline-flex rounded-lg border border-neutral-800 bg-black p-0.5 text-xs">
           {([
-            { id: 'queue', label: mode === 'test' ? 'Test Queue' : 'Queue' },
-            { id: 'success', label: mode === 'test' ? 'Test Success' : 'Success' },
-            { id: 'failures', label: mode === 'test' ? 'Test Failures' : 'Failures' },
-          ] as const).map(({ id, label }) => (
+            { id: 'queue', label: mode === 'test' ? 'Test Queue' : 'Queue', count: counts?.queue },
+            { id: 'success', label: mode === 'test' ? 'Test Success' : 'Success', count: counts?.success },
+            { id: 'failures', label: mode === 'test' ? 'Test Failures' : 'Failures', count: counts?.failures },
+          ] as const).map(({ id, label, count }) => (
             <button
               key={id}
               onClick={() => setSubTab(id)}
-              className={`rounded-md px-3 py-1.5 font-medium transition-colors ${
+              className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 font-medium transition-colors ${
                 subTab === id
                   ? 'bg-sky-500/20 text-sky-300'
                   : 'text-neutral-400 hover:text-neutral-200'
               }`}
             >
-              {label}
+              <span>{label}</span>
+              {typeof count === 'number' && (
+                <span className={`rounded-full px-1.5 py-0.5 font-mono text-[10px] ${
+                  id === 'failures' && count > 0
+                    ? 'bg-rose-500/20 text-rose-300'
+                    : 'bg-neutral-800 text-neutral-400'
+                }`}>
+                  {count}
+                </span>
+              )}
             </button>
           ))}
         </div>

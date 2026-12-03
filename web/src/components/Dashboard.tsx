@@ -14,15 +14,21 @@ import { api, DashboardStats, formatBytes, formatDurationSec, WorkerCounts } fro
 interface DashboardProps {
   mode?: 'live' | 'test';
   refreshKey?: number;
+  onStats?: (stats: DashboardStats) => void;
 }
 
-export function Dashboard({ mode = 'live', refreshKey = 0 }: DashboardProps) {
+export function Dashboard({ mode = 'live', refreshKey = 0, onStats }: DashboardProps) {
   const [granularity, setGranularity] = useState<'minute' | 'hourly' | 'daily' | 'weekly'>('minute');
   const [showSavedGB, setShowSavedGB] = useState(true);
   const [stats, setStats] = useState<DashboardStats | null>(null);
 
   const load = () => {
-    api.dashboardStats(granularity, mode).then(setStats).catch(() => {});
+    api.dashboardStats(granularity, mode)
+      .then((s) => {
+        setStats(s);
+        onStats?.(s);
+      })
+      .catch(() => {});
   };
 
   useEffect(() => {
@@ -83,13 +89,15 @@ export function Dashboard({ mode = 'live', refreshKey = 0 }: DashboardProps) {
           const bucket = stats?.queue_buckets.find((b) => b.worker_type === key);
           return (
             <div key={key} className="rounded-xl border border-neutral-800/80 bg-neutral-950 p-4">
-              <div className="flex items-center justify-between">
-                <span className="flex items-center gap-2 text-xs font-medium uppercase text-neutral-400">
-                  <Icon className={`h-4 w-4 ${color}`} /> {label}
+              <div className="flex items-center justify-between gap-2">
+                <span className="flex items-center gap-2 whitespace-nowrap text-xs font-medium uppercase text-neutral-400">
+                  <Icon className={`h-4 w-4 shrink-0 ${color}`} /> {label}
                 </span>
                 <div className="flex items-center gap-1.5">
                   <button
                     onClick={() => adjustWorker(key, -1)}
+                    aria-label={`Decrease ${label}`}
+                    title={`Decrease ${label}`}
                     className="rounded-md border border-neutral-800 bg-black p-1 text-neutral-300 hover:bg-neutral-900"
                   >
                     <Minus className="h-3.5 w-3.5" />
@@ -99,6 +107,8 @@ export function Dashboard({ mode = 'live', refreshKey = 0 }: DashboardProps) {
                   </span>
                   <button
                     onClick={() => adjustWorker(key, 1)}
+                    aria-label={`Increase ${label}`}
+                    title={`Increase ${label}`}
                     className="rounded-md border border-neutral-800 bg-black p-1 text-neutral-300 hover:bg-neutral-900"
                   >
                     <Plus className="h-3.5 w-3.5" />
@@ -120,8 +130,10 @@ export function Dashboard({ mode = 'live', refreshKey = 0 }: DashboardProps) {
             <p className="text-xs text-neutral-400">Completed files and storage space saved over time</p>
           </div>
           <div className="flex items-center gap-3">
-            <label className="flex items-center gap-2 text-xs text-neutral-300">
+            <label htmlFor={`overlay-saved-${mode}`} className="flex items-center gap-2 text-xs text-neutral-300">
               <input
+                id={`overlay-saved-${mode}`}
+                name={`overlay-saved-${mode}`}
                 type="checkbox"
                 checked={showSavedGB}
                 onChange={(e) => setShowSavedGB(e.target.checked)}

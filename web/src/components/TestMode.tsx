@@ -17,6 +17,7 @@ export function TestMode({ onOpenHistory }: Props) {
   const [seenIds, setSeenIds] = useState<number[]>([]);
   const [sigStats, setSigStats] = useState<{ unique_signatures: number; probed_files: number } | null>(null);
   const [running, setRunning] = useState(false);
+  const [jobCounts, setJobCounts] = useState<{ queue: number; active: number; success: number; failures: number } | undefined>();
   const [refreshKey, setRefreshKey] = useState(0);
   const [statusMsg, setStatusMsg] = useState('');
   const [errMsg, setErrMsg] = useState('');
@@ -37,14 +38,6 @@ export function TestMode({ onOpenHistory }: Props) {
     }
     api.testModeSignatures(libraryId).then(setSigStats).catch(() => setSigStats(null));
   }, [libraryId]);
-
-  useEffect(() => {
-    api.dashboardStats('daily', 'test').then((s) => setRunning(Boolean(s.test_running))).catch(() => {});
-    const timer = setInterval(() => {
-      api.dashboardStats('daily', 'test').then((s) => setRunning(Boolean(s.test_running))).catch(() => {});
-    }, 1500);
-    return () => clearInterval(timer);
-  }, []);
 
   const runBatch = async (excludeIds: number[]) => {
     if (!libraryId || !outputDir) return;
@@ -102,21 +95,21 @@ export function TestMode({ onOpenHistory }: Props) {
         </div>
 
         <div className="mt-4 grid gap-3 sm:grid-cols-3">
-          <label className="text-xs text-neutral-300">
+          <label htmlFor="test-library" className="text-xs text-neutral-300">
             Library
-            <select value={libraryId} onChange={(e) => { setLibraryId(Number(e.target.value)); setSeenIds([]); }} className="mt-1 w-full rounded-lg border border-neutral-800 bg-black px-3 py-2 text-sm text-white">
+            <select id="test-library" name="test-library" value={libraryId} onChange={(e) => { setLibraryId(Number(e.target.value)); setSeenIds([]); }} className="mt-1 w-full rounded-lg border border-neutral-800 bg-black px-3 py-2 text-sm text-white">
               {libraries.map((l) => <option key={l.id} value={l.id}>{l.name}</option>)}
             </select>
           </label>
-          <label className="text-xs text-neutral-300">
+          <label htmlFor="test-profile" className="text-xs text-neutral-300">
             Target Profile
-            <select value={profileId} onChange={(e) => setProfileId(Number(e.target.value))} className="mt-1 w-full rounded-lg border border-neutral-800 bg-black px-3 py-2 text-sm text-white">
+            <select id="test-profile" name="test-profile" value={profileId} onChange={(e) => setProfileId(Number(e.target.value))} className="mt-1 w-full rounded-lg border border-neutral-800 bg-black px-3 py-2 text-sm text-white">
               {profiles.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
             </select>
           </label>
-          <label className="text-xs text-neutral-300">
+          <label htmlFor="test-output-dir" className="text-xs text-neutral-300">
             Custom Output Folder
-            <input value={outputDir} onChange={(e) => setOutputDir(e.target.value)} className="mt-1 w-full rounded-lg border border-neutral-800 bg-black px-3 py-2 text-sm text-white" />
+            <input id="test-output-dir" name="test-output-dir" value={outputDir} onChange={(e) => setOutputDir(e.target.value)} className="mt-1 w-full rounded-lg border border-neutral-800 bg-black px-3 py-2 text-sm text-white" />
           </label>
         </div>
 
@@ -163,9 +156,16 @@ export function TestMode({ onOpenHistory }: Props) {
         </div>
       </div>
 
-      <Dashboard mode="test" refreshKey={refreshKey} />
+      <Dashboard
+        mode="test"
+        refreshKey={refreshKey}
+        onStats={(s) => {
+          setRunning(Boolean(s.test_running));
+          if (s.job_counts) setJobCounts(s.job_counts);
+        }}
+      />
       <ActiveJobsCard mode="test" refreshKey={refreshKey} onOpenHistory={onOpenHistory} />
-      <JobTabsCard mode="test" refreshKey={refreshKey} onOpenHistory={onOpenHistory} />
+      <JobTabsCard mode="test" refreshKey={refreshKey} counts={jobCounts} onOpenHistory={onOpenHistory} />
     </div>
   );
 }

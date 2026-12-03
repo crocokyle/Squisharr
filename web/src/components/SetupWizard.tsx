@@ -160,6 +160,8 @@ export function SetupWizard() {
   // Profile editor state (editingId === null -> creating new profile)
   const [showProfileEditor, setShowProfileEditor] = useState(false);
   const [editingProfileId, setEditingProfileId] = useState<number | null>(null);
+  const [renamingProfileId, setRenamingProfileId] = useState<number | null>(null);
+  const [renameDraft, setRenameDraft] = useState('');
   const [profName, setProfName] = useState('Default HEVC 1080p');
   const [container, setContainer] = useState('mkv');
   const [stripMetadata, setStripMetadata] = useState(false);
@@ -351,15 +353,25 @@ export function SetupWizard() {
     }
   };
 
-  const handleRenameProfile = async (p: TargetProfile) => {
-    const nextName = window.prompt('Rename profile:', p.name);
-    if (!nextName || !nextName.trim() || nextName.trim() === p.name) return;
+  const startRenameProfile = (p: TargetProfile) => {
+    setRenamingProfileId(p.id);
+    setRenameDraft(p.name);
+    setErrMsg('');
+  };
+
+  const submitRenameProfile = async (p: TargetProfile) => {
+    const trimmed = renameDraft.trim();
+    if (!trimmed || trimmed === p.name) {
+      setRenamingProfileId(null);
+      return;
+    }
     setErrMsg('');
     try {
-      const updated = await api.updateProfile(p.id, nextName.trim());
+      const updated = await api.updateProfile(p.id, trimmed);
       if (editingProfileId === p.id) {
         setProfName(updated.name);
       }
+      setRenamingProfileId(null);
       setStatusMsg(`Renamed profile to "${updated.name}"`);
       await load();
     } catch (err) {
@@ -449,35 +461,74 @@ export function SetupWizard() {
                   editingProfileId === p.id ? 'border-sky-500/50 bg-sky-500/5' : 'border-neutral-800 bg-black'
                 }`}
               >
-                <div>
-                  <div className="text-sm font-medium text-white">
-                    {p.name} <span className="ml-1 text-xs font-normal text-neutral-500">v{p.version}</span>
+                {renamingProfileId === p.id ? (
+                  <div className="flex flex-1 flex-wrap items-center gap-2">
+                    <input
+                      id={`rename-profile-${p.id}`}
+                      name={`rename-profile-${p.id}`}
+                      aria-label="New profile name"
+                      value={renameDraft}
+                      onChange={(e) => setRenameDraft(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          void submitRenameProfile(p);
+                        } else if (e.key === 'Escape') {
+                          setRenamingProfileId(null);
+                        }
+                      }}
+                      className="min-w-[160px] flex-1 rounded-md border border-neutral-700 bg-neutral-950 px-2.5 py-1 text-sm text-white"
+                      autoFocus
+                    />
+                    <button
+                      type="button"
+                      onClick={() => submitRenameProfile(p)}
+                      className="rounded-md bg-sky-500 px-2.5 py-1 text-xs font-medium text-slate-950 hover:bg-sky-400"
+                    >
+                      Save
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setRenamingProfileId(null)}
+                      className="rounded-md bg-neutral-800 px-2.5 py-1 text-xs text-neutral-300 hover:bg-neutral-700"
+                    >
+                      Cancel
+                    </button>
                   </div>
-                </div>
-                <div className="flex items-center gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => handleRenameProfile(p)}
-                    className="rounded-md bg-neutral-800 px-2.5 py-1 text-xs text-neutral-300 hover:bg-neutral-700"
-                  >
-                    Rename
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => loadProfileIntoEditor(p)}
-                    className="inline-flex items-center gap-1 rounded-md bg-sky-500/15 px-2.5 py-1 text-xs text-sky-300 hover:bg-sky-500/25"
-                  >
-                    <Pencil className="h-3 w-3" /> Edit
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleDeleteProfile(p)}
-                    className="inline-flex items-center gap-1 rounded-md bg-rose-500/15 px-2.5 py-1 text-xs text-rose-300 hover:bg-rose-500/25"
-                    title="Delete Profile"
-                  >
-                    <Trash2 className="h-3 w-3" />
-                  </button>
-                </div>
+                ) : (
+                  <>
+                    <div>
+                      <div className="text-sm font-medium text-white">
+                        {p.name} <span className="ml-1 text-xs font-normal text-neutral-500">v{p.version}</span>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => startRenameProfile(p)}
+                        className="rounded-md bg-neutral-800 px-2.5 py-1 text-xs text-neutral-300 hover:bg-neutral-700"
+                      >
+                        Rename
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => loadProfileIntoEditor(p)}
+                        className="inline-flex items-center gap-1 rounded-md bg-sky-500/15 px-2.5 py-1 text-xs text-sky-300 hover:bg-sky-500/25"
+                      >
+                        <Pencil className="h-3 w-3" /> Edit
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteProfile(p)}
+                        className="inline-flex items-center gap-1 rounded-md bg-rose-500/15 px-2.5 py-1 text-xs text-rose-300 hover:bg-rose-500/25"
+                        title="Delete Profile"
+                        aria-label={`Delete ${p.name}`}
+                      >
+                        <Trash2 className="h-3 w-3" />
+                      </button>
+                    </div>
+                  </>
+                )}
               </div>
             ))}
           </div>
@@ -619,7 +670,7 @@ export function SetupWizard() {
               </label>
               <label className="text-xs text-neutral-300">
                 Max Bitrate (kbps, optional)
-                <input type="number" min={100} placeholder="Unlimited" value={maxBitrateKbps} onChange={(e) => setMaxBitrateKbps(e.target.value)} className="mt-1 w-full rounded-lg border border-neutral-800 bg-black px-3 py-2 text-sm text-white" />
+                <input id="profile-max-bitrate" name="profile-max-bitrate" type="number" min={100} max={200000} placeholder="Unlimited" value={maxBitrateKbps} onChange={(e) => setMaxBitrateKbps(e.target.value)} className="mt-1 w-full rounded-lg border border-neutral-800 bg-black px-3 py-2 text-sm text-white" />
               </label>
             </div>
             <label className="flex items-center gap-2 text-xs text-neutral-300">
@@ -735,18 +786,22 @@ export function SetupWizard() {
         <form onSubmit={handleCreateLibrary} className="space-y-4 rounded-xl border border-neutral-800/80 bg-neutral-950 p-5">
           <h2 className="text-base font-semibold text-white">Add Library</h2>
           <div className="grid gap-3 sm:grid-cols-2">
-            <label className="text-xs text-neutral-300">
+            <label htmlFor="add-lib-name" className="text-xs text-neutral-300">
               Library Name
               <input
+                id="add-lib-name"
+                name="add-lib-name"
                 placeholder="e.g. Movies"
                 value={libName}
                 onChange={(e) => setLibName(e.target.value)}
                 className="mt-1 w-full rounded-lg border border-neutral-800 bg-black px-3 py-2 text-sm text-white"
               />
             </label>
-            <label className="text-xs text-neutral-300">
+            <label htmlFor="add-lib-profile" className="text-xs text-neutral-300">
               Target Profile
               <select
+                id="add-lib-profile"
+                name="add-lib-profile"
                 value={selectedProfileId}
                 onChange={(e) => setSelectedProfileId(Number(e.target.value))}
                 className="mt-1 w-full rounded-lg border border-neutral-800 bg-black px-3 py-2 text-sm text-white"
@@ -755,9 +810,11 @@ export function SetupWizard() {
               </select>
             </label>
           </div>
-          <label className="block text-xs text-neutral-300">
-            Root Path(s) (comma-separated)
+          <label htmlFor="add-lib-paths" className="block text-xs text-neutral-300">
+            Root Paths (comma-separated)
             <input
+              id="add-lib-paths"
+              name="add-lib-paths"
               placeholder="/media/movies"
               value={libPath}
               onChange={(e) => setLibPath(e.target.value)}

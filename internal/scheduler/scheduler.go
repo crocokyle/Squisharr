@@ -180,11 +180,12 @@ func (s *Scheduler) EnqueueLibrary(lib db.Library) (int, error) {
 		}
 
 		diffBytes, _ := json.Marshal(diff.Tasks)
-		tempOut := filepath.Join(s.cfg.CacheDir, fmt.Sprintf("%s.squisharr.tmp.%s", uuid.NewString(), diff.TargetContainer))
+		jobID := uuid.NewString()
+		tempOut := filepath.Join(s.cfg.CacheDir, fmt.Sprintf("%s.squisharr.tmp.%s", jobID, diff.TargetContainer))
 		compiled := compiler.Compile(diff, spec, &probe, s.encoder, mf.Path, tempOut)
 
 		job := &db.Job{
-			ID:                uuid.NewString(),
+			ID:                jobID,
 			FileID:            mf.ID,
 			LibraryID:         lib.ID,
 			NodeID:            "local",
