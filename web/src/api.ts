@@ -100,8 +100,8 @@ export const api = {
     req<DashboardStats>(`/api/dashboard/stats?granularity=${encodeURIComponent(granularity)}`),
   setWorkers: (counts: WorkerCounts) =>
     req<WorkerCounts>('/api/workers', { method: 'PUT', body: JSON.stringify(counts) }),
-  jobsByTab: (tab: 'queue' | 'active' | 'success' | 'failures') =>
-    req<EnrichedJob[]>(`/api/jobs/${tab}`),
+  jobsByTab: (tab: 'queue' | 'active' | 'success' | 'failures', mode: 'live' | 'test' = 'live') =>
+    req<EnrichedJob[]>(mode === 'test' ? `/api/test-mode/jobs/${tab}` : `/api/jobs/${tab}`),
   retryJob: (id: string) => req(`/api/jobs/${id}/retry`, { method: 'POST' }),
   ignoreJob: (id: string) => req(`/api/jobs/${id}/ignore`, { method: 'POST' }),
   fileHistory: (fileId: number) => req<Job[]>(`/api/files/${fileId}/history`),
@@ -129,10 +129,11 @@ export const api = {
     output_dir: string;
     exclude_file_ids: number[];
   }) =>
-    req<{ samples: TestSampleResult[]; selected_file_ids: number[]; unique_signatures: number }>('/api/test-mode/run', {
+    req<{ queued: number; selected_file_ids: number[]; unique_signatures: number }>('/api/test-mode/run', {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
+  clearTestJobs: () => req('/api/test-mode/clear', { method: 'POST' }),
 };
 
 export interface TestSampleResult {

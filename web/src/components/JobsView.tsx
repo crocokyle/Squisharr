@@ -4,28 +4,30 @@ import { api, EnrichedJob, formatBytes } from '../api';
 
 interface TableProps {
   tab: 'queue' | 'active' | 'success' | 'failures';
+  mode?: 'live' | 'test';
+  refreshKey?: number;
   onOpenHistory: (fileId: number, filePath: string) => void;
 }
 
-function JobTable({ tab, onOpenHistory }: TableProps) {
+function JobTable({ tab, mode = 'live', refreshKey = 0, onOpenHistory }: TableProps) {
   const [jobs, setJobs] = useState<EnrichedJob[]>([]);
   const [loading, setLoading] = useState(true);
 
   const load = () => {
     setLoading(true);
-    api.jobsByTab(tab)
+    api.jobsByTab(tab, mode)
       .then(setJobs)
       .finally(() => setLoading(false));
   };
 
   useEffect(() => {
     load();
-    if (tab !== 'active') return;
+    if (tab !== 'active' && mode !== 'test') return;
     const timer = setInterval(() => {
-      api.jobsByTab('active').then(setJobs).catch(() => {});
+      api.jobsByTab(tab, mode).then(setJobs).catch(() => {});
     }, 2000);
     return () => clearInterval(timer);
-  }, [tab]);
+  }, [tab, mode, refreshKey]);
 
   const handleRetry = async (e: React.MouseEvent, id: string) => {
     e.stopPropagation();
@@ -129,18 +131,36 @@ function JobTable({ tab, onOpenHistory }: TableProps) {
   );
 }
 
-export function ActiveJobsCard({ onOpenHistory }: { onOpenHistory: (fileId: number, filePath: string) => void }) {
+export function ActiveJobsCard({
+  mode = 'live',
+  refreshKey = 0,
+  onOpenHistory,
+}: {
+  mode?: 'live' | 'test';
+  refreshKey?: number;
+  onOpenHistory: (fileId: number, filePath: string) => void;
+}) {
   return (
     <div className="rounded-xl border border-neutral-800/80 bg-neutral-950 overflow-hidden">
       <div className="flex items-center justify-between border-b border-neutral-800/80 px-5 py-3.5">
-        <h2 className="text-sm font-semibold uppercase tracking-wider text-neutral-300">Active Transcodes</h2>
+        <h2 className="text-sm font-semibold uppercase tracking-wider text-neutral-300">
+          {mode === 'test' ? 'Active Test Transcodes' : 'Active Transcodes'}
+        </h2>
       </div>
-      <JobTable tab="active" onOpenHistory={onOpenHistory} />
+      <JobTable tab="active" mode={mode} refreshKey={refreshKey} onOpenHistory={onOpenHistory} />
     </div>
   );
 }
 
-export function JobTabsCard({ onOpenHistory }: { onOpenHistory: (fileId: number, filePath: string) => void }) {
+export function JobTabsCard({
+  mode = 'live',
+  refreshKey = 0,
+  onOpenHistory,
+}: {
+  mode?: 'live' | 'test';
+  refreshKey?: number;
+  onOpenHistory: (fileId: number, filePath: string) => void;
+}) {
   const [subTab, setSubTab] = useState<'queue' | 'success' | 'failures'>('queue');
 
   return (
@@ -148,9 +168,9 @@ export function JobTabsCard({ onOpenHistory }: { onOpenHistory: (fileId: number,
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-neutral-800/80 px-5 py-3">
         <div className="inline-flex rounded-lg border border-neutral-800 bg-black p-0.5 text-xs">
           {([
-            { id: 'queue', label: 'Queue' },
-            { id: 'success', label: 'Success' },
-            { id: 'failures', label: 'Failures' },
+            { id: 'queue', label: mode === 'test' ? 'Test Queue' : 'Queue' },
+            { id: 'success', label: mode === 'test' ? 'Test Success' : 'Success' },
+            { id: 'failures', label: mode === 'test' ? 'Test Failures' : 'Failures' },
           ] as const).map(({ id, label }) => (
             <button
               key={id}
@@ -166,10 +186,14 @@ export function JobTabsCard({ onOpenHistory }: { onOpenHistory: (fileId: number,
           ))}
         </div>
         {subTab === 'success' && (
-          <span className="text-xs text-neutral-500">Replaced in-place automatically (no staging area)</span>
+          <span className="text-xs text-neutral-500">
+            {mode === 'test'
+              ? 'Written to custom test output directory (originals untouched)'
+              : 'Replaced in-place automatically (no staging area)'}
+          </span>
         )}
       </div>
-      <JobTable tab={subTab} onOpenHistory={onOpenHistory} />
+      <JobTable tab={subTab} mode={mode} refreshKey={refreshKey} onOpenHistory={onOpenHistory} />
     </div>
   );
 }

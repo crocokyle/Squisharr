@@ -79,6 +79,7 @@ type Job struct {
 	ID                string     `json:"id"`
 	FileID            int64      `json:"file_id"`
 	LibraryID         int64      `json:"library_id"`
+	IsTest            bool       `json:"is_test"`
 	NodeID            string     `json:"node_id"`
 	WorkerType        WorkerType `json:"worker_type"`
 	ProfileVersion    int        `json:"profile_version"`

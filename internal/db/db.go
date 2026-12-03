@@ -101,6 +101,7 @@ CREATE TABLE IF NOT EXISTS jobs (
 	file_id INTEGER NOT NULL REFERENCES media_files(id) ON DELETE CASCADE,
 	library_id INTEGER NOT NULL REFERENCES libraries(id) ON DELETE CASCADE,
 	node_id TEXT NOT NULL DEFAULT 'local',
+	is_test INTEGER NOT NULL DEFAULT 0,
 	worker_type TEXT NOT NULL,
 	profile_version INTEGER NOT NULL,
 	task_diff_json TEXT NOT NULL DEFAULT '[]',
@@ -122,8 +123,12 @@ CREATE TABLE IF NOT EXISTS jobs (
 CREATE INDEX IF NOT EXISTS idx_jobs_file_queued ON jobs(file_id, queued_at DESC);
 CREATE INDEX IF NOT EXISTS idx_jobs_status_queued ON jobs(status, queued_at DESC);
 `
-	_, err := d.sql.Exec(schema)
-	return err
+	if _, err := d.sql.Exec(schema); err != nil {
+		return err
+	}
+	// Idempotent column migration for existing databases.
+	_, _ = d.sql.Exec(`ALTER TABLE jobs ADD COLUMN is_test INTEGER NOT NULL DEFAULT 0;`)
+	return nil
 }
 
 // CreateProfile inserts a new TargetProfile.
@@ -395,12 +400,12 @@ func (d *DB) CreateJob(j *Job) error {
 	}
 	_, err := d.sql.Exec(
 		`INSERT INTO jobs (
-			id, file_id, library_id, node_id, worker_type, profile_version,
+			id, file_id, library_id, is_test, node_id, worker_type, profile_version,
 			task_diff_json, ffmpeg_command, status, exit_code, error_summary,
 			original_size_bytes, output_size_bytes, verification_json, log_path, log_size_bytes,
 			queued_at, started_at, finished_at, duration_ms
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		j.ID, j.FileID, j.LibraryID, j.NodeID, string(j.WorkerType), j.ProfileVersion,
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		j.ID, j.FileID, j.LibraryID, boolToInt(j.IsTest), j.NodeID, string(j.WorkerType), j.ProfileVersion,
 		j.TaskDiffJSON, j.FFmpegCommand, string(j.Status), j.ExitCode, j.ErrorSummary,
 		j.OriginalSizeBytes, j.OutputSizeBytes, j.VerificationJSON, j.LogPath, j.LogSizeBytes,
 		j.QueuedAt, j.StartedAt, j.FinishedAt, j.DurationMS,
@@ -435,7 +440,7 @@ func (d *DB) UpdateJobCompletion(j *Job) error {
 // ListJobsForFile returns the chronological Job History (newest first) for a given file.
 func (d *DB) ListJobsForFile(fileID int64) ([]Job, error) {
 	rows, err := d.sql.Query(
-		`SELECT id, file_id, library_id, node_id, worker_type, profile_version,
+		`SELECT id, file_id, library_id, is_test, node_id, worker_type, profile_version,
 			task_diff_json, ffmpeg_command, status, exit_code, error_summary,
 			original_size_bytes, output_size_bytes, verification_json, log_path, log_size_bytes,
 			queued_at, started_at, finished_at, duration_ms
@@ -449,17 +454,17 @@ func (d *DB) ListJobsForFile(fileID int64) ([]Job, error) {
 	return scanJobs(rows)
 }
 
-// ListJobsByStatus returns jobs matching status (used for Queue, Active, Success, Failures UI lists).
+// ListJobsByStatus returns non-test jobs matching status.
 func (d *DB) ListJobsByStatus(status JobStatus, limit int) ([]Job, error) {
 	if limit <= 0 {
 		limit = 100
 	}
 	rows, err := d.sql.Query(
-		`SELECT id, file_id, library_id, node_id, worker_type, profile_version,
+		`SELECT id, file_id, library_id, is_test, node_id, worker_type, profile_version,
 			task_diff_json, ffmpeg_command, status, exit_code, error_summary,
 			original_size_bytes, output_size_bytes, verification_json, log_path, log_size_bytes,
 			queued_at, started_at, finished_at, duration_ms
-		FROM jobs WHERE status = ? ORDER BY queued_at DESC, rowid DESC LIMIT ?`,
+		FROM jobs WHERE status = ? AND is_test = 0 ORDER BY queued_at DESC, rowid DESC LIMIT ?`,
 		string(status), limit,
 	)
 	if err != nil {
@@ -527,22 +532,23 @@ type EnrichedJob struct {
 	FailureStatus string `json:"failure_status,omitempty"`
 }
 
-// ListEnrichedJobsByStatus returns jobs with file paths for Queue, Active, Success, and Failures UI lists.
-func (d *DB) ListEnrichedJobsByStatus(status JobStatus, limit int) ([]EnrichedJob, error) {
+// ListEnrichedJobsByStatus returns jobs with file paths for Queue, Active, Success, and Failures UI lists,
+// isolated by isTest so Test Mode jobs never mix with production jobs.
+func (d *DB) ListEnrichedJobsByStatus(status JobStatus, isTest bool, limit int) ([]EnrichedJob, error) {
 	if limit <= 0 {
 		limit = 200
 	}
 	rows, err := d.sql.Query(
-		`SELECT j.id, j.file_id, j.library_id, j.node_id, j.worker_type, j.profile_version,
+		`SELECT j.id, j.file_id, j.library_id, j.is_test, j.node_id, j.worker_type, j.profile_version,
 			j.task_diff_json, j.ffmpeg_command, j.status, j.exit_code, j.error_summary,
 			j.original_size_bytes, j.output_size_bytes, j.verification_json, j.log_path, j.log_size_bytes,
 			j.queued_at, j.started_at, j.finished_at, j.duration_ms, m.path
 		FROM jobs j
 		JOIN media_files m ON m.id = j.file_id
-		WHERE j.status = ?
+		WHERE j.status = ? AND j.is_test = ?
 		ORDER BY j.queued_at DESC, j.rowid DESC
 		LIMIT ?`,
-		string(status), limit,
+		string(status), boolToInt(isTest), limit,
 	)
 	if err != nil {
 		return nil, err
@@ -552,17 +558,19 @@ func (d *DB) ListEnrichedJobsByStatus(status JobStatus, limit int) ([]EnrichedJo
 	var out []EnrichedJob
 	for rows.Next() {
 		var ej EnrichedJob
+		var isTestInt int
 		var workerType, st string
 		var exitCode, outSize sql.NullInt64
 		var startedAt, finishedAt sql.NullTime
 		if err := rows.Scan(
-			&ej.ID, &ej.FileID, &ej.LibraryID, &ej.NodeID, &workerType, &ej.ProfileVersion,
+			&ej.ID, &ej.FileID, &ej.LibraryID, &isTestInt, &ej.NodeID, &workerType, &ej.ProfileVersion,
 			&ej.TaskDiffJSON, &ej.FFmpegCommand, &st, &exitCode, &ej.ErrorSummary,
 			&ej.OriginalSizeBytes, &outSize, &ej.VerificationJSON, &ej.LogPath, &ej.LogSizeBytes,
 			&ej.QueuedAt, &startedAt, &finishedAt, &ej.DurationMS, &ej.FilePath,
 		); err != nil {
 			return nil, err
 		}
+		ej.IsTest = isTestInt != 0
 		ej.WorkerType = WorkerType(workerType)
 		ej.Status = JobStatus(st)
 		if exitCode.Valid {
@@ -678,6 +686,47 @@ type ThroughputPoint struct {
 	SavedGB    float64 `json:"saved_gb"`
 }
 
+// ClearTestJobs removes all test-mode job records from SQLite (never touching production jobs).
+func (d *DB) ClearTestJobs() error {
+	_, err := d.sql.Exec(`DELETE FROM jobs WHERE is_test = 1`)
+	return err
+}
+
+// GetTestThroughputStats aggregates completed test-mode transcodes by hour, day, or week.
+func (d *DB) GetTestThroughputStats(granularity string) ([]ThroughputPoint, error) {
+	fmtStr := "%Y-%m-%d"
+	switch granularity {
+	case "hourly":
+		fmtStr = "%Y-%m-%d %H:00"
+	case "weekly":
+		fmtStr = "%Y-W%W"
+	}
+	rows, err := d.sql.Query(
+		`SELECT COALESCE(strftime(?, substr(finished_at, 1, 19)), substr(finished_at, 1, 10)) AS bucket,
+			COUNT(*) AS cnt,
+			COALESCE(SUM(original_size_bytes - COALESCE(output_size_bytes, original_size_bytes)), 0) AS saved
+		 FROM jobs
+		 WHERE status = 'success' AND is_test = 1 AND finished_at IS NOT NULL
+		 GROUP BY bucket
+		 ORDER BY bucket ASC
+		 LIMIT 60`, fmtStr,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []ThroughputPoint
+	for rows.Next() {
+		var p ThroughputPoint
+		if err := rows.Scan(&p.Bucket, &p.Count, &p.SavedBytes); err != nil {
+			return nil, err
+		}
+		p.SavedGB = float64(p.SavedBytes) / (1024 * 1024 * 1024)
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
 // GetThroughputStats aggregates completed transcodes by hour, day, or week.
 func (d *DB) GetThroughputStats(granularity string) ([]ThroughputPoint, error) {
 	fmtStr := "%Y-%m-%d"
@@ -692,7 +741,7 @@ func (d *DB) GetThroughputStats(granularity string) ([]ThroughputPoint, error) {
 			COUNT(*) AS cnt,
 			COALESCE(SUM(original_size_bytes - COALESCE(output_size_bytes, original_size_bytes)), 0) AS saved
 		 FROM jobs
-		 WHERE status = 'success' AND finished_at IS NOT NULL
+		 WHERE status = 'success' AND is_test = 0 AND finished_at IS NOT NULL
 		 GROUP BY bucket
 		 ORDER BY bucket ASC
 		 LIMIT 60`, fmtStr,
@@ -732,14 +781,14 @@ func (d *DB) GetQueueETA() ([]QueueBucketStats, float64, error) {
 		var qCount int
 		var qBytes int64
 		_ = d.sql.QueryRow(
-			`SELECT COUNT(*), COALESCE(SUM(original_size_bytes), 0) FROM jobs WHERE status = 'queued' AND worker_type = ?`,
+			`SELECT COUNT(*), COALESCE(SUM(original_size_bytes), 0) FROM jobs WHERE status = 'queued' AND is_test = 0 AND worker_type = ?`,
 			string(wt),
 		).Scan(&qCount, &qBytes)
 
 		var avgBps sql.NullFloat64
 		_ = d.sql.QueryRow(
 			`SELECT AVG(CAST(original_size_bytes AS REAL) / (CAST(duration_ms AS REAL) / 1000.0))
-			 FROM (SELECT original_size_bytes, duration_ms FROM jobs WHERE status = 'success' AND worker_type = ? AND duration_ms > 0 ORDER BY finished_at DESC LIMIT 25)`,
+			 FROM (SELECT original_size_bytes, duration_ms FROM jobs WHERE status = 'success' AND is_test = 0 AND worker_type = ? AND duration_ms > 0 ORDER BY finished_at DESC LIMIT 25)`,
 			string(wt),
 		).Scan(&avgBps)
 
@@ -778,19 +827,21 @@ func scanJobs(rows *sql.Rows) ([]Job, error) {
 	var out []Job
 	for rows.Next() {
 		var j Job
+		var isTestInt int
 		var workerType, status string
 		var exitCode sql.NullInt64
 		var outSize sql.NullInt64
 		var startedAt, finishedAt sql.NullTime
 
 		if err := rows.Scan(
-			&j.ID, &j.FileID, &j.LibraryID, &j.NodeID, &workerType, &j.ProfileVersion,
+			&j.ID, &j.FileID, &j.LibraryID, &isTestInt, &j.NodeID, &workerType, &j.ProfileVersion,
 			&j.TaskDiffJSON, &j.FFmpegCommand, &status, &exitCode, &j.ErrorSummary,
 			&j.OriginalSizeBytes, &outSize, &j.VerificationJSON, &j.LogPath, &j.LogSizeBytes,
 			&j.QueuedAt, &startedAt, &finishedAt, &j.DurationMS,
 		); err != nil {
 			return nil, err
 		}
+		j.IsTest = isTestInt != 0
 		j.WorkerType = WorkerType(workerType)
 		j.Status = JobStatus(status)
 		if exitCode.Valid {

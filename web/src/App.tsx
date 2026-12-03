@@ -125,7 +125,7 @@ export default function App() {
           </div>
         )}
         {tab === 'setup' && <SetupWizard />}
-        {tab === 'test' && <TestMode />}
+        {tab === 'test' && <TestMode onOpenHistory={openHistory} />}
       </main>
 
       <HistoryDrawer

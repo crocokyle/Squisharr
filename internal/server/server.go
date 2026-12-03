@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"crypto/hmac"
 	"crypto/rand"
@@ -10,7 +11,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -94,10 +99,10 @@ func (s *Server) Handler() http.Handler {
 	api.HandleFunc("PUT /api/workers", s.handleSetWorkers)
 	api.HandleFunc("GET /api/dashboard/stats", s.handleDashboardStats)
 
-	api.HandleFunc("GET /api/jobs/queue", s.handleJobsByStatus(db.JobStatusQueued))
-	api.HandleFunc("GET /api/jobs/active", s.handleJobsByStatus(db.JobStatusRunning))
-	api.HandleFunc("GET /api/jobs/success", s.handleJobsByStatus(db.JobStatusSuccess))
-	api.HandleFunc("GET /api/jobs/failures", s.handleJobsByStatus(db.JobStatusFailed))
+	api.HandleFunc("GET /api/jobs/queue", s.handleJobsByStatus(db.JobStatusQueued, false))
+	api.HandleFunc("GET /api/jobs/active", s.handleJobsByStatus(db.JobStatusRunning, false))
+	api.HandleFunc("GET /api/jobs/success", s.handleJobsByStatus(db.JobStatusSuccess, false))
+	api.HandleFunc("GET /api/jobs/failures", s.handleJobsByStatus(db.JobStatusFailed, false))
 	api.HandleFunc("POST /api/jobs/{id}/retry", s.handleRetryJob)
 	api.HandleFunc("POST /api/jobs/{id}/ignore", s.handleIgnoreJob)
 	api.HandleFunc("GET /api/jobs/{id}/log", s.handleGetJobLog)
@@ -107,6 +112,12 @@ func (s *Server) Handler() http.Handler {
 	api.HandleFunc("PUT /api/settings", s.handleUpdateSettings)
 	api.HandleFunc("GET /api/test-mode/signatures", s.handleTestModeSignatures)
 	api.HandleFunc("POST /api/test-mode/run", s.handleTestModeRun)
+	api.HandleFunc("POST /api/test-mode/clear", s.handleTestModeClear)
+	api.HandleFunc("GET /api/test-mode/stats", s.handleTestModeStats)
+	api.HandleFunc("GET /api/test-mode/jobs/queue", s.handleJobsByStatus(db.JobStatusQueued, true))
+	api.HandleFunc("GET /api/test-mode/jobs/active", s.handleJobsByStatus(db.JobStatusRunning, true))
+	api.HandleFunc("GET /api/test-mode/jobs/success", s.handleJobsByStatus(db.JobStatusSuccess, true))
+	api.HandleFunc("GET /api/test-mode/jobs/failures", s.handleJobsByStatus(db.JobStatusFailed, true))
 	api.HandleFunc("GET /api/nodes", s.handleListNodes)
 	api.HandleFunc("POST /api/nodes/pairing-token", s.handlePairingToken)
 	api.HandleFunc("POST /api/profiler/run", s.handleRunProfiler)
@@ -426,9 +437,9 @@ func (s *Server) handleDashboardStats(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func (s *Server) handleJobsByStatus(status db.JobStatus) http.HandlerFunc {
+func (s *Server) handleJobsByStatus(status db.JobStatus, isTest bool) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		jobs, err := s.store.ListEnrichedJobsByStatus(status, 200)
+		jobs, err := s.store.ListEnrichedJobsByStatus(status, isTest, 200)
 		if err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 			return
@@ -586,22 +597,170 @@ func (s *Server) handleTestModeRun(w http.ResponseWriter, r *http.Request) {
 	uniqueCount, _ := testmode.CountUniqueSignatures(files)
 	candidates := testmode.SelectOnePerSignature(files, req.ExcludeFileIDs)
 	if len(candidates) == 0 {
-		writeJSON(w, http.StatusOK, map[string]any{"samples": []any{}, "selected_file_ids": []int64{}, "unique_signatures": uniqueCount})
+		writeJSON(w, http.StatusOK, map[string]any{"queued": 0, "selected_file_ids": []int64{}, "unique_signatures": uniqueCount})
 		return
 	}
-	results, err := testmode.RunSamples(r.Context(), candidates, spec, s.encoder, "ffmpeg", req.OutputDir)
+	if err := os.MkdirAll(req.OutputDir, 0o755); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+
+	type queuedSample struct {
+		cand     testmode.Candidate
+		job      *db.Job
+		outPath  string
+		compiled compiler.CompiledCommand
+		skip     bool
+	}
+	var batch []queuedSample
+	selectedIDs := make([]int64, 0, len(candidates))
+
+	for _, c := range candidates {
+		selectedIDs = append(selectedIDs, c.File.ID)
+		diff := profile.Evaluate(spec, &c.Probe, c.File.Path)
+		base := strings.TrimSuffix(filepath.Base(c.File.Path), filepath.Ext(c.File.Path))
+		ext := diff.TargetContainer
+		if ext == "" {
+			ext = strings.TrimPrefix(filepath.Ext(c.File.Path), ".")
+		}
+		outPath := filepath.Join(req.OutputDir, fmt.Sprintf("%s.test.%s", base, ext))
+		diffBytes, _ := json.Marshal(diff.Tasks)
+
+		if diff.Compliant {
+			now := time.Now().UTC()
+			outSize := c.File.SizeBytes
+			j := &db.Job{
+				ID:                uuid.NewString(),
+				FileID:            c.File.ID,
+				LibraryID:         lib.ID,
+				IsTest:            true,
+				NodeID:            "test-mode",
+				WorkerType:        db.WorkerIO,
+				ProfileVersion:    prof.Version,
+				TaskDiffJSON:      string(diffBytes),
+				FFmpegCommand:     "(Already compliant — no transcode needed)",
+				Status:            db.JobStatusSuccess,
+				OriginalSizeBytes: c.File.SizeBytes,
+				OutputSizeBytes:   &outSize,
+				QueuedAt:          now,
+				StartedAt:         &now,
+				FinishedAt:        &now,
+			}
+			_ = s.store.CreateJob(j)
+			batch = append(batch, queuedSample{cand: c, job: j, skip: true})
+			continue
+		}
+
+		compiled := compiler.Compile(diff, spec, &c.Probe, s.encoder, c.File.Path, outPath)
+		j := &db.Job{
+			ID:                uuid.NewString(),
+			FileID:            c.File.ID,
+			LibraryID:         lib.ID,
+			IsTest:            true,
+			NodeID:            "test-mode",
+			WorkerType:        compiled.WorkerType,
+			ProfileVersion:    prof.Version,
+			TaskDiffJSON:      string(diffBytes),
+			FFmpegCommand:     "ffmpeg " + strings.Join(compiled.Args, " "),
+			Status:            db.JobStatusQueued,
+			OriginalSizeBytes: c.File.SizeBytes,
+			QueuedAt:          time.Now().UTC(),
+		}
+		if err := s.store.CreateJob(j); err == nil {
+			batch = append(batch, queuedSample{cand: c, job: j, outPath: outPath, compiled: compiled})
+		}
+	}
+
+	// Execute test jobs sequentially in the background so Test Dashboard shows live Queue -> Active -> Success/Failures + full logs.
+	go func() {
+		for _, item := range batch {
+			if item.skip {
+				continue
+			}
+			start := time.Now().UTC()
+			item.job.Status = db.JobStatusRunning
+			item.job.StartedAt = &start
+			_ = s.store.MarkJobStarted(item.job.ID, start)
+
+			var logBuf strings.Builder
+			fmt.Fprintf(&logBuf, "[test-mode] job_id=%s signature=%s pipeline=%s\n", item.job.ID, item.cand.Signature.Key(), item.compiled.PipelineMode)
+			fmt.Fprintf(&logBuf, "[test-mode] command=%s\n", item.job.FFmpegCommand)
+
+			cmd := exec.CommandContext(context.Background(), "ffmpeg", item.compiled.Args...)
+			var stdoutBuf, stderrBuf bytes.Buffer
+			cmd.Stdout = &stdoutBuf
+			cmd.Stderr = &stderrBuf
+
+			runErr := cmd.Run()
+			exitCode := 0
+			if cmd.ProcessState != nil {
+				exitCode = cmd.ProcessState.ExitCode()
+			}
+			item.job.ExitCode = &exitCode
+
+			logBuf.WriteString("--- FFMPEG STDOUT ---\n")
+			logBuf.WriteString(stdoutBuf.String())
+			logBuf.WriteString("\n--- FFMPEG STDERR ---\n")
+			logBuf.WriteString(stderrBuf.String())
+
+			finished := time.Now().UTC()
+			item.job.FinishedAt = &finished
+			item.job.DurationMS = finished.Sub(start).Milliseconds()
+
+			if runErr != nil {
+				_ = os.Remove(item.outPath)
+				item.job.Status = db.JobStatusFailed
+				item.job.ErrorSummary = fmt.Sprintf("ffmpeg exited with code %d: %v", exitCode, runErr)
+			} else if info, err := os.Stat(item.outPath); err != nil {
+				item.job.Status = db.JobStatusFailed
+				item.job.ErrorSummary = fmt.Sprintf("output missing: %v", err)
+			} else {
+				outSize := info.Size()
+				item.job.OutputSizeBytes = &outSize
+				item.job.Status = db.JobStatusSuccess
+				fmt.Fprintf(&logBuf, "\n[test-mode] output=%s original=%d output=%d\n", item.outPath, item.job.OriginalSizeBytes, outSize)
+			}
+
+			if s.logStore != nil {
+				if relPath, logSize, err := s.logStore.WriteJobLog(item.job.ID, logBuf.String()); err == nil {
+					item.job.LogPath = relPath
+					item.job.LogSizeBytes = logSize
+				}
+			}
+			_ = s.store.UpdateJobCompletion(item.job)
+		}
+	}()
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"queued":            len(batch),
+		"selected_file_ids": selectedIDs,
+		"unique_signatures": uniqueCount,
+	})
+}
+
+func (s *Server) handleTestModeClear(w http.ResponseWriter, r *http.Request) {
+	if err := s.store.ClearTestJobs(); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "cleared"})
+}
+
+func (s *Server) handleTestModeStats(w http.ResponseWriter, r *http.Request) {
+	granularity := r.URL.Query().Get("granularity")
+	if granularity == "" {
+		granularity = "daily"
+	}
+	series, err := s.store.GetTestThroughputStats(granularity)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
 	}
-	selectedIDs := make([]int64, 0, len(candidates))
-	for _, c := range candidates {
-		selectedIDs = append(selectedIDs, c.File.ID)
+	if series == nil {
+		series = []db.ThroughputPoint{}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"samples":           results,
-		"selected_file_ids": selectedIDs,
-		"unique_signatures": uniqueCount,
+		"throughput": series,
 	})
 }
 
@@ -660,7 +819,7 @@ func (s *Server) handleSSE(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Connection", "keep-alive")
 
 	sendSnapshot := func(ctx context.Context) {
-		active, _ := s.store.ListEnrichedJobsByStatus(db.JobStatusRunning, 50)
+		active, _ := s.store.ListEnrichedJobsByStatus(db.JobStatusRunning, false, 50)
 		payload, _ := json.Marshal(map[string]any{
 			"workers": s.sched.GetWorkerCounts(),
 			"active":  active,
