@@ -115,7 +115,14 @@ export default function App() {
     <div className="min-h-screen bg-black text-neutral-100">
       <header className="border-b border-neutral-800/80 bg-black/90 backdrop-blur-xs">
         <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-4 px-6 py-3.5">
-          <div className="flex items-center gap-3">
+          <a
+            href={pathForTab('dashboard')}
+            onClick={(e) => {
+              e.preventDefault();
+              navigate('dashboard');
+            }}
+            className="flex items-center gap-3 rounded-lg transition-opacity hover:opacity-85 focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-500"
+          >
             <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-sky-500/20 font-bold text-sky-400">
               S
             </div>
@@ -123,7 +130,7 @@ export default function App() {
               <h1 className="text-base font-bold tracking-tight text-white">Squisharr</h1>
               <p className="text-[11px] text-neutral-400">Declarative Media Transcoder</p>
             </div>
-          </div>
+          </a>
 
           <RunPauseControl paused={workersPaused} onSetPaused={setPaused} />
 
