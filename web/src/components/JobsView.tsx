@@ -635,11 +635,11 @@ export function ActiveJobsCard({
 
   return (
     <div className="rounded-xl border border-neutral-800/80 bg-neutral-950 overflow-hidden">
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-neutral-800/80 px-5 py-3.5">
-        <div className="flex flex-wrap items-center gap-3">
-          <h2 className="text-sm font-semibold uppercase tracking-wider text-neutral-300">
-            {mode === 'test' ? 'Active Test Jobs' : 'Active Jobs'}
-          </h2>
+      <div className="grid grid-cols-1 items-center gap-3 border-b border-neutral-800/80 px-5 py-3.5 sm:grid-cols-3">
+        <h2 className="text-sm font-semibold uppercase tracking-wider text-neutral-300">
+          {mode === 'test' ? 'Active Test Jobs' : 'Active Jobs'}
+        </h2>
+        <div className="flex justify-center">
           <div className="inline-flex rounded-lg border border-neutral-800 bg-black p-0.5 text-xs">
             {nodeTabs.map((t) => (
               <button
@@ -656,7 +656,7 @@ export function ActiveJobsCard({
             ))}
           </div>
         </div>
-        <div className="flex items-center gap-4 text-xs text-neutral-400">
+        <div className="flex items-center justify-end gap-4 text-xs text-neutral-400">
           <span className="inline-flex items-center gap-1.5">
             <span className="h-2.5 w-2.5 rounded-full bg-emerald-500" /> GPU
           </span>
