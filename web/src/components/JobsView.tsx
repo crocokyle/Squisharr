@@ -205,17 +205,17 @@ function JobTable({ tab, mode = 'live', refreshKey = 0, onOpenHistory }: TablePr
               </td>
               {tab === 'active' && (
                 <td className="min-w-[180px] px-4 py-3">
-                  <div className="flex items-center justify-between text-[11px] text-neutral-300 mb-1">
-                    <span>{(job.progress_percent ?? 0).toFixed(1)}%</span>
-                    <span className="font-mono text-neutral-400">
-                      {job.fps ? `${job.fps.toFixed(0)} fps` : ''}{job.speed ? ` · ${job.speed}` : ''}{job.eta_sec && job.eta_sec > 0 ? ` · ETA ${formatDurationSec(job.eta_sec)}` : ''}
-                    </span>
+                  <div className="mb-1 flex items-center justify-end text-[11px] font-mono text-neutral-400 min-h-[16px]">
+                    {job.fps ? `${job.fps.toFixed(0)} fps` : ''}{job.speed ? ` · ${job.speed}` : ''}{job.eta_sec && job.eta_sec > 0 ? ` · ETA ${formatDurationSec(job.eta_sec)}` : ''}
                   </div>
                   <div className="h-2 w-full overflow-hidden rounded-full bg-neutral-800">
                     <div
                       className={`h-full rounded-full transition-all duration-300 ${progressBarClass}`}
                       style={{ width: `${Math.min(100, Math.max(2, job.progress_percent ?? 0))}%` }}
                     />
+                  </div>
+                  <div className="mt-1 text-[11px] font-mono text-neutral-300">
+                    {(job.progress_percent ?? 0).toFixed(1)}%
                   </div>
                 </td>
               )}
