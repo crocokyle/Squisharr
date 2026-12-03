@@ -18,8 +18,10 @@ import (
 	"github.com/crocokyle/Squisharr/internal/config"
 	"github.com/crocokyle/Squisharr/internal/db"
 	"github.com/crocokyle/Squisharr/internal/logs"
+	"github.com/crocokyle/Squisharr/internal/profile"
 	"github.com/crocokyle/Squisharr/internal/scanner"
 	"github.com/crocokyle/Squisharr/internal/scheduler"
+	"github.com/crocokyle/Squisharr/internal/testmode"
 	"github.com/crocokyle/Squisharr/internal/web"
 	"github.com/google/uuid"
 )
@@ -95,6 +97,7 @@ func (s *Server) Handler() http.Handler {
 
 	api.HandleFunc("GET /api/settings", s.handleGetSettings)
 	api.HandleFunc("PUT /api/settings", s.handleUpdateSettings)
+	api.HandleFunc("POST /api/test-mode/run", s.handleTestModeRun)
 	api.HandleFunc("GET /api/events", s.handleSSE)
 
 	mux.Handle("/api/", s.requireAuth(api))
@@ -501,6 +504,62 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 	s.authMu.Unlock()
 
 	s.handleGetSettings(w, r)
+}
+
+func (s *Server) handleTestModeRun(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		LibraryID      int64   `json:"library_id"`
+		ProfileID      int64   `json:"profile_id"`
+		SampleCount    int     `json:"sample_count"`
+		OutputDir      string  `json:"output_dir"`
+		ExcludeFileIDs []int64 `json:"exclude_file_ids"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.LibraryID == 0 || req.OutputDir == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "library_id and output_dir required"})
+		return
+	}
+	lib, err := s.store.GetLibrary(req.LibraryID)
+	if err != nil {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "library not found"})
+		return
+	}
+	profID := req.ProfileID
+	if profID == 0 {
+		profID = lib.ProfileID
+	}
+	prof, err := s.store.GetProfile(profID)
+	if err != nil {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "profile not found"})
+		return
+	}
+	spec, err := profile.ParseSpec(prof.ConfigJSON)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	files, err := s.store.ListMediaFilesByLibrary(lib.ID)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	candidates := testmode.SelectDiverseSamples(files, req.SampleCount, req.ExcludeFileIDs)
+	if len(candidates) == 0 {
+		writeJSON(w, http.StatusOK, map[string]any{"samples": []any{}, "selected_file_ids": []int64{}})
+		return
+	}
+	results, err := testmode.RunSamples(r.Context(), candidates, spec, s.encoder, "ffmpeg", req.OutputDir)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	selectedIDs := make([]int64, 0, len(candidates))
+	for _, c := range candidates {
+		selectedIDs = append(selectedIDs, c.File.ID)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"samples":           results,
+		"selected_file_ids": selectedIDs,
+	})
 }
 
 func (s *Server) handleSSE(w http.ResponseWriter, r *http.Request) {

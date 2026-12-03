@@ -235,3 +235,99 @@ func (s *Scheduler) ExecuteJob(ctx context.Context, job *db.Job, mf db.MediaFile
 
 	return s.store.UpdateJobCompletion(job)
 }
+
+// Start runs the background worker dispatch loop until ctx is canceled,
+// respecting live GPU, CPU, and I/O worker concurrency limits.
+func (s *Scheduler) Start(ctx context.Context) {
+	ticker := time.NewTicker(2 * time.Second)
+	defer ticker.Stop()
+
+	var activeMu sync.Mutex
+	activeCounts := map[db.WorkerType]int{
+		db.WorkerGPU: 0,
+		db.WorkerCPU: 0,
+		db.WorkerIO:  0,
+	}
+	inFlight := make(map[string]bool)
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			queued, err := s.store.ListJobsByStatus(db.JobStatusQueued, 50)
+			if err != nil || len(queued) == 0 {
+				continue
+			}
+			limits := s.GetWorkerCounts()
+
+			for i := range queued {
+				j := queued[i]
+				activeMu.Lock()
+				if inFlight[j.ID] {
+					activeMu.Unlock()
+					continue
+				}
+				limit := limits.IO
+				switch j.WorkerType {
+				case db.WorkerGPU:
+					limit = limits.GPU
+				case db.WorkerCPU:
+					limit = limits.CPU
+				}
+				if activeCounts[j.WorkerType] >= limit {
+					activeMu.Unlock()
+					continue
+				}
+				activeCounts[j.WorkerType]++
+				inFlight[j.ID] = true
+				activeMu.Unlock()
+
+				go func(job db.Job) {
+					defer func() {
+						activeMu.Lock()
+						activeCounts[job.WorkerType]--
+						delete(inFlight, job.ID)
+						activeMu.Unlock()
+					}()
+					s.dispatchJob(ctx, &job)
+				}(j)
+			}
+		}
+	}
+}
+
+func (s *Scheduler) dispatchJob(ctx context.Context, job *db.Job) {
+	lib, err := s.store.GetLibrary(job.LibraryID)
+	if err != nil {
+		return
+	}
+	prof, err := s.store.GetProfile(lib.ProfileID)
+	if err != nil {
+		return
+	}
+	spec, err := profile.ParseSpec(prof.ConfigJSON)
+	if err != nil {
+		return
+	}
+	files, err := s.store.ListMediaFilesByLibrary(lib.ID)
+	if err != nil {
+		return
+	}
+	var mf *db.MediaFile
+	for i := range files {
+		if files[i].ID == job.FileID {
+			mf = &files[i]
+			break
+		}
+	}
+	if mf == nil {
+		return
+	}
+	var probe scanner.ProbeResult
+	_ = json.Unmarshal([]byte(mf.FFprobeJSON), &probe)
+	diff := profile.Evaluate(spec, &probe, mf.Path)
+	tempOut := filepath.Join(s.cfg.CacheDir, fmt.Sprintf("%s.squisharr.tmp.%s", job.ID, diff.TargetContainer))
+	compiled := compiler.Compile(diff, spec, &probe, s.encoder, mf.Path, tempOut)
+	_ = s.ExecuteJob(ctx, job, *mf, *lib, spec, compiled)
+}

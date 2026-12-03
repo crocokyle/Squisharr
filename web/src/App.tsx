@@ -1,12 +1,13 @@
 import { useEffect, useState } from 'react';
-import { Activity, CheckCircle2, AlertCircle, Clock, Sliders, LogOut, Lock } from 'lucide-react';
+import { Activity, CheckCircle2, AlertCircle, Clock, Sliders, LogOut, Lock, FlaskConical } from 'lucide-react';
 import { api, AuthStatus } from './api';
 import { Dashboard } from './components/Dashboard';
 import { JobsView } from './components/JobsView';
 import { SetupWizard } from './components/SetupWizard';
+import { TestMode } from './components/TestMode';
 import { HistoryDrawer } from './components/HistoryDrawer';
 
-type NavTab = 'dashboard' | 'queue' | 'active' | 'success' | 'failures' | 'setup';
+type NavTab = 'dashboard' | 'queue' | 'active' | 'success' | 'failures' | 'setup' | 'test';
 
 export default function App() {
   const [auth, setAuth] = useState<AuthStatus | null>(null);
@@ -73,6 +74,7 @@ export default function App() {
     { id: 'success', label: 'Success', icon: CheckCircle2 },
     { id: 'failures', label: 'Failures', icon: AlertCircle },
     { id: 'setup', label: 'Libraries & Profiles', icon: Sliders },
+    { id: 'test', label: 'Test Mode', icon: FlaskConical },
   ];
 
   return (
@@ -125,6 +127,7 @@ export default function App() {
           />
         )}
         {tab === 'setup' && <SetupWizard />}
+        {tab === 'test' && <TestMode />}
       </main>
 
       <HistoryDrawer

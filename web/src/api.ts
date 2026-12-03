@@ -115,7 +115,38 @@ export const api = {
   updateLibrary: (lib: Library) =>
     req<Library>(`/api/libraries/${lib.id}`, { method: 'PUT', body: JSON.stringify(lib) }),
   scanLibrary: (id: number) => req(`/api/libraries/${id}/scan`, { method: 'POST' }),
+  runTestMode: (payload: {
+    library_id: number;
+    profile_id: number;
+    sample_count: number;
+    output_dir: string;
+    exclude_file_ids: number[];
+  }) =>
+    req<{ samples: TestSampleResult[]; selected_file_ids: number[] }>('/api/test-mode/run', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
 };
+
+export interface TestSampleResult {
+  file_id: number;
+  input_path: string;
+  output_path: string;
+  signature: {
+    container: string;
+    video_codec: string;
+    height_bucket: string;
+    dynamic_range: string;
+    audio_codec: string;
+    sub_type: string;
+  };
+  original_bytes: number;
+  output_bytes: number;
+  duration_sec: number;
+  elapsed_ms: number;
+  ffmpeg_command: string;
+  error?: string;
+}
 
 export function formatBytes(bytes?: number): string {
   if (!bytes || bytes <= 0) return '0 B';

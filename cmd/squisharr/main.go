@@ -15,8 +15,10 @@ import (
 	"github.com/crocokyle/Squisharr/internal/config"
 	"github.com/crocokyle/Squisharr/internal/db"
 	"github.com/crocokyle/Squisharr/internal/logs"
+	"github.com/crocokyle/Squisharr/internal/scanner"
 	"github.com/crocokyle/Squisharr/internal/scheduler"
 	"github.com/crocokyle/Squisharr/internal/server"
+	"github.com/crocokyle/Squisharr/internal/watcher"
 )
 
 func main() {
@@ -60,6 +62,35 @@ func main() {
 		log.Printf("startup recovery warning: %v", err)
 	} else if recovered > 0 {
 		log.Printf("Recovered %d interrupted running jobs on startup", recovered)
+	}
+
+	// Start scheduler worker dispatch loop.
+	go sched.Start(ctx)
+
+	// Start real-time folder watcher + NFS/SMB polling fallback with 30s stability check.
+	fw, err := watcher.New(watcher.Options{
+		StabilityWindow: 30 * time.Second,
+		PollInterval:    60 * time.Second,
+	}, func(wctx context.Context, libraryID int64, path string) {
+		lib, err := store.GetLibrary(libraryID)
+		if err != nil || !lib.Enabled {
+			return
+		}
+		if _, err := scanner.ScanLibrary(wctx, store, *lib, "ffprobe"); err == nil {
+			_, _ = sched.EnqueueLibrary(*lib)
+		}
+	})
+	if err != nil {
+		log.Printf("folder watcher init warning: %v", err)
+	} else {
+		if libs, err := store.ListLibraries(); err == nil {
+			fw.SetLibraries(libs)
+		}
+		go func() {
+			if err := fw.Run(ctx); err != nil {
+				log.Printf("folder watcher stopped: %v", err)
+			}
+		}()
 	}
 
 	srvHandler := server.New(cfg, store, logStore, sched, enc).Handler()
