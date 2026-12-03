@@ -121,7 +121,13 @@ export const api = {
     }),
   jobsByTab: (tab: 'queue' | 'active' | 'success' | 'failures', mode: 'live' | 'test' = 'live') =>
     req<EnrichedJob[]>(mode === 'test' ? `/api/test-mode/jobs/${tab}` : `/api/jobs/${tab}`),
-  retryJob: (id: string) => req(`/api/jobs/${id}/retry`, { method: 'POST' }),
+  requeueJob: (id: string) => req(`/api/jobs/${id}/requeue`, { method: 'POST' }),
+  requeueAll: (is_test: boolean) =>
+    req<{ status: string; count: number }>('/api/jobs/requeue-all', {
+      method: 'POST',
+      body: JSON.stringify({ is_test }),
+    }),
+  cancelJob: (id: string) => req(`/api/jobs/${id}/cancel`, { method: 'POST' }),
   ignoreJob: (id: string) => req(`/api/jobs/${id}/ignore`, { method: 'POST' }),
   fileHistory: (fileId: number) => req<Job[]>(`/api/files/${fileId}/history`),
   jobLog: (jobId: string) => req<{ job_id: string; log: string }>(`/api/jobs/${jobId}/log`),

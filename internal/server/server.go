@@ -52,11 +52,12 @@ type Server struct {
 	authPassword string
 	sessionKey   []byte
 
-	testMu      sync.RWMutex
-	testWorkers scheduler.WorkerCounts
-	testPaused  bool
-	testRunning bool
-	testCancel  context.CancelFunc
+	testMu         sync.RWMutex
+	testWorkers    scheduler.WorkerCounts
+	testPaused     bool
+	testRunning    bool
+	testCancel     context.CancelFunc
+	testJobCancels map[string]context.CancelFunc
 }
 
 // New constructs a Server with all API routes and embedded SPA handler.
@@ -77,8 +78,9 @@ func New(cfg config.Config, store *db.DB, logStore *logs.Store, sched *scheduler
 		authEnabled:  cfg.AuthEnabled,
 		authUsername: cfg.AuthUsername,
 		authPassword: cfg.AuthPassword,
-		sessionKey:   key,
-		testWorkers:  scheduler.WorkerCounts{GPU: 1, CPU: 1, IO: 1},
+		sessionKey:     key,
+		testWorkers:    scheduler.WorkerCounts{GPU: 1, CPU: 1, IO: 1},
+		testJobCancels: make(map[string]context.CancelFunc),
 	}
 }
 
@@ -113,7 +115,10 @@ func (s *Server) Handler() http.Handler {
 	api.HandleFunc("GET /api/jobs/active", s.handleJobsByStatus(db.JobStatusRunning, false))
 	api.HandleFunc("GET /api/jobs/success", s.handleJobsByStatus(db.JobStatusSuccess, false))
 	api.HandleFunc("GET /api/jobs/failures", s.handleJobsByStatus(db.JobStatusFailed, false))
-	api.HandleFunc("POST /api/jobs/{id}/retry", s.handleRetryJob)
+	api.HandleFunc("POST /api/jobs/{id}/retry", s.handleRequeueJob)
+	api.HandleFunc("POST /api/jobs/{id}/requeue", s.handleRequeueJob)
+	api.HandleFunc("POST /api/jobs/requeue-all", s.handleRequeueAll)
+	api.HandleFunc("POST /api/jobs/{id}/cancel", s.handleCancelJob)
 	api.HandleFunc("POST /api/jobs/{id}/ignore", s.handleIgnoreJob)
 	api.HandleFunc("GET /api/jobs/{id}/log", s.handleGetJobLog)
 	api.HandleFunc("GET /api/files/{id}/history", s.handleFileHistory)
@@ -572,13 +577,49 @@ func (s *Server) handleJobsByStatus(status db.JobStatus, isTest bool) http.Handl
 	}
 }
 
-func (s *Server) handleRetryJob(w http.ResponseWriter, r *http.Request) {
+func (s *Server) handleRequeueJob(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	if err := s.store.RetryJob(id, uuid.NewString()); err != nil {
+	newID := uuid.NewString()
+	isTest, err := s.store.RequeueJob(id, newID)
+	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]string{"status": "requeued"})
+	if isTest {
+		go s.runQueuedTestJobs([]string{newID})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"status": "requeued", "job_id": newID})
+}
+
+func (s *Server) handleRequeueAll(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		IsTest bool `json:"is_test"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&req)
+	created, err := s.store.RequeueAllFailed(req.IsTest, uuid.NewString)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	if req.IsTest && len(created) > 0 {
+		go s.runQueuedTestJobs(created)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"status": "requeued", "count": len(created)})
+}
+
+func (s *Server) handleCancelJob(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	cancelled := s.sched.CancelJob(id)
+	if !cancelled {
+		s.testMu.Lock()
+		if cancel, ok := s.testJobCancels[id]; ok && cancel != nil {
+			cancel()
+			cancelled = true
+		}
+		s.testMu.Unlock()
+	}
+	_ = s.store.MarkJobCancelled(id)
+	writeJSON(w, http.StatusOK, map[string]any{"cancelled": cancelled, "job_id": id})
 }
 
 func (s *Server) handleIgnoreJob(w http.ResponseWriter, r *http.Request) {
@@ -879,7 +920,18 @@ func (s *Server) handleTestModeRun(w http.ResponseWriter, r *http.Request) {
 					fmt.Fprintf(&logBuf, "[test-mode] job_id=%s signature=%s pipeline=%s\n", it.job.ID, it.cand.Signature.Key(), it.compiled.PipelineMode)
 					fmt.Fprintf(&logBuf, "[test-mode] command=%s\n", it.job.FFmpegCommand)
 
-					cmd := exec.CommandContext(testCtx, "ffmpeg", it.compiled.Args...)
+					jobCtx, jobCancel := context.WithCancel(testCtx)
+					s.testMu.Lock()
+					s.testJobCancels[it.job.ID] = jobCancel
+					s.testMu.Unlock()
+					defer func() {
+						jobCancel()
+						s.testMu.Lock()
+						delete(s.testJobCancels, it.job.ID)
+						s.testMu.Unlock()
+					}()
+
+					cmd := exec.CommandContext(jobCtx, "ffmpeg", it.compiled.Args...)
 					var stdoutBuf, stderrBuf bytes.Buffer
 					cmd.Stdout = &stdoutBuf
 					cmd.Stderr = progress.NewStderrWriter(s.sched.Tracker, it.job.ID, it.cand.Probe.DurationSeconds(), &stderrBuf)
@@ -903,7 +955,11 @@ func (s *Server) handleTestModeRun(w http.ResponseWriter, r *http.Request) {
 					it.job.FinishedAt = &finished
 					it.job.DurationMS = finished.Sub(start).Milliseconds()
 
-					if runErr != nil {
+					if jobCtx.Err() != nil && testCtx.Err() == nil {
+						_ = os.Remove(it.outPath)
+						it.job.Status = db.JobStatusFailed
+						it.job.ErrorSummary = "cancelled by user"
+					} else if runErr != nil {
 						_ = os.Remove(it.outPath)
 						it.job.Status = db.JobStatusFailed
 						it.job.ErrorSummary = fmt.Sprintf("ffmpeg exited with code %d: %v", exitCode, runErr)
@@ -939,6 +995,95 @@ func (s *Server) handleTestModeRun(w http.ResponseWriter, r *http.Request) {
 		"selected_file_ids": selectedIDs,
 		"unique_signatures": uniqueCount,
 	})
+}
+
+func (s *Server) runQueuedTestJobs(jobIDs []string) {
+	if len(jobIDs) == 0 {
+		return
+	}
+	// Re-run queued test jobs by parsing their stored FFmpegCommand args.
+	testCtx, testCancel := context.WithCancel(context.Background())
+	s.testMu.Lock()
+	if s.testCancel != nil {
+		s.testCancel()
+	}
+	s.testCancel = testCancel
+	s.testRunning = true
+	s.testMu.Unlock()
+
+	defer func() {
+		s.testMu.Lock()
+		s.testRunning = false
+		s.testCancel = nil
+		s.testMu.Unlock()
+		testCancel()
+	}()
+
+	jobs, err := s.store.ListEnrichedJobsByStatus(db.JobStatusQueued, true, 200)
+	if err != nil {
+		return
+	}
+	wanted := make(map[string]bool, len(jobIDs))
+	for _, id := range jobIDs {
+		wanted[id] = true
+	}
+
+	for _, ej := range jobs {
+		if !wanted[ej.ID] || testCtx.Err() != nil {
+			continue
+		}
+		args := strings.Fields(strings.TrimPrefix(ej.FFmpegCommand, "ffmpeg "))
+		if len(args) == 0 {
+			continue
+		}
+		outPath := args[len(args)-1]
+		start := time.Now().UTC()
+		_ = s.store.MarkJobStarted(ej.ID, start)
+
+		jobCtx, jobCancel := context.WithCancel(testCtx)
+		s.testMu.Lock()
+		s.testJobCancels[ej.ID] = jobCancel
+		s.testMu.Unlock()
+
+		cmd := exec.CommandContext(jobCtx, "ffmpeg", args...)
+		var stdoutBuf, stderrBuf bytes.Buffer
+		cmd.Stdout = &stdoutBuf
+		cmd.Stderr = progress.NewStderrWriter(s.sched.Tracker, ej.ID, 0, &stderrBuf)
+		runErr := cmd.Run()
+
+		jobCancel()
+		s.testMu.Lock()
+		delete(s.testJobCancels, ej.ID)
+		s.testMu.Unlock()
+		if s.sched != nil && s.sched.Tracker != nil {
+			s.sched.Tracker.Delete(ej.ID)
+		}
+
+		exitCode := 0
+		if cmd.ProcessState != nil {
+			exitCode = cmd.ProcessState.ExitCode()
+		}
+		ej.Job.ExitCode = &exitCode
+		finished := time.Now().UTC()
+		ej.Job.StartedAt = &start
+		ej.Job.FinishedAt = &finished
+		ej.Job.DurationMS = finished.Sub(start).Milliseconds()
+
+		if jobCtx.Err() != nil && testCtx.Err() == nil {
+			_ = os.Remove(outPath)
+			ej.Job.Status = db.JobStatusFailed
+			ej.Job.ErrorSummary = "cancelled by user"
+		} else if runErr != nil {
+			_ = os.Remove(outPath)
+			ej.Job.Status = db.JobStatusFailed
+			ej.Job.ErrorSummary = fmt.Sprintf("ffmpeg exited with code %d: %v", exitCode, runErr)
+		} else if info, err := os.Stat(outPath); err == nil {
+			sz := info.Size()
+			ej.Job.OutputSizeBytes = &sz
+			ej.Job.Status = db.JobStatusSuccess
+		}
+		_ = s.store.UpdateJobCompletion(&ej.Job)
+	}
 }
 
 func (s *Server) handleTestModeStop(w http.ResponseWriter, r *http.Request) {

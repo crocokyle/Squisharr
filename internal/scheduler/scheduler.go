@@ -39,9 +39,11 @@ type Scheduler struct {
 	ffmpegPath  string
 	ffprobePath string
 
-	mu     sync.RWMutex
-	counts WorkerCounts
-	paused bool
+	mu            sync.RWMutex
+	counts        WorkerCounts
+	paused        bool
+	cancelMu      sync.Mutex
+	activeCancels map[string]context.CancelFunc
 }
 
 // New creates a new Scheduler with default Easy Does It / Lookahead worker counts.
@@ -60,11 +62,24 @@ func New(store *db.DB, logStore *logs.Store, cfg config.Config, encoder compiler
 		logStore:    logStore,
 		cfg:         cfg,
 		encoder:     encoder,
-		Tracker:     progress.NewTracker(),
-		ffmpegPath:  ffmpegPath,
-		ffprobePath: ffprobePath,
-		counts:      WorkerCounts{GPU: 1, CPU: 1, IO: 1},
+		Tracker:       progress.NewTracker(),
+		ffmpegPath:    ffmpegPath,
+		ffprobePath:   ffprobePath,
+		counts:        WorkerCounts{GPU: 1, CPU: 1, IO: 1},
+		activeCancels: make(map[string]context.CancelFunc),
 	}
+}
+
+// CancelJob cancels a currently running job by ID, returning true if it was active.
+func (s *Scheduler) CancelJob(jobID string) bool {
+	s.cancelMu.Lock()
+	cancel, ok := s.activeCancels[jobID]
+	s.cancelMu.Unlock()
+	if ok && cancel != nil {
+		cancel()
+		return true
+	}
+	return false
 }
 
 // SetWorkerCounts updates live worker concurrency limits.
@@ -202,7 +217,18 @@ func (s *Scheduler) ExecuteJob(ctx context.Context, job *db.Job, mf db.MediaFile
 		}
 	}
 
-	cmd := exec.CommandContext(ctx, s.ffmpegPath, compiled.Args...)
+	jobCtx, jobCancel := context.WithCancel(ctx)
+	s.cancelMu.Lock()
+	s.activeCancels[job.ID] = jobCancel
+	s.cancelMu.Unlock()
+	defer func() {
+		jobCancel()
+		s.cancelMu.Lock()
+		delete(s.activeCancels, job.ID)
+		s.cancelMu.Unlock()
+	}()
+
+	cmd := exec.CommandContext(jobCtx, s.ffmpegPath, compiled.Args...)
 	var stdoutBuf, stderrBuf bytes.Buffer
 	cmd.Stdout = &stdoutBuf
 	cmd.Stderr = progress.NewStderrWriter(s.Tracker, job.ID, totalDur, &stderrBuf)
@@ -227,7 +253,12 @@ func (s *Scheduler) ExecuteJob(ctx context.Context, job *db.Job, mf db.MediaFile
 	job.FinishedAt = &finished
 	job.DurationMS = finished.Sub(start).Milliseconds()
 
-	if runErr != nil {
+	if jobCtx.Err() != nil && ctx.Err() == nil {
+		_ = os.Remove(tempOutPath)
+		job.Status = db.JobStatusFailed
+		job.ErrorSummary = "cancelled by user"
+		_ = s.store.UpdateMediaFileStatus(mf.ID, db.FileStatusFailed, "")
+	} else if runErr != nil {
 		_ = os.Remove(tempOutPath)
 		job.Status = db.JobStatusFailed
 		job.ErrorSummary = fmt.Sprintf("ffmpeg exited with code %d: %v", exitCode, runErr)

@@ -634,18 +634,19 @@ func containsAny(s string, subs ...string) bool {
 	return false
 }
 
-// RetryJob resets a failed job's file to pending/queued by creating a new queued job for it (preserving is_test).
-func (d *DB) RetryJob(jobID string, newJobID string) error {
+// RequeueJob creates a new queued job for the failed job's file (preserving is_test)
+// and marks the old failed job as 'skipped' so it leaves the Failures list while staying in Job History.
+func (d *DB) RequeueJob(jobID string, newJobID string) (isTest bool, err error) {
 	var fileID, libID, origSize int64
 	var isTestInt int
 	var nodeID, workerType, taskDiff, cmd string
 	var profVer int
-	err := d.sql.QueryRow(
+	err = d.sql.QueryRow(
 		`SELECT file_id, library_id, is_test, node_id, worker_type, profile_version, task_diff_json, ffmpeg_command, original_size_bytes
 		 FROM jobs WHERE id = ?`, jobID,
 	).Scan(&fileID, &libID, &isTestInt, &nodeID, &workerType, &profVer, &taskDiff, &cmd, &origSize)
 	if err != nil {
-		return err
+		return false, err
 	}
 	now := time.Now().UTC()
 	if err := d.CreateJob(&Job{
@@ -662,12 +663,50 @@ func (d *DB) RetryJob(jobID string, newJobID string) error {
 		OriginalSizeBytes: origSize,
 		QueuedAt:          now,
 	}); err != nil {
-		return err
+		return false, err
 	}
+	_, _ = d.sql.Exec(`UPDATE jobs SET status = ? WHERE id = ?`, string(JobStatusSkipped), jobID)
 	if isTestInt == 0 {
-		return d.UpdateMediaFileStatus(fileID, FileStatusQueued, "")
+		if err := d.UpdateMediaFileStatus(fileID, FileStatusQueued, ""); err != nil {
+			return false, err
+		}
 	}
-	return nil
+	return isTestInt != 0, nil
+}
+
+// RequeueAllFailed requeues all failed jobs for the given mode (isTest) and returns the new job IDs.
+func (d *DB) RequeueAllFailed(isTest bool, newID func() string) ([]string, error) {
+	rows, err := d.sql.Query(`SELECT id FROM jobs WHERE status = ? AND is_test = ?`, string(JobStatusFailed), boolToInt(isTest))
+	if err != nil {
+		return nil, err
+	}
+	var failedIDs []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err == nil {
+			failedIDs = append(failedIDs, id)
+		}
+	}
+	_ = rows.Close()
+
+	var created []string
+	for _, fid := range failedIDs {
+		nid := newID()
+		if _, err := d.RequeueJob(fid, nid); err == nil {
+			created = append(created, nid)
+		}
+	}
+	return created, nil
+}
+
+// MarkJobCancelled marks an active job as failed ("cancelled by user") if it hasn't finished yet.
+func (d *DB) MarkJobCancelled(jobID string) error {
+	now := time.Now().UTC()
+	_, err := d.sql.Exec(
+		`UPDATE jobs SET status = ?, error_summary = ?, finished_at = ? WHERE id = ? AND status IN (?, ?)`,
+		string(JobStatusFailed), "cancelled by user", now, jobID, string(JobStatusRunning), string(JobStatusQueued),
+	)
+	return err
 }
 
 // IgnoreJobFile marks the file associated with jobID as ignored for its current size/mtime/profile version.

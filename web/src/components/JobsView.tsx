@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { RotateCcw, EyeOff, History } from 'lucide-react';
+import { RotateCcw, EyeOff, History, XCircle } from 'lucide-react';
 import { api, EnrichedJob, formatBytes } from '../api';
 
 interface TableProps {
@@ -29,9 +29,15 @@ function JobTable({ tab, mode = 'live', refreshKey = 0, onOpenHistory }: TablePr
     return () => clearInterval(timer);
   }, [tab, mode, refreshKey]);
 
-  const handleRetry = async (e: React.MouseEvent, id: string) => {
+  const handleRequeue = async (e: React.MouseEvent, id: string) => {
     e.stopPropagation();
-    await api.retryJob(id);
+    await api.requeueJob(id);
+    load();
+  };
+
+  const handleCancel = async (e: React.MouseEvent, id: string) => {
+    e.stopPropagation();
+    await api.cancelJob(id);
     load();
   };
 
@@ -138,13 +144,21 @@ function JobTable({ tab, mode = 'live', refreshKey = 0, onOpenHistory }: TablePr
               </td>
               <td className="px-4 py-3 text-right">
                 <div className="inline-flex items-center gap-2">
+                  {tab === 'active' && (
+                    <button
+                      onClick={(e) => handleCancel(e, job.id)}
+                      className="inline-flex items-center gap-1 rounded-md bg-rose-500/15 px-2.5 py-1 text-xs font-medium text-rose-300 hover:bg-rose-500/25"
+                    >
+                      <XCircle className="h-3.5 w-3.5" /> Cancel
+                    </button>
+                  )}
                   {tab === 'failures' && (
                     <>
                       <button
-                        onClick={(e) => handleRetry(e, job.id)}
+                        onClick={(e) => handleRequeue(e, job.id)}
                         className="inline-flex items-center gap-1 rounded-md bg-sky-500/15 px-2.5 py-1 text-xs font-medium text-sky-300 hover:bg-sky-500/25"
                       >
-                        <RotateCcw className="h-3.5 w-3.5" /> Retry
+                        <RotateCcw className="h-3.5 w-3.5" /> Requeue
                       </button>
                       <button
                         onClick={(e) => handleIgnore(e, job.id)}
@@ -206,6 +220,12 @@ export function JobTabsCard({
   onOpenHistory: (fileId: number, filePath: string) => void;
 }) {
   const [subTab, setSubTab] = useState<'queue' | 'success' | 'failures'>('queue');
+  const [localRefresh, setLocalRefresh] = useState(0);
+
+  const handleRequeueAll = async () => {
+    await api.requeueAll(mode === 'test');
+    setLocalRefresh((k) => k + 1);
+  };
 
   return (
     <div className="rounded-xl border border-neutral-800/80 bg-neutral-950 overflow-hidden">
@@ -229,15 +249,25 @@ export function JobTabsCard({
             </button>
           ))}
         </div>
-        {subTab === 'success' && (
-          <span className="text-xs text-neutral-500">
-            {mode === 'test'
-              ? 'Written to custom test output directory (originals untouched)'
-              : 'Replaced in-place automatically (no staging area)'}
-          </span>
-        )}
+        <div className="flex items-center gap-3">
+          {subTab === 'success' && (
+            <span className="text-xs text-neutral-500">
+              {mode === 'test'
+                ? 'Written to custom test output directory (originals untouched)'
+                : 'Replaced in-place automatically (no staging area)'}
+            </span>
+          )}
+          {subTab === 'failures' && (
+            <button
+              onClick={handleRequeueAll}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-sky-500/15 px-3 py-1.5 text-xs font-medium text-sky-300 hover:bg-sky-500/25"
+            >
+              <RotateCcw className="h-3.5 w-3.5" /> Requeue All
+            </button>
+          )}
+        </div>
       </div>
-      <JobTable tab={subTab} mode={mode} refreshKey={refreshKey} onOpenHistory={onOpenHistory} />
+      <JobTable tab={subTab} mode={mode} refreshKey={refreshKey + localRefresh} onOpenHistory={onOpenHistory} />
     </div>
   );
 }
