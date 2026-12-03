@@ -45,11 +45,6 @@ func main() {
 	}
 	_ = os.MkdirAll(cacheDir, 0o755)
 
-	ffmpegPath := os.Getenv("FFMPEG_PATH")
-	if ffmpegPath == "" {
-		ffmpegPath = "ffmpeg"
-	}
-
 	hostname, _ := os.Hostname()
 	nodeID := os.Getenv("NODE_ID")
 	if nodeID == "" {
@@ -58,6 +53,11 @@ func main() {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+
+	ffmpegPath, ffErr := ensureFFmpeg(ctx)
+	if ffErr != nil {
+		log.Printf("ffmpeg setup warning: %v", ffErr)
+	}
 
 	nvCaps, nvErr := (compiler.NVENCProvider{}).Detect(ctx, ffmpegPath)
 	hasNVENC := nvErr == nil && nvCaps.Available
