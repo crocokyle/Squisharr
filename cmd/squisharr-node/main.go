@@ -61,6 +61,9 @@ func main() {
 
 	nvCaps, nvErr := (compiler.NVENCProvider{}).Detect(ctx, ffmpegPath)
 	hasNVENC := nvErr == nil && nvCaps.Available
+	if !hasNVENC {
+		log.Printf("NVENC unavailable (ffmpeg=%q): %v", ffmpegPath, nvErr)
+	}
 
 	conn, err := grpc.NewClient(
 		serverAddr,

@@ -50,16 +50,29 @@ func (NVENCProvider) Detect(ctx context.Context, ffmpegPath string) (Capabilitie
 		}
 	}
 	if len(codecs) == 0 {
-		return Capabilities{Available: false}, nil
+		return Capabilities{Available: false}, fmt.Errorf("no *_nvenc encoders reported by %q", ffmpegPath)
 	}
 	// Verify CUDA device actually works with a 1-frame null probe.
+	probeCodec := codecs[0]
+	for _, c := range codecs {
+		if c == "hevc_nvenc" {
+			probeCodec = c
+			break
+		}
+	}
 	probeCmd := exec.CommandContext(ctx, ffmpegPath,
 		"-hide_banner", "-loglevel", "error",
 		"-f", "lavfi", "-i", "color=c=black:s=256x256:d=0.1",
-		"-c:v", "hevc_nvenc", "-f", "null", "-",
+		"-c:v", probeCodec, "-f", "null", "-",
 	)
+	var probeStderr bytes.Buffer
+	probeCmd.Stderr = &probeStderr
 	if err := probeCmd.Run(); err != nil {
-		return Capabilities{Available: false}, nil
+		msg := strings.TrimSpace(probeStderr.String())
+		if msg != "" {
+			return Capabilities{Available: false}, fmt.Errorf("%s probe failed: %w (%s)", probeCodec, err, msg)
+		}
+		return Capabilities{Available: false}, fmt.Errorf("%s probe failed: %w", probeCodec, err)
 	}
 	return Capabilities{Available: true, Codecs: codecs, MaxSessions: 3}, nil
 }
