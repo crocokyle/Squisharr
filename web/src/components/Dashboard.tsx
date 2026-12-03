@@ -625,22 +625,44 @@ export function Dashboard({ mode = 'live', refreshKey = 0, onStats, onNodesChang
             </div>
           </div>
 
-          <div className="h-64 w-full">
-            <ResponsiveContainer width="100%" height="100%">
-              <LineChart data={stats?.throughput ?? []}>
-                <CartesianGrid strokeDasharray="3 3" stroke="#171717" />
-                <XAxis dataKey="bucket" stroke="#737373" fontSize={12} />
-                <YAxis yAxisId="left" stroke="#38bdf8" fontSize={12} />
-                {showSavedGB && <YAxis yAxisId="right" orientation="right" stroke="#34d399" fontSize={12} />}
-                <Tooltip
-                  contentStyle={{ backgroundColor: '#000000', borderColor: '#262626', fontSize: '12px' }}
-                />
-                <Line yAxisId="left" type="monotone" dataKey="count" name="Transcodes" stroke="#38bdf8" strokeWidth={2} dot={false} />
-                {showSavedGB && (
-                  <Line yAxisId="right" type="monotone" dataKey="saved_gb" name="Saved (GB)" stroke="#34d399" strokeWidth={2} dot={false} />
-                )}
-              </LineChart>
-            </ResponsiveContainer>
+          <div className="relative h-64 w-full">
+            {(stats?.throughput?.length ?? 0) === 0 ? (
+              <div className="flex h-full w-full items-center justify-center rounded-lg border border-dashed border-neutral-800/80 text-xs text-neutral-500">
+                No completed transcodes yet
+              </div>
+            ) : (
+              <ResponsiveContainer width="100%" height="100%">
+                <LineChart data={stats?.throughput ?? []}>
+                  <CartesianGrid strokeDasharray="3 3" stroke="#171717" />
+                  <XAxis dataKey="bucket" stroke="#737373" fontSize={12} />
+                  <YAxis yAxisId="left" stroke="#38bdf8" fontSize={12} allowDecimals={false} />
+                  {showSavedGB && <YAxis yAxisId="right" orientation="right" stroke="#34d399" fontSize={12} />}
+                  <Tooltip
+                    contentStyle={{ backgroundColor: '#000000', borderColor: '#262626', fontSize: '12px' }}
+                  />
+                  <Line
+                    yAxisId="left"
+                    type="monotone"
+                    dataKey="count"
+                    name="Transcodes"
+                    stroke="#38bdf8"
+                    strokeWidth={2}
+                    dot={(stats?.throughput?.length ?? 0) <= 1 ? { r: 3 } : false}
+                  />
+                  {showSavedGB && (
+                    <Line
+                      yAxisId="right"
+                      type="monotone"
+                      dataKey="saved_gb"
+                      name="Saved (GB)"
+                      stroke="#34d399"
+                      strokeWidth={2}
+                      dot={(stats?.throughput?.length ?? 0) <= 1 ? { r: 3 } : false}
+                    />
+                  )}
+                </LineChart>
+              </ResponsiveContainer>
+            )}
           </div>
         </div>
 
