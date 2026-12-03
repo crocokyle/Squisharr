@@ -607,6 +607,7 @@ func (s *Server) handleJobsByStatus(status db.JobStatus, isTest bool) http.Handl
 					jobs[i].FPS = info.FPS
 					jobs[i].Speed = info.Speed
 					jobs[i].ETASec = info.ETASec
+					jobs[i].Stage = info.Stage
 				}
 			}
 		}

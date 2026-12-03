@@ -16,6 +16,7 @@ type Info struct {
 	Speed      string  `json:"speed"`
 	OutTimeSec float64 `json:"out_time_sec"`
 	ETASec     float64 `json:"eta_sec"`
+	Stage      string  `json:"stage,omitempty"`
 }
 
 // Tracker stores thread-safe live progress for currently running jobs.
@@ -29,9 +30,23 @@ func NewTracker() *Tracker {
 	return &Tracker{jobs: make(map[string]Info)}
 }
 
-// Set updates live progress for jobID.
+// Set updates live progress for jobID, preserving Stage if info.Stage is empty.
 func (t *Tracker) Set(jobID string, info Info) {
 	t.mu.Lock()
+	if info.Stage == "" {
+		if prev, ok := t.jobs[jobID]; ok {
+			info.Stage = prev.Stage
+		}
+	}
+	t.jobs[jobID] = info
+	t.mu.Unlock()
+}
+
+// SetStage updates only the active stage label for jobID while preserving progress metrics.
+func (t *Tracker) SetStage(jobID, stage string) {
+	t.mu.Lock()
+	info := t.jobs[jobID]
+	info.Stage = stage
 	t.jobs[jobID] = info
 	t.mu.Unlock()
 }

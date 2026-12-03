@@ -153,6 +153,7 @@ func (s *Scheduler) ReportRemoteProgress(_ context.Context, req *nodegrpc.JobPro
 			Speed:      req.Speed,
 			OutTimeSec: req.OutTimeSec,
 			ETASec:     req.ETASec,
+			Stage:      req.Stage,
 		})
 	}
 	if req.LogText != "" {
@@ -278,6 +279,9 @@ func (s *Scheduler) ExecuteJob(ctx context.Context, job *db.Job, mf db.MediaFile
 	var stagedInput string
 	if inputPath != "" && inputPath != mf.Path {
 		stagedInput = inputPath
+		if s.Tracker != nil {
+			s.Tracker.SetStage(job.ID, "Copying to cache")
+		}
 		fmt.Fprintf(&logBuf, "[orchestration] staging_input=%s -> %s\n", mf.Path, stagedInput)
 		if copyErr := CopyFile(mf.Path, stagedInput); copyErr != nil {
 			_ = os.Remove(stagedInput)
@@ -318,9 +322,12 @@ func (s *Scheduler) ExecuteJob(ctx context.Context, job *db.Job, mf db.MediaFile
 	cmd.Stdout = &stdoutBuf
 	cmd.Stderr = progress.NewStderrWriter(s.Tracker, job.ID, totalDur, &stderrBuf)
 
+	if s.Tracker != nil {
+		s.Tracker.SetStage(job.ID, "Transcoding")
+	}
 	runErr := cmd.Run()
 	if s.Tracker != nil {
-		s.Tracker.Delete(job.ID)
+		defer s.Tracker.Delete(job.ID)
 	}
 	exitCode := 0
 	if cmd.ProcessState != nil {
@@ -353,6 +360,9 @@ func (s *Scheduler) ExecuteJob(ctx context.Context, job *db.Job, mf db.MediaFile
 			_ = os.Remove(mf.Path)
 		}
 	} else {
+		if s.Tracker != nil {
+			s.Tracker.SetStage(job.ID, "Validating & copying back")
+		}
 		finalPath, ver, verErr := VerifyAndDeliver(
 			ctx, s.ffprobePath, mf.Path, tempOutPath,
 			compiled.OutputExt, spec.Guardrail.RequireSmaller, spec.Guardrail.MaxSizeRatio,
@@ -640,7 +650,8 @@ func (s *Scheduler) CompleteRemoteJob(ctx context.Context, req *nodegrpc.Complet
 	remoteOut := filepath.Join(s.GetCacheDir(), fmt.Sprintf("%s.remote.out", job.ID))
 	defer os.Remove(remoteOut)
 	if s.Tracker != nil {
-		s.Tracker.Delete(job.ID)
+		s.Tracker.SetStage(job.ID, "Validating & delivering")
+		defer s.Tracker.Delete(job.ID)
 	}
 	s.liveLogMu.Lock()
 	delete(s.liveLogs, job.ID)

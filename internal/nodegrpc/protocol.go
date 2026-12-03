@@ -101,6 +101,7 @@ type JobProgressRequest struct {
 	Speed      string  `json:"speed"`
 	OutTimeSec float64 `json:"out_time_sec"`
 	ETASec     float64 `json:"eta_sec"`
+	Stage      string  `json:"stage,omitempty"`
 	LogText    string  `json:"log_text,omitempty"`
 }
 

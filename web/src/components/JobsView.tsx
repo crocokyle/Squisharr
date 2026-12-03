@@ -178,8 +178,8 @@ function JobTable({ tab, mode = 'live', refreshKey = 0, nodeFilter = 'all', onOp
           return dir * (ea - eb);
         }
         case 'status': {
-          const sa = a.failure_status || a.error_summary || 'Failed';
-          const sb = b.failure_status || b.error_summary || 'Failed';
+          const sa = tab === 'active' ? (a.stage || 'Running') : (a.failure_status || a.error_summary || 'Failed');
+          const sb = tab === 'active' ? (b.stage || 'Running') : (b.failure_status || b.error_summary || 'Failed');
           return dir * sa.localeCompare(sb);
         }
         case 'original':
@@ -285,10 +285,11 @@ function JobTable({ tab, mode = 'live', refreshKey = 0, nodeFilter = 'all', onOp
           <tr>
             {renderSortHeader('file', 'File')}
             {renderSortHeader('tasks', 'Tasks')}
+            {tab === 'active' && renderSortHeader('status', 'Status')}
             {tab === 'active' && renderSortHeader('progress', 'Progress')}
             {tab === 'active' && renderSortHeader('eta', 'ETA')}
             {tab === 'failures' && renderSortHeader('status', 'Status')}
-            {renderSortHeader('original', 'Original')}
+            {tab !== 'active' && renderSortHeader('original', 'Original')}
             {tab === 'success' && renderSortHeader('output', 'Output')}
             {tab === 'success' && renderSortHeader('ratio', 'Ratio')}
             {tab !== 'active' && renderSortHeader('time', 'Time')}
@@ -331,7 +332,9 @@ function JobTable({ tab, mode = 'live', refreshKey = 0, nodeFilter = 'all', onOp
                       <Zap className="h-3.5 w-3.5" />
                     </span>
                   )}
-                  <span className="truncate">{job.file_path}</span>
+                  <span className="truncate">
+                    {tab === 'active' ? (job.file_path.split(/[\\/]/).pop() || job.file_path) : job.file_path}
+                  </span>
                 </div>
               </td>
               <td className="min-w-[160px] px-4 py-3 text-xs">
@@ -359,6 +362,13 @@ function JobTable({ tab, mode = 'live', refreshKey = 0, nodeFilter = 'all', onOp
                 </div>
               </td>
               {tab === 'active' && (
+                <td className="px-4 py-3 text-xs whitespace-nowrap">
+                  <span className="inline-flex items-center rounded-md border border-neutral-800 bg-black px-2 py-0.5 font-medium text-neutral-200">
+                    {job.stage || 'Running'}
+                  </span>
+                </td>
+              )}
+              {tab === 'active' && (
                 <td className="min-w-[180px] px-4 py-3">
                   <div className="mb-1 flex items-center justify-center text-[11px] font-mono text-neutral-400 min-h-[16px]">
                     {job.fps ? `${job.fps.toFixed(0)} fps` : ''}{job.speed ? ` · ${job.speed}` : ''}
@@ -384,7 +394,9 @@ function JobTable({ tab, mode = 'live', refreshKey = 0, nodeFilter = 'all', onOp
                   {job.failure_status || job.error_summary || 'Failed'}
                 </td>
               )}
-              <td className="px-4 py-3 text-neutral-300">{formatBytes(job.original_size_bytes)}</td>
+              {tab !== 'active' && (
+                <td className="px-4 py-3 text-neutral-300">{formatBytes(job.original_size_bytes)}</td>
+              )}
               {tab === 'success' && (
                 <td className={`px-4 py-3 ${
                   job.output_size_bytes && job.output_size_bytes > job.original_size_bytes
@@ -439,6 +451,13 @@ function JobTable({ tab, mode = 'live', refreshKey = 0, nodeFilter = 'all', onOp
                     <History className="h-3.5 w-3.5" />
                   </button>
                   {tab === 'active' && (
+                <td className="px-4 py-3 text-xs whitespace-nowrap">
+                  <span className="inline-flex items-center rounded-md border border-neutral-800 bg-black px-2 py-0.5 font-medium text-neutral-200">
+                    {job.stage || 'Running'}
+                  </span>
+                </td>
+              )}
+              {tab === 'active' && (
                     <button
                       onClick={(e) => handleCancel(e, job.id)}
                       className="inline-flex items-center rounded-md bg-rose-500/15 px-2 py-1 text-xs text-rose-300 hover:bg-rose-500/25"

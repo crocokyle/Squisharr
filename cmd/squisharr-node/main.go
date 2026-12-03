@@ -168,6 +168,13 @@ func runRemoteJob(ctx context.Context, conn *grpc.ClientConn, nodeID, cacheDir, 
 	if !nodegrpc.DirectMountAccessible(job.InputPath, job.InputSizeBytes) {
 		stagedInput = filepath.Join(cacheDir, fmt.Sprintf("%s.src%s", job.JobID, filepath.Ext(job.InputPath)))
 		defer os.Remove(stagedInput)
+		var progResp nodegrpc.JobProgressResponse
+		_ = conn.Invoke(ctx, "/"+nodegrpc.ServiceName+"/ReportJobProgress", &nodegrpc.JobProgressRequest{
+			JobID:   job.JobID,
+			NodeID:  nodeID,
+			Stage:   "Streaming to node",
+			LogText: logBuf.String(),
+		}, &progResp)
 		fmt.Fprintf(&logBuf, "[orchestration] streaming source via gRPC to %s\n", stagedInput)
 		if err := receiveFileFromServer(ctx, conn, job.JobID, job.InputPath, stagedInput); err != nil {
 			reportCompletion(ctx, conn, nodeID, job.JobID, -1, fmt.Sprintf("gRPC download failed: %v", err), logBuf.String(), time.Since(start))
@@ -227,6 +234,7 @@ func runRemoteJob(ctx context.Context, conn *grpc.ClientConn, nodeID, cacheDir, 
 					Speed:      info.Speed,
 					OutTimeSec: info.OutTimeSec,
 					ETASec:     info.ETASec,
+					Stage:      "Transcoding",
 					LogText:    logBuf.String() + "\n--- FFMPEG STDERR (LIVE) ---\n" + stderr.String(),
 				}, &resp)
 			}
@@ -247,6 +255,14 @@ func runRemoteJob(ctx context.Context, conn *grpc.ClientConn, nodeID, cacheDir, 
 		return
 	}
 
+	var upProgResp nodegrpc.JobProgressResponse
+	_ = conn.Invoke(ctx, "/"+nodegrpc.ServiceName+"/ReportJobProgress", &nodegrpc.JobProgressRequest{
+		JobID:   job.JobID,
+		NodeID:  nodeID,
+		Percent: 100,
+		Stage:   "Streaming to server",
+		LogText: logBuf.String(),
+	}, &upProgResp)
 	fmt.Fprintf(&logBuf, "[orchestration] streaming output via gRPC back to server\n")
 	if err := sendFileToServer(ctx, conn, job.JobID, tempOut); err != nil {
 		log.Printf("Job %s upload failed: %v", job.JobID, err)

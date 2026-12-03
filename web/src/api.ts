@@ -41,6 +41,7 @@ export interface EnrichedJob extends Job {
   fps?: number;
   speed?: string;
   eta_sec?: number;
+  stage?: string;
 }
 
 export interface Library {
