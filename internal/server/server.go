@@ -67,6 +67,12 @@ func New(cfg config.Config, store *db.DB, logStore *logs.Store, sched *scheduler
 	if len(hub) > 0 {
 		h = hub[0]
 	}
+	testWorkers := scheduler.WorkerCounts{GPU: 1, CPU: 1, IO: 1}
+	if store != nil {
+		if g, c, i, err := store.GetWorkerSettings(true); err == nil {
+			testWorkers = scheduler.WorkerCounts{GPU: g, CPU: c, IO: i}
+		}
+	}
 	return &Server{
 		cfg:          cfg,
 		store:        store,
@@ -78,7 +84,7 @@ func New(cfg config.Config, store *db.DB, logStore *logs.Store, sched *scheduler
 		authUsername: cfg.AuthUsername,
 		authPassword: cfg.AuthPassword,
 		sessionKey:     key,
-		testWorkers:    scheduler.WorkerCounts{GPU: 1, CPU: 1, IO: 1},
+		testWorkers:    testWorkers,
 		testJobCancels: make(map[string]context.CancelFunc),
 	}
 }
@@ -478,6 +484,9 @@ func (s *Server) handleSetTestWorkers(w http.ResponseWriter, r *http.Request) {
 	s.testMu.Lock()
 	s.testWorkers = counts
 	s.testMu.Unlock()
+	if s.store != nil {
+		_ = s.store.SaveWorkerSettings(true, counts.GPU, counts.CPU, counts.IO)
+	}
 	s.handleGetTestWorkers(w, r)
 }
 

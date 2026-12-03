@@ -57,15 +57,21 @@ func New(store *db.DB, logStore *logs.Store, cfg config.Config, encoder compiler
 	if encoder == nil {
 		encoder = compiler.CPUProvider{}
 	}
+	counts := WorkerCounts{GPU: 1, CPU: 1, IO: 1}
+	if store != nil {
+		if g, c, i, err := store.GetWorkerSettings(false); err == nil {
+			counts = WorkerCounts{GPU: g, CPU: c, IO: i}
+		}
+	}
 	return &Scheduler{
-		store:       store,
-		logStore:    logStore,
-		cfg:         cfg,
-		encoder:     encoder,
+		store:         store,
+		logStore:      logStore,
+		cfg:           cfg,
+		encoder:       encoder,
 		Tracker:       progress.NewTracker(),
 		ffmpegPath:    ffmpegPath,
 		ffprobePath:   ffprobePath,
-		counts:        WorkerCounts{GPU: 1, CPU: 1, IO: 1},
+		counts:        counts,
 		activeCancels: make(map[string]context.CancelFunc),
 	}
 }
@@ -82,10 +88,9 @@ func (s *Scheduler) CancelJob(jobID string) bool {
 	return false
 }
 
-// SetWorkerCounts updates live worker concurrency limits.
+// SetWorkerCounts updates live worker concurrency limits and persists them in SQLite.
 func (s *Scheduler) SetWorkerCounts(c WorkerCounts) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	if c.GPU < 0 {
 		c.GPU = 0
 	}
@@ -96,6 +101,10 @@ func (s *Scheduler) SetWorkerCounts(c WorkerCounts) {
 		c.IO = 0
 	}
 	s.counts = c
+	s.mu.Unlock()
+	if s.store != nil {
+		_ = s.store.SaveWorkerSettings(false, c.GPU, c.CPU, c.IO)
+	}
 }
 
 // GetWorkerCounts returns current worker concurrency limits.

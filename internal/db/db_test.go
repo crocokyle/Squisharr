@@ -186,3 +186,34 @@ func TestMarkJobStartedWithWorker(t *testing.T) {
 		t.Fatalf("expected running job with WorkerType=cpu, got %+v", running)
 	}
 }
+
+func TestWorkerSettingsPersistence(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "squisharr.db")
+	store, err := Open(dbPath)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer store.Close()
+
+	// Defaults before saving should be 1, 1, 1.
+	g, c, i, err := store.GetWorkerSettings(false)
+	if err != nil || g != 1 || c != 1 || i != 1 {
+		t.Fatalf("expected default (1,1,1), got (%d,%d,%d) err=%v", g, c, i, err)
+	}
+
+	if err := store.SaveWorkerSettings(false, 4, 6, 2); err != nil {
+		t.Fatalf("SaveWorkerSettings(live): %v", err)
+	}
+	if err := store.SaveWorkerSettings(true, 3, 5, 4); err != nil {
+		t.Fatalf("SaveWorkerSettings(test): %v", err)
+	}
+
+	g, c, i, _ = store.GetWorkerSettings(false)
+	if g != 4 || c != 6 || i != 2 {
+		t.Fatalf("expected live (4,6,2), got (%d,%d,%d)", g, c, i)
+	}
+	tg, tc, ti, _ := store.GetWorkerSettings(true)
+	if tg != 3 || tc != 5 || ti != 4 {
+		t.Fatalf("expected test (3,5,4), got (%d,%d,%d)", tg, tc, ti)
+	}
+}

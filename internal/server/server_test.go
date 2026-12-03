@@ -128,4 +128,30 @@ func TestOptionalAuthAndFailuresStatusColumn(t *testing.T) {
 	if len(testHist) != 1 || testHist[0].ID != "run-1" {
 		t.Fatalf("expected only test job run-1 in test history, got %+v", testHist)
 	}
+
+	// Verify PUT /api/workers and PUT /api/test-mode/workers persist across Server/Scheduler restarts.
+	setLiveReq := httptest.NewRequest(http.MethodPut, "/api/workers", bytes.NewBufferString(`{"gpu":3,"cpu":5,"io":2}`))
+	setLiveReq.AddCookie(cookies[0])
+	setLiveRec := httptest.NewRecorder()
+	handler.ServeHTTP(setLiveRec, setLiveReq)
+	if setLiveRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on PUT /api/workers, got %d", setLiveRec.Code)
+	}
+
+	setTestReq := httptest.NewRequest(http.MethodPut, "/api/test-mode/workers", bytes.NewBufferString(`{"gpu":4,"cpu":4,"io":3}`))
+	setTestReq.AddCookie(cookies[0])
+	setTestRec := httptest.NewRecorder()
+	handler.ServeHTTP(setTestRec, setTestReq)
+	if setTestRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on PUT /api/test-mode/workers, got %d", setTestRec.Code)
+	}
+
+	sched2 := scheduler.New(store, logStore, cfg, compiler.CPUProvider{}, "", "")
+	srv2 := New(cfg, store, logStore, sched2, compiler.CPUProvider{})
+	if c := sched2.GetWorkerCounts(); c.GPU != 3 || c.CPU != 5 || c.IO != 2 {
+		t.Fatalf("expected persisted live workers (3,5,2), got %+v", c)
+	}
+	if srv2.testWorkers.GPU != 4 || srv2.testWorkers.CPU != 4 || srv2.testWorkers.IO != 3 {
+		t.Fatalf("expected persisted test workers (4,4,3), got %+v", srv2.testWorkers)
+	}
 }

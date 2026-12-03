@@ -122,6 +122,11 @@ CREATE TABLE IF NOT EXISTS jobs (
 
 CREATE INDEX IF NOT EXISTS idx_jobs_file_queued ON jobs(file_id, queued_at DESC);
 CREATE INDEX IF NOT EXISTS idx_jobs_status_queued ON jobs(status, queued_at DESC);
+
+CREATE TABLE IF NOT EXISTS app_settings (
+	key TEXT PRIMARY KEY,
+	value TEXT NOT NULL
+);
 `
 	if _, err := d.sql.Exec(schema); err != nil {
 		return err
@@ -777,6 +782,59 @@ func (d *DB) StopTestJobs() (int64, error) {
 		return 0, err
 	}
 	return res.RowsAffected()
+}
+
+// GetWorkerSettings loads persisted worker concurrency counts for live or test mode,
+// defaulting to 1, 1, 1 when not yet saved.
+func (d *DB) GetWorkerSettings(isTest bool) (gpu, cpu, io int, err error) {
+	gpu, cpu, io = 1, 1, 1
+	key := "workers_live"
+	if isTest {
+		key = "workers_test"
+	}
+	var raw string
+	qErr := d.sql.QueryRow(`SELECT value FROM app_settings WHERE key = ?`, key).Scan(&raw)
+	if qErr == sql.ErrNoRows {
+		return gpu, cpu, io, nil
+	}
+	if qErr != nil {
+		return gpu, cpu, io, qErr
+	}
+	var parsed struct {
+		GPU int `json:"gpu"`
+		CPU int `json:"cpu"`
+		IO  int `json:"io"`
+	}
+	if uErr := json.Unmarshal([]byte(raw), &parsed); uErr != nil {
+		return gpu, cpu, io, uErr
+	}
+	return max(0, parsed.GPU), max(0, parsed.CPU), max(0, parsed.IO), nil
+}
+
+// SaveWorkerSettings persists worker concurrency counts for live or test mode in SQLite.
+func (d *DB) SaveWorkerSettings(isTest bool, gpu, cpu, io int) error {
+	key := "workers_live"
+	if isTest {
+		key = "workers_test"
+	}
+	payload, err := json.Marshal(struct {
+		GPU int `json:"gpu"`
+		CPU int `json:"cpu"`
+		IO  int `json:"io"`
+	}{
+		GPU: max(0, gpu),
+		CPU: max(0, cpu),
+		IO:  max(0, io),
+	})
+	if err != nil {
+		return err
+	}
+	_, err = d.sql.Exec(
+		`INSERT INTO app_settings (key, value) VALUES (?, ?)
+		 ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+		key, string(payload),
+	)
+	return err
 }
 
 // GetTotalSpaceSaved returns the net total bytes saved across completed jobs for the given mode
