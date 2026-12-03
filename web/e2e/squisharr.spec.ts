@@ -391,7 +391,7 @@ test.describe('Squisharr Web UI', () => {
     await page.goto('/');
     await expect(page.getByRole('heading', { name: 'Host (local)' })).toBeVisible();
     await expect(page.getByRole('heading', { name: 'Anuhea' })).toBeVisible();
-    await expect(page.getByText('ENC', { exact: true }).first()).toBeVisible();
+    await expect(page.getByText('ENCODER', { exact: true }).first()).toBeVisible();
 
     const bnIcon = page.getByLabel('GPU bottleneck');
     await expect(bnIcon).toBeVisible();

@@ -15,9 +15,9 @@ import { FileBrowserModal } from './FileBrowserModal';
 
 const UTIL_METRICS = [
   { suffix: 'cpu', label: 'CPU', color: '#f59e0b' },
-  { suffix: 'enc', label: 'ENC', color: '#10b981' },
+  { suffix: 'enc', label: 'ENCODER', color: '#10b981' },
   { suffix: 'gpu', label: 'GPU', color: '#a855f7' },
-  { suffix: 'dec', label: 'DEC', color: '#06b6d4' },
+  { suffix: 'dec', label: 'DECODER', color: '#06b6d4' },
   { suffix: 'iowait', label: 'I/O', color: '#38bdf8' },
 ] as const;
 
