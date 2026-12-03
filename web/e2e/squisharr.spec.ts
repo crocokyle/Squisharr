@@ -470,9 +470,12 @@ test.describe('Squisharr Web UI', () => {
     await expect(iqSwitch).toBeVisible();
     await expect(iqSwitch).toHaveAttribute('aria-checked', 'true');
 
-    const labelWithTooltip = iqSwitch.locator('xpath=ancestor::label');
-    await expect(labelWithTooltip).toHaveAttribute(
-      'title',
+    const infoBtn = page.getByRole('button', { name: 'Intelligent hardware queuing info' });
+    await expect(infoBtn).toBeVisible();
+    await infoBtn.click();
+    const tooltip = page.getByRole('tooltip');
+    await expect(tooltip).toBeVisible();
+    await expect(tooltip).toHaveText(
       'Intelligent hardware queuing assesses which types of workers (CPU, GPU, or IO) can handle more work and assigns jobs to make use of all your hardware, churning through your library faster than traditional queuing.',
     );
 
