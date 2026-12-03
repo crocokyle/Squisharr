@@ -248,6 +248,8 @@ func RunSamples(
 		start := time.Now()
 		cmd := exec.CommandContext(ctx, ffmpegPath, compiled.Args...)
 		if out, err := cmd.CombinedOutput(); err != nil {
+			_ = os.Remove(outPath)
+			sr.OutputPath = ""
 			sr.Error = fmt.Sprintf("%v: %s", err, strings.TrimSpace(string(out)))
 		} else if info, err := os.Stat(outPath); err == nil {
 			sr.OutputBytes = info.Size()

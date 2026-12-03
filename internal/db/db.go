@@ -408,6 +408,15 @@ func (d *DB) CreateJob(j *Job) error {
 	return err
 }
 
+// MarkJobStarted marks a job as 'running' in SQLite so /api/jobs/active displays it immediately.
+func (d *DB) MarkJobStarted(jobID string, startedAt time.Time) error {
+	_, err := d.sql.Exec(
+		`UPDATE jobs SET status = ?, started_at = ? WHERE id = ?`,
+		string(JobStatusRunning), startedAt, jobID,
+	)
+	return err
+}
+
 // UpdateJobCompletion updates a job's execution outcome, verification, and log metadata.
 func (d *DB) UpdateJobCompletion(j *Job) error {
 	_, err := d.sql.Exec(

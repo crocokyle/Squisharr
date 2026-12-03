@@ -134,6 +134,9 @@ func Compile(
 			args = append(args, "-c:s", "mov_text")
 		} else if subTask != nil && subTask.TargetFormat != "" && subTask.TargetFormat != "copy" {
 			args = append(args, "-c:s", subTask.TargetFormat)
+		} else if hasSubtitleCodec(probe, "mov_text") {
+			// MKV/WebM cannot stream-copy MP4 mov_text; convert to SRT.
+			args = append(args, "-c:s", "srt")
 		} else {
 			args = append(args, "-c:s", "copy")
 		}
@@ -151,6 +154,18 @@ func Compile(
 		OutputExt:    ext,
 		PipelineMode: pipelineMode,
 	}
+}
+
+func hasSubtitleCodec(probe *scanner.ProbeResult, codec string) bool {
+	if probe == nil {
+		return false
+	}
+	for _, s := range probe.SubtitleStreams() {
+		if strings.EqualFold(s.CodecName, codec) {
+			return true
+		}
+	}
+	return false
 }
 
 func isSubtitleCompatible(probe *scanner.ProbeResult, streamIdx int, ext string) bool {

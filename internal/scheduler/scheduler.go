@@ -169,6 +169,7 @@ func (s *Scheduler) ExecuteJob(ctx context.Context, job *db.Job, mf db.MediaFile
 	start := time.Now().UTC()
 	job.Status = db.JobStatusRunning
 	job.StartedAt = &start
+	_ = s.store.MarkJobStarted(job.ID, start)
 	_ = s.store.UpdateMediaFileStatus(mf.ID, db.FileStatusRunning, "")
 
 	var logBuf strings.Builder

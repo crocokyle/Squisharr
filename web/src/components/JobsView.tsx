@@ -20,6 +20,11 @@ function JobTable({ tab, onOpenHistory }: TableProps) {
 
   useEffect(() => {
     load();
+    if (tab !== 'active') return;
+    const timer = setInterval(() => {
+      api.jobsByTab('active').then(setJobs).catch(() => {});
+    }, 2000);
+    return () => clearInterval(timer);
   }, [tab]);
 
   const handleRetry = async (e: React.MouseEvent, id: string) => {

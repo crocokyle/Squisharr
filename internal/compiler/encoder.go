@@ -65,9 +65,12 @@ func (NVENCProvider) Detect(ctx context.Context, ffmpegPath string) (Capabilitie
 }
 
 func (NVENCProvider) BuildDecodeArgs(in scanner.ProbeStream, tonemapSDR bool) ([]string, bool) {
-	// Hybrid fallback: 10-bit H.264 decode or CPU tonemapping cannot stay purely on CUDA surfaces.
-	is10BitH264 := strings.EqualFold(in.CodecName, "h264") && strings.Contains(strings.ToLower(in.PixFmt), "10")
-	if tonemapSDR || is10BitH264 {
+	// Hybrid fallback: CPU tonemapping, 10-bit H.264, or codecs not supported by NVDEC
+	// (e.g., prores, wmv2, flv1, mpeg4, vp8) decode/filter on CPU and encode on NVENC.
+	codec := strings.ToLower(in.CodecName)
+	is10BitH264 := codec == "h264" && strings.Contains(strings.ToLower(in.PixFmt), "10")
+	nvdecSupported := codec == "h264" || codec == "hevc" || codec == "vp9" || codec == "av1" || codec == "mpeg2video" || codec == "vc1"
+	if tonemapSDR || is10BitH264 || !nvdecSupported {
 		return nil, false
 	}
 	return []string{"-hwaccel", "cuda", "-hwaccel_output_format", "cuda"}, true

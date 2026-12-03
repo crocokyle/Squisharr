@@ -12,6 +12,7 @@ export function SetupWizard() {
   const [container, setContainer] = useState('mkv');
   const [videoCodec, setVideoCodec] = useState('hevc');
   const [qualityPreset, setQualityPreset] = useState('balanced');
+  const [resOp, setResOp] = useState('lte');
   const [maxHeight, setMaxHeight] = useState('1080');
   const [convertDV5, setConvertDV5] = useState(true);
   const [audioLangs, setAudioLangs] = useState('eng, jpn');
@@ -63,7 +64,8 @@ export function SetupWizard() {
       setContainer(cfg.container?.mode === 'ignore' ? 'ignore' : cfg.container?.target || 'mkv');
       setVideoCodec(cfg.video?.mode === 'ignore' ? 'ignore' : cfg.video?.codecs?.[0] || 'hevc');
       setQualityPreset(cfg.video?.quality_preset || 'balanced');
-      setMaxHeight(cfg.resolution?.operator === 'ignore' ? 'ignore' : String(cfg.resolution?.height || 1080));
+      setResOp(cfg.resolution?.operator || 'lte');
+      setMaxHeight(cfg.resolution?.operator === 'ignore' ? '1080' : String(cfg.resolution?.height || 1080));
       setConvertDV5(cfg.video?.convert_dv_profile5 ?? true);
       setAudioLangs(Array.isArray(cfg.audio?.keep_languages) ? cfg.audio.keep_languages.join(', ') : '');
       setAudioCodec(cfg.audio?.codec || 'aac');
@@ -83,7 +85,7 @@ export function SetupWizard() {
         hdr_mode: 'preserve',
         convert_dv_profile5: convertDV5,
       },
-      resolution: maxHeight === 'ignore' ? { operator: 'ignore' } : { operator: 'lte', height: Number(maxHeight) },
+      resolution: resOp === 'ignore' ? { operator: 'ignore' } : { operator: resOp, height: Number(maxHeight) },
       audio: {
         keep_languages: audioLangs.split(',').map((s) => s.trim()).filter(Boolean),
         codec: audioCodec,
@@ -279,13 +281,22 @@ export function SetupWizard() {
               </select>
             </label>
             <label className="text-xs text-neutral-300">
-              Max Resolution
-              <select value={maxHeight} onChange={(e) => setMaxHeight(e.target.value)} className="mt-1 w-full rounded-lg border border-neutral-800 bg-black px-3 py-2 text-sm text-white">
-                <option value="2160">&lt;= 2160p (4K)</option>
-                <option value="1080">&lt;= 1080p</option>
-                <option value="720">&lt;= 720p</option>
-                <option value="ignore">I don&apos;t care</option>
-              </select>
+              Resolution Rule
+              <div className="mt-1 flex gap-2">
+                <select value={resOp} onChange={(e) => setResOp(e.target.value)} className="rounded-lg border border-neutral-800 bg-black px-2 py-2 text-sm text-white">
+                  <option value="lte">&lt;= (Cap)</option>
+                  <option value="eq">= (Exact)</option>
+                  <option value="gte">&gt;= (Min)</option>
+                  <option value="ignore">Ignore</option>
+                </select>
+                {resOp !== 'ignore' && (
+                  <select value={maxHeight} onChange={(e) => setMaxHeight(e.target.value)} className="flex-1 rounded-lg border border-neutral-800 bg-black px-3 py-2 text-sm text-white">
+                    <option value="2160">2160p (4K)</option>
+                    <option value="1080">1080p</option>
+                    <option value="720">720p</option>
+                  </select>
+                )}
+              </div>
             </label>
             <label className="text-xs text-neutral-300">
               Audio Codec
