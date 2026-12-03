@@ -11,18 +11,26 @@ import {
 import { Cpu, HardDrive, Zap, Minus, Plus, Clock, Database } from 'lucide-react';
 import { api, DashboardStats, formatBytes, formatDurationSec, WorkerCounts } from '../api';
 
-export function Dashboard() {
+interface DashboardProps {
+  mode?: 'live' | 'test';
+  refreshKey?: number;
+}
+
+export function Dashboard({ mode = 'live', refreshKey = 0 }: DashboardProps) {
   const [granularity, setGranularity] = useState<'hourly' | 'daily' | 'weekly'>('daily');
   const [showSavedGB, setShowSavedGB] = useState(true);
   const [stats, setStats] = useState<DashboardStats | null>(null);
 
   const load = () => {
-    api.dashboardStats(granularity).then(setStats).catch(() => {});
+    api.dashboardStats(granularity, mode).then(setStats).catch(() => {});
   };
 
   useEffect(() => {
     load();
-  }, [granularity]);
+    if (mode !== 'test') return;
+    const timer = setInterval(load, 2000);
+    return () => clearInterval(timer);
+  }, [granularity, mode, refreshKey]);
 
   const adjustWorker = async (key: 'gpu' | 'cpu' | 'io', delta: number) => {
     if (!stats) return;
@@ -30,7 +38,7 @@ export function Dashboard() {
       ...stats.workers,
       [key]: Math.max(0, stats.workers[key] + delta),
     };
-    const updated = await api.setWorkers(next);
+    const updated = await api.setWorkers(next, mode);
     setStats({ ...stats, workers: updated });
   };
 

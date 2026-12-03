@@ -133,7 +133,7 @@ func TestThroughputStatsDecreasesWhenFileGrows(t *testing.T) {
 		OutputSizeBytes: &outGrew, QueuedAt: now, FinishedAt: &now,
 	})
 
-	pts, err := store.GetThroughputStats("daily")
+	pts, err := store.GetThroughputStats("daily", false)
 	if err != nil {
 		t.Fatalf("GetThroughputStats: %v", err)
 	}

@@ -51,6 +51,10 @@ type Server struct {
 	authUsername string
 	authPassword string
 	sessionKey   []byte
+
+	testMu      sync.RWMutex
+	testWorkers scheduler.WorkerCounts
+	testPaused  bool
 }
 
 // New constructs a Server with all API routes and embedded SPA handler.
@@ -72,6 +76,7 @@ func New(cfg config.Config, store *db.DB, logStore *logs.Store, sched *scheduler
 		authUsername: cfg.AuthUsername,
 		authPassword: cfg.AuthPassword,
 		sessionKey:   key,
+		testWorkers:  scheduler.WorkerCounts{GPU: 1, CPU: 1, IO: 1},
 	}
 }
 
@@ -100,7 +105,7 @@ func (s *Server) Handler() http.Handler {
 	api.HandleFunc("GET /api/workers", s.handleGetWorkers)
 	api.HandleFunc("PUT /api/workers", s.handleSetWorkers)
 	api.HandleFunc("POST /api/workers/paused", s.handleSetWorkersPaused)
-	api.HandleFunc("GET /api/dashboard/stats", s.handleDashboardStats)
+	api.HandleFunc("GET /api/dashboard/stats", s.handleDashboardStatsForMode(false))
 
 	api.HandleFunc("GET /api/jobs/queue", s.handleJobsByStatus(db.JobStatusQueued, false))
 	api.HandleFunc("GET /api/jobs/active", s.handleJobsByStatus(db.JobStatusRunning, false))
@@ -117,7 +122,10 @@ func (s *Server) Handler() http.Handler {
 	api.HandleFunc("POST /api/test-mode/run", s.handleTestModeRun)
 	api.HandleFunc("POST /api/test-mode/clear", s.handleTestModeClear)
 	api.HandleFunc("POST /api/test-mode/open-output", s.handleTestModeOpenOutput)
-	api.HandleFunc("GET /api/test-mode/stats", s.handleTestModeStats)
+	api.HandleFunc("GET /api/test-mode/stats", s.handleDashboardStatsForMode(true))
+	api.HandleFunc("GET /api/test-mode/workers", s.handleGetTestWorkers)
+	api.HandleFunc("PUT /api/test-mode/workers", s.handleSetTestWorkers)
+	api.HandleFunc("POST /api/test-mode/workers/paused", s.handleSetTestWorkersPaused)
 	api.HandleFunc("GET /api/test-mode/jobs/queue", s.handleJobsByStatus(db.JobStatusQueued, true))
 	api.HandleFunc("GET /api/test-mode/jobs/active", s.handleJobsByStatus(db.JobStatusRunning, true))
 	api.HandleFunc("GET /api/test-mode/jobs/success", s.handleJobsByStatus(db.JobStatusSuccess, true))
@@ -433,37 +441,106 @@ func (s *Server) handleSetWorkersPaused(w http.ResponseWriter, r *http.Request) 
 	s.handleGetWorkers(w, r)
 }
 
-func (s *Server) handleDashboardStats(w http.ResponseWriter, r *http.Request) {
-	granularity := r.URL.Query().Get("granularity")
-	if granularity == "" {
-		granularity = "daily"
-	}
-	series, err := s.store.GetThroughputStats(granularity)
-	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
-		return
-	}
-	if series == nil {
-		series = []db.ThroughputPoint{}
-	}
-	buckets, etaSec, err := s.store.GetQueueETA()
-	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
-		return
-	}
-	savedBytes, completedCount, err := s.store.GetTotalSpaceSaved()
-	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
-		return
-	}
+func (s *Server) handleGetTestWorkers(w http.ResponseWriter, r *http.Request) {
+	s.testMu.RLock()
+	c := s.testWorkers
+	paused := s.testPaused
+	s.testMu.RUnlock()
 	writeJSON(w, http.StatusOK, map[string]any{
-		"throughput":            series,
-		"queue_buckets":         buckets,
-		"estimated_eta_sec":     etaSec,
-		"total_saved_bytes":     savedBytes,
-		"total_completed_count": completedCount,
-		"workers":               s.sched.GetWorkerCounts(),
+		"gpu":    c.GPU,
+		"cpu":    c.CPU,
+		"io":     c.IO,
+		"paused": paused,
 	})
+}
+
+func (s *Server) handleSetTestWorkers(w http.ResponseWriter, r *http.Request) {
+	var counts scheduler.WorkerCounts
+	if err := json.NewDecoder(r.Body).Decode(&counts); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json"})
+		return
+	}
+	if counts.GPU < 0 {
+		counts.GPU = 0
+	}
+	if counts.CPU < 0 {
+		counts.CPU = 0
+	}
+	if counts.IO < 0 {
+		counts.IO = 0
+	}
+	s.testMu.Lock()
+	s.testWorkers = counts
+	s.testMu.Unlock()
+	s.handleGetTestWorkers(w, r)
+}
+
+func (s *Server) handleSetTestWorkersPaused(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Paused bool `json:"paused"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json"})
+		return
+	}
+	s.testMu.Lock()
+	s.testPaused = req.Paused
+	s.testMu.Unlock()
+	s.handleGetTestWorkers(w, r)
+}
+
+func (s *Server) handleDashboardStatsForMode(isTest bool) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		granularity := r.URL.Query().Get("granularity")
+		if granularity == "" {
+			granularity = "daily"
+		}
+		series, err := s.store.GetThroughputStats(granularity, isTest)
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			return
+		}
+		if series == nil {
+			series = []db.ThroughputPoint{}
+		}
+		buckets, etaSec, err := s.store.GetQueueETA(isTest)
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			return
+		}
+		savedBytes, completedCount, err := s.store.GetTotalSpaceSaved(isTest)
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			return
+		}
+		var workers any
+		if isTest {
+			s.testMu.RLock()
+			workers = map[string]any{
+				"gpu":    s.testWorkers.GPU,
+				"cpu":    s.testWorkers.CPU,
+				"io":     s.testWorkers.IO,
+				"paused": s.testPaused,
+			}
+			s.testMu.RUnlock()
+		} else {
+			c := s.sched.GetWorkerCounts()
+			workers = map[string]any{
+				"gpu":    c.GPU,
+				"cpu":    c.CPU,
+				"io":     c.IO,
+				"paused": s.sched.IsPaused(),
+			}
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"throughput":            series,
+			"queue_buckets":         buckets,
+			"estimated_eta_sec":     etaSec,
+			"total_saved_bytes":     savedBytes,
+			"total_completed_count": completedCount,
+			"workers":               workers,
+		})
+	}
 }
 
 func (s *Server) handleJobsByStatus(status db.JobStatus, isTest bool) http.HandlerFunc {
@@ -709,67 +786,123 @@ func (s *Server) handleTestModeRun(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// Execute test jobs sequentially in the background so Test Dashboard shows live Queue -> Active -> Success/Failures + full logs.
+	// Execute test jobs concurrently respecting siloed Test Mode worker counts & pause state.
 	go func() {
+		var wg sync.WaitGroup
+		var activeMu sync.Mutex
+		activeCounts := map[db.WorkerType]int{}
+		pending := make([]queuedSample, 0, len(batch))
 		for _, item := range batch {
-			if item.skip {
+			if !item.skip {
+				pending = append(pending, item)
+			}
+		}
+
+		for len(pending) > 0 {
+			s.testMu.RLock()
+			paused := s.testPaused
+			limits := s.testWorkers
+			s.testMu.RUnlock()
+
+			if paused {
+				time.Sleep(500 * time.Millisecond)
 				continue
 			}
-			start := time.Now().UTC()
-			item.job.Status = db.JobStatusRunning
-			item.job.StartedAt = &start
-			_ = s.store.MarkJobStarted(item.job.ID, start)
 
-			var logBuf strings.Builder
-			fmt.Fprintf(&logBuf, "[test-mode] job_id=%s signature=%s pipeline=%s\n", item.job.ID, item.cand.Signature.Key(), item.compiled.PipelineMode)
-			fmt.Fprintf(&logBuf, "[test-mode] command=%s\n", item.job.FFmpegCommand)
-
-			cmd := exec.CommandContext(context.Background(), "ffmpeg", item.compiled.Args...)
-			var stdoutBuf, stderrBuf bytes.Buffer
-			cmd.Stdout = &stdoutBuf
-			cmd.Stderr = progress.NewStderrWriter(s.sched.Tracker, item.job.ID, item.cand.Probe.DurationSeconds(), &stderrBuf)
-
-			runErr := cmd.Run()
-			if s.sched != nil && s.sched.Tracker != nil {
-				s.sched.Tracker.Delete(item.job.ID)
-			}
-			exitCode := 0
-			if cmd.ProcessState != nil {
-				exitCode = cmd.ProcessState.ExitCode()
-			}
-			item.job.ExitCode = &exitCode
-
-			logBuf.WriteString("--- FFMPEG STDOUT ---\n")
-			logBuf.WriteString(stdoutBuf.String())
-			logBuf.WriteString("\n--- FFMPEG STDERR ---\n")
-			logBuf.WriteString(stderrBuf.String())
-
-			finished := time.Now().UTC()
-			item.job.FinishedAt = &finished
-			item.job.DurationMS = finished.Sub(start).Milliseconds()
-
-			if runErr != nil {
-				_ = os.Remove(item.outPath)
-				item.job.Status = db.JobStatusFailed
-				item.job.ErrorSummary = fmt.Sprintf("ffmpeg exited with code %d: %v", exitCode, runErr)
-			} else if info, err := os.Stat(item.outPath); err != nil {
-				item.job.Status = db.JobStatusFailed
-				item.job.ErrorSummary = fmt.Sprintf("output missing: %v", err)
-			} else {
-				outSize := info.Size()
-				item.job.OutputSizeBytes = &outSize
-				item.job.Status = db.JobStatusSuccess
-				fmt.Fprintf(&logBuf, "\n[test-mode] output=%s original=%d output=%d\n", item.outPath, item.job.OriginalSizeBytes, outSize)
-			}
-
-			if s.logStore != nil {
-				if relPath, logSize, err := s.logStore.WriteJobLog(item.job.ID, logBuf.String()); err == nil {
-					item.job.LogPath = relPath
-					item.job.LogSizeBytes = logSize
+			dispatched := false
+			remaining := make([]queuedSample, 0, len(pending))
+			for _, item := range pending {
+				limit := limits.IO
+				switch item.job.WorkerType {
+				case db.WorkerGPU:
+					limit = limits.GPU
+				case db.WorkerCPU:
+					limit = limits.CPU
 				}
+				activeMu.Lock()
+				canRun := activeCounts[item.job.WorkerType] < limit
+				if canRun {
+					activeCounts[item.job.WorkerType]++
+				}
+				activeMu.Unlock()
+
+				if !canRun {
+					remaining = append(remaining, item)
+					continue
+				}
+
+				dispatched = true
+				wg.Add(1)
+				go func(it queuedSample) {
+					defer wg.Done()
+					defer func() {
+						activeMu.Lock()
+						activeCounts[it.job.WorkerType]--
+						activeMu.Unlock()
+					}()
+
+					start := time.Now().UTC()
+					it.job.Status = db.JobStatusRunning
+					it.job.StartedAt = &start
+					_ = s.store.MarkJobStarted(it.job.ID, start)
+
+					var logBuf strings.Builder
+					fmt.Fprintf(&logBuf, "[test-mode] job_id=%s signature=%s pipeline=%s\n", it.job.ID, it.cand.Signature.Key(), it.compiled.PipelineMode)
+					fmt.Fprintf(&logBuf, "[test-mode] command=%s\n", it.job.FFmpegCommand)
+
+					cmd := exec.CommandContext(context.Background(), "ffmpeg", it.compiled.Args...)
+					var stdoutBuf, stderrBuf bytes.Buffer
+					cmd.Stdout = &stdoutBuf
+					cmd.Stderr = progress.NewStderrWriter(s.sched.Tracker, it.job.ID, it.cand.Probe.DurationSeconds(), &stderrBuf)
+
+					runErr := cmd.Run()
+					if s.sched != nil && s.sched.Tracker != nil {
+						s.sched.Tracker.Delete(it.job.ID)
+					}
+					exitCode := 0
+					if cmd.ProcessState != nil {
+						exitCode = cmd.ProcessState.ExitCode()
+					}
+					it.job.ExitCode = &exitCode
+
+					logBuf.WriteString("--- FFMPEG STDOUT ---\n")
+					logBuf.WriteString(stdoutBuf.String())
+					logBuf.WriteString("\n--- FFMPEG STDERR ---\n")
+					logBuf.WriteString(stderrBuf.String())
+
+					finished := time.Now().UTC()
+					it.job.FinishedAt = &finished
+					it.job.DurationMS = finished.Sub(start).Milliseconds()
+
+					if runErr != nil {
+						_ = os.Remove(it.outPath)
+						it.job.Status = db.JobStatusFailed
+						it.job.ErrorSummary = fmt.Sprintf("ffmpeg exited with code %d: %v", exitCode, runErr)
+					} else if info, err := os.Stat(it.outPath); err != nil {
+						it.job.Status = db.JobStatusFailed
+						it.job.ErrorSummary = fmt.Sprintf("output missing: %v", err)
+					} else {
+						outSize := info.Size()
+						it.job.OutputSizeBytes = &outSize
+						it.job.Status = db.JobStatusSuccess
+						fmt.Fprintf(&logBuf, "\n[test-mode] output=%s original=%d output=%d\n", it.outPath, it.job.OriginalSizeBytes, outSize)
+					}
+
+					if s.logStore != nil {
+						if relPath, logSize, err := s.logStore.WriteJobLog(it.job.ID, logBuf.String()); err == nil {
+							it.job.LogPath = relPath
+							it.job.LogSizeBytes = logSize
+						}
+					}
+					_ = s.store.UpdateJobCompletion(it.job)
+				}(item)
 			}
-			_ = s.store.UpdateJobCompletion(item.job)
+			pending = remaining
+			if !dispatched && len(pending) > 0 {
+				time.Sleep(300 * time.Millisecond)
+			}
 		}
+		wg.Wait()
 	}()
 
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -820,24 +953,6 @@ func (s *Server) handleTestModeOpenOutput(w http.ResponseWriter, r *http.Request
 	writeJSON(w, http.StatusOK, map[string]any{
 		"opened":    opened,
 		"host_path": hostPath,
-	})
-}
-
-func (s *Server) handleTestModeStats(w http.ResponseWriter, r *http.Request) {
-	granularity := r.URL.Query().Get("granularity")
-	if granularity == "" {
-		granularity = "daily"
-	}
-	series, err := s.store.GetTestThroughputStats(granularity)
-	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
-		return
-	}
-	if series == nil {
-		series = []db.ThroughputPoint{}
-	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"throughput": series,
 	})
 }
 

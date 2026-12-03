@@ -1,11 +1,12 @@
 import { useEffect, useState } from 'react';
-import { Activity, Sliders, LogOut, Lock, FlaskConical, Pause, Play } from 'lucide-react';
+import { Activity, Sliders, LogOut, Lock, FlaskConical } from 'lucide-react';
 import { api, AuthStatus } from './api';
 import { Dashboard } from './components/Dashboard';
 import { ActiveJobsCard, JobTabsCard } from './components/JobsView';
 import { SetupWizard } from './components/SetupWizard';
 import { TestMode } from './components/TestMode';
 import { HistoryDrawer } from './components/HistoryDrawer';
+import { RunPauseControl } from './components/RunPauseControl';
 
 type NavTab = 'dashboard' | 'setup' | 'test';
 
@@ -96,28 +97,7 @@ export default function App() {
             </div>
           </div>
 
-          <div className="inline-flex rounded-xl border border-neutral-800 bg-neutral-950 p-1 shadow-lg">
-            <button
-              onClick={() => setPaused(false)}
-              className={`inline-flex items-center gap-2 rounded-lg px-4 py-2 text-sm font-semibold transition-all ${
-                !workersPaused
-                  ? 'animate-pulse bg-emerald-500 text-black'
-                  : 'text-neutral-400 hover:bg-neutral-900 hover:text-neutral-200'
-              }`}
-            >
-              <Play className="h-4 w-4 fill-current" /> Run
-            </button>
-            <button
-              onClick={() => setPaused(true)}
-              className={`inline-flex items-center gap-2 rounded-lg px-4 py-2 text-sm font-semibold transition-all ${
-                workersPaused
-                  ? 'bg-amber-500 text-black'
-                  : 'text-neutral-400 hover:bg-neutral-900 hover:text-neutral-200'
-              }`}
-            >
-              <Pause className="h-4 w-4 fill-current" /> Pause
-            </button>
-          </div>
+          <RunPauseControl paused={workersPaused} onSetPaused={setPaused} />
 
           <nav className="flex flex-wrap items-center gap-1">
             {navItems.map(({ id, label, icon: Icon }) => (

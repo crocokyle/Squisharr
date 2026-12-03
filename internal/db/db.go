@@ -634,15 +634,16 @@ func containsAny(s string, subs ...string) bool {
 	return false
 }
 
-// RetryJob resets a failed job's file to pending/queued by creating a new queued job for it.
+// RetryJob resets a failed job's file to pending/queued by creating a new queued job for it (preserving is_test).
 func (d *DB) RetryJob(jobID string, newJobID string) error {
 	var fileID, libID, origSize int64
+	var isTestInt int
 	var nodeID, workerType, taskDiff, cmd string
 	var profVer int
 	err := d.sql.QueryRow(
-		`SELECT file_id, library_id, node_id, worker_type, profile_version, task_diff_json, ffmpeg_command, original_size_bytes
+		`SELECT file_id, library_id, is_test, node_id, worker_type, profile_version, task_diff_json, ffmpeg_command, original_size_bytes
 		 FROM jobs WHERE id = ?`, jobID,
-	).Scan(&fileID, &libID, &nodeID, &workerType, &profVer, &taskDiff, &cmd, &origSize)
+	).Scan(&fileID, &libID, &isTestInt, &nodeID, &workerType, &profVer, &taskDiff, &cmd, &origSize)
 	if err != nil {
 		return err
 	}
@@ -651,6 +652,7 @@ func (d *DB) RetryJob(jobID string, newJobID string) error {
 		ID:                newJobID,
 		FileID:            fileID,
 		LibraryID:         libID,
+		IsTest:            isTestInt != 0,
 		NodeID:            nodeID,
 		WorkerType:        WorkerType(workerType),
 		ProfileVersion:    profVer,
@@ -662,7 +664,10 @@ func (d *DB) RetryJob(jobID string, newJobID string) error {
 	}); err != nil {
 		return err
 	}
-	return d.UpdateMediaFileStatus(fileID, FileStatusQueued, "")
+	if isTestInt == 0 {
+		return d.UpdateMediaFileStatus(fileID, FileStatusQueued, "")
+	}
+	return nil
 }
 
 // IgnoreJobFile marks the file associated with jobID as ignored for its current size/mtime/profile version.
@@ -695,19 +700,20 @@ func (d *DB) ClearTestJobs() error {
 	return err
 }
 
-// GetTotalSpaceSaved returns the net total bytes saved across all completed non-test jobs
+// GetTotalSpaceSaved returns the net total bytes saved across completed jobs for the given mode
 // (files that grew after transcoding decrease this value) and the completed job count.
-func (d *DB) GetTotalSpaceSaved() (savedBytes int64, completedCount int, err error) {
+func (d *DB) GetTotalSpaceSaved(isTest bool) (savedBytes int64, completedCount int, err error) {
 	err = d.sql.QueryRow(
 		`SELECT COALESCE(SUM(original_size_bytes - COALESCE(output_size_bytes, original_size_bytes)), 0),
 			COUNT(*)
-		 FROM jobs WHERE status = 'success' AND is_test = 0`,
+		 FROM jobs WHERE status = 'success' AND is_test = ?`,
+		boolToInt(isTest),
 	).Scan(&savedBytes, &completedCount)
 	return savedBytes, completedCount, err
 }
 
-// GetTestThroughputStats aggregates completed test-mode transcodes by hour, day, or week.
-func (d *DB) GetTestThroughputStats(granularity string) ([]ThroughputPoint, error) {
+// GetThroughputStats aggregates completed transcodes by hour, day, or week for the given mode.
+func (d *DB) GetThroughputStats(granularity string, isTest bool) ([]ThroughputPoint, error) {
 	fmtStr := "%Y-%m-%d"
 	switch granularity {
 	case "hourly":
@@ -720,45 +726,10 @@ func (d *DB) GetTestThroughputStats(granularity string) ([]ThroughputPoint, erro
 			COUNT(*) AS cnt,
 			COALESCE(SUM(original_size_bytes - COALESCE(output_size_bytes, original_size_bytes)), 0) AS saved
 		 FROM jobs
-		 WHERE status = 'success' AND is_test = 1 AND finished_at IS NOT NULL
+		 WHERE status = 'success' AND is_test = ? AND finished_at IS NOT NULL
 		 GROUP BY bucket
 		 ORDER BY bucket ASC
-		 LIMIT 60`, fmtStr,
-	)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []ThroughputPoint
-	for rows.Next() {
-		var p ThroughputPoint
-		if err := rows.Scan(&p.Bucket, &p.Count, &p.SavedBytes); err != nil {
-			return nil, err
-		}
-		p.SavedGB = float64(p.SavedBytes) / (1024 * 1024 * 1024)
-		out = append(out, p)
-	}
-	return out, rows.Err()
-}
-
-// GetThroughputStats aggregates completed transcodes by hour, day, or week.
-func (d *DB) GetThroughputStats(granularity string) ([]ThroughputPoint, error) {
-	fmtStr := "%Y-%m-%d"
-	switch granularity {
-	case "hourly":
-		fmtStr = "%Y-%m-%d %H:00"
-	case "weekly":
-		fmtStr = "%Y-W%W"
-	}
-	rows, err := d.sql.Query(
-		`SELECT COALESCE(strftime(?, substr(finished_at, 1, 19)), substr(finished_at, 1, 10)) AS bucket,
-			COUNT(*) AS cnt,
-			COALESCE(SUM(original_size_bytes - COALESCE(output_size_bytes, original_size_bytes)), 0) AS saved
-		 FROM jobs
-		 WHERE status = 'success' AND is_test = 0 AND finished_at IS NOT NULL
-		 GROUP BY bucket
-		 ORDER BY bucket ASC
-		 LIMIT 60`, fmtStr,
+		 LIMIT 60`, fmtStr, boolToInt(isTest),
 	)
 	if err != nil {
 		return nil, err
@@ -786,7 +757,7 @@ type QueueBucketStats struct {
 }
 
 // GetQueueETA computes dynamic per-worker-type backlog ETA from rolling average throughput.
-func (d *DB) GetQueueETA() ([]QueueBucketStats, float64, error) {
+func (d *DB) GetQueueETA(isTest bool) ([]QueueBucketStats, float64, error) {
 	buckets := []WorkerType{WorkerGPU, WorkerCPU, WorkerIO}
 	out := make([]QueueBucketStats, 0, len(buckets))
 	var maxETA float64
@@ -795,15 +766,15 @@ func (d *DB) GetQueueETA() ([]QueueBucketStats, float64, error) {
 		var qCount int
 		var qBytes int64
 		_ = d.sql.QueryRow(
-			`SELECT COUNT(*), COALESCE(SUM(original_size_bytes), 0) FROM jobs WHERE status = 'queued' AND is_test = 0 AND worker_type = ?`,
-			string(wt),
+			`SELECT COUNT(*), COALESCE(SUM(original_size_bytes), 0) FROM jobs WHERE status = 'queued' AND is_test = ? AND worker_type = ?`,
+			boolToInt(isTest), string(wt),
 		).Scan(&qCount, &qBytes)
 
 		var avgBps sql.NullFloat64
 		_ = d.sql.QueryRow(
 			`SELECT AVG(CAST(original_size_bytes AS REAL) / (CAST(duration_ms AS REAL) / 1000.0))
-			 FROM (SELECT original_size_bytes, duration_ms FROM jobs WHERE status = 'success' AND is_test = 0 AND worker_type = ? AND duration_ms > 0 ORDER BY finished_at DESC LIMIT 25)`,
-			string(wt),
+			 FROM (SELECT original_size_bytes, duration_ms FROM jobs WHERE status = 'success' AND is_test = ? AND worker_type = ? AND duration_ms > 0 ORDER BY finished_at DESC LIMIT 25)`,
+			boolToInt(isTest), string(wt),
 		).Scan(&avgBps)
 
 		bps := avgBps.Float64

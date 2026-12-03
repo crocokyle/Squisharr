@@ -102,13 +102,22 @@ export const api = {
       body: JSON.stringify({ username, password }),
     }),
   logout: () => req('/api/auth/logout', { method: 'POST' }),
-  dashboardStats: (granularity: string) =>
-    req<DashboardStats>(`/api/dashboard/stats?granularity=${encodeURIComponent(granularity)}`),
-  getWorkers: () => req<WorkerCounts>('/api/workers'),
-  setWorkers: (counts: WorkerCounts) =>
-    req<WorkerCounts>('/api/workers', { method: 'PUT', body: JSON.stringify(counts) }),
-  setWorkersPaused: (paused: boolean) =>
-    req<WorkerCounts>('/api/workers/paused', { method: 'POST', body: JSON.stringify({ paused }) }),
+  dashboardStats: (granularity: string, mode: 'live' | 'test' = 'live') =>
+    req<DashboardStats>(
+      `${mode === 'test' ? '/api/test-mode/stats' : '/api/dashboard/stats'}?granularity=${encodeURIComponent(granularity)}`,
+    ),
+  getWorkers: (mode: 'live' | 'test' = 'live') =>
+    req<WorkerCounts>(mode === 'test' ? '/api/test-mode/workers' : '/api/workers'),
+  setWorkers: (counts: WorkerCounts, mode: 'live' | 'test' = 'live') =>
+    req<WorkerCounts>(mode === 'test' ? '/api/test-mode/workers' : '/api/workers', {
+      method: 'PUT',
+      body: JSON.stringify(counts),
+    }),
+  setWorkersPaused: (paused: boolean, mode: 'live' | 'test' = 'live') =>
+    req<WorkerCounts>(mode === 'test' ? '/api/test-mode/workers/paused' : '/api/workers/paused', {
+      method: 'POST',
+      body: JSON.stringify({ paused }),
+    }),
   jobsByTab: (tab: 'queue' | 'active' | 'success' | 'failures', mode: 'live' | 'test' = 'live') =>
     req<EnrichedJob[]>(mode === 'test' ? `/api/test-mode/jobs/${tab}` : `/api/jobs/${tab}`),
   retryJob: (id: string) => req(`/api/jobs/${id}/retry`, { method: 'POST' }),
