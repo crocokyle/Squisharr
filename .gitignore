@@ -25,6 +25,7 @@ web/dist/
 /config/
 /cache/
 /logs/
+/sample-media/
 *.log
 *.log.zst
 *.log.gz

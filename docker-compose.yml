@@ -19,8 +19,7 @@ services:
     volumes:
       - ./config:/config
       - ./cache:/cache
-      # Mount your media library (e.g., local path or mapped/SMB share)
-      # - /path/to/media:/media
+      - ./sample-media:/media
     deploy:
       resources:
         reservations:
