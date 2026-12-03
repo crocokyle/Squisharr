@@ -148,7 +148,7 @@ export default function App() {
         <div
           role="status"
           aria-live="polite"
-          className="fixed top-4 left-1/2 z-50 w-[min(92vw,32rem)] -translate-x-1/2 rounded-xl border border-neutral-800 bg-neutral-950/95 px-4 py-3 shadow-2xl ring-1 ring-white/5 backdrop-blur-sm"
+          className="fixed bottom-4 left-1/2 z-50 w-[min(92vw,32rem)] -translate-x-1/2 rounded-xl border border-neutral-800 bg-neutral-950/95 px-4 py-3 shadow-2xl ring-1 ring-white/5 backdrop-blur-sm"
         >
           <div className="flex items-start justify-between gap-3">
             <div className="flex min-w-0 items-center gap-2.5">

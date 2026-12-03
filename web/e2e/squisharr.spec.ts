@@ -507,7 +507,7 @@ test.describe('Squisharr Web UI', () => {
           {
             node_id: 'local',
             hostname: 'Host (local)',
-            version: '0.4.6',
+            version: '0.4.7',
             incompatible: false,
             is_local: true,
             cpu_cores: 8,
@@ -592,7 +592,7 @@ test.describe('Squisharr Web UI', () => {
         body: JSON.stringify({
           status: 'update_queued',
           node_id: 'anuhea',
-          target_version: '0.4.6',
+          target_version: '0.4.7',
           filename: 'squisharr-node-windows-amd64.exe',
         }),
       });
@@ -650,7 +650,7 @@ test.describe('Squisharr Web UI', () => {
           {
             node_id: 'cpu-only',
             hostname: 'cachyos-crunktop',
-            version: '0.4.6',
+            version: '0.4.7',
             incompatible: false,
             is_local: false,
             cpu_cores: 16,
@@ -759,7 +759,7 @@ test.describe('Squisharr Web UI', () => {
           {
             node_id: 'anuhea',
             hostname: 'Anuhea',
-            version: '0.4.6',
+            version: '0.4.7',
             os: 'windows',
             arch: 'amd64',
             incompatible: false,
