@@ -3,9 +3,16 @@ package watcher
 import (
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/crocokyle/Squisharr/internal/compiler"
+	"github.com/crocokyle/Squisharr/internal/config"
+	"github.com/crocokyle/Squisharr/internal/db"
+	"github.com/crocokyle/Squisharr/internal/scanner"
+	"github.com/crocokyle/Squisharr/internal/scheduler"
 )
 
 func TestStabilityWindowDelaysChangingFile(t *testing.T) {
@@ -56,4 +63,78 @@ func TestStabilityWindowDelaysChangingFile(t *testing.T) {
 	if len(triggered) != 1 || triggered[0] != filePath {
 		t.Fatalf("expected 1 trigger for %q, got %v", filePath, triggered)
 	}
+}
+
+func TestWatcherRealTimeDiscoveryUpdatesQueue(t *testing.T) {
+	ffmpegPath, err := exec.LookPath("ffmpeg")
+	if err != nil {
+		t.Skip("ffmpeg not on PATH; skipping real-time watcher+queue integration test")
+	}
+	ffprobePath, err := exec.LookPath("ffprobe")
+	if err != nil {
+		t.Skip("ffprobe not on PATH; skipping real-time watcher+queue integration test")
+	}
+
+	mediaDir := t.TempDir()
+	cfg := config.Config{
+		ConfigDir: t.TempDir(),
+		CacheDir:  t.TempDir(),
+	}
+	store, err := db.Open(filepath.Join(cfg.ConfigDir, "test.db"))
+	if err != nil {
+		t.Fatalf("db.Open: %v", err)
+	}
+	defer store.Close()
+
+	prof, err := store.CreateProfile("HEVC", `{"container":{"mode":"any_of","target":"mkv"},"video":{"mode":"any_of","codecs":["hevc"],"quality_preset":"balanced"}}`)
+	if err != nil {
+		t.Fatalf("CreateProfile: %v", err)
+	}
+	lib, err := store.CreateLibrary("LiveLib", []string{mediaDir}, prof.ID, true, false)
+	if err != nil {
+		t.Fatalf("CreateLibrary: %v", err)
+	}
+	sched := scheduler.New(store, nil, cfg, compiler.CPUProvider{}, ffmpegPath, ffprobePath)
+
+	w, err := New(Options{
+		StabilityWindow: 60 * time.Millisecond,
+		PollInterval:    100 * time.Millisecond,
+	}, func(wctx context.Context, libraryID int64, _ string) {
+		l, err := store.GetLibrary(libraryID)
+		if err != nil || !l.Enabled {
+			return
+		}
+		if _, err := scanner.ScanLibrary(wctx, store, *l, ffprobePath); err == nil {
+			_, _ = sched.EnqueueLibrary(*l)
+		}
+	})
+	if err != nil {
+		t.Fatalf("watcher.New: %v", err)
+	}
+	w.SetLibraries([]db.Library{*lib})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() { _ = w.Run(ctx) }()
+
+	// Drop a non-compliant h264 file into the watched directory in real time.
+	clipPath := filepath.Join(mediaDir, "realtime-drop.mkv")
+	if out, err := exec.Command(
+		ffmpegPath, "-y",
+		"-f", "lavfi", "-i", "testsrc=duration=1:size=320x240:rate=24",
+		"-c:v", "libx264", clipPath,
+	).CombinedOutput(); err != nil {
+		t.Fatalf("ffmpeg sample failed: %v\n%s", err, string(out))
+	}
+
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		queued, err := store.ListEnrichedJobsByStatus(db.JobStatusQueued, false, 10)
+		if err == nil && len(queued) == 1 && queued[0].FilePath == clipPath {
+			return
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	queued, _ := store.ListEnrichedJobsByStatus(db.JobStatusQueued, false, 10)
+	t.Fatalf("expected real-time watcher to enqueue %q into queue, got %+v", clipPath, queued)
 }

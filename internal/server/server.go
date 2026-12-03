@@ -67,6 +67,33 @@ type Server struct {
 
 	sampleLibMu   sync.RWMutex
 	sampleLibProg testmode.SampleLibraryProgress
+
+	onLibsMu           sync.RWMutex
+	onLibrariesChanged func()
+}
+
+// SetOnLibrariesChanged registers a callback invoked whenever libraries are created, updated, or deleted.
+func (s *Server) SetOnLibrariesChanged(fn func()) {
+	s.onLibsMu.Lock()
+	s.onLibrariesChanged = fn
+	s.onLibsMu.Unlock()
+}
+
+func (s *Server) notifyLibrariesChanged(scanLib *db.Library) {
+	s.onLibsMu.RLock()
+	fn := s.onLibrariesChanged
+	s.onLibsMu.RUnlock()
+	if fn != nil {
+		fn()
+	}
+	if scanLib != nil && scanLib.Enabled && s.store != nil && s.sched != nil {
+		libCopy := *scanLib
+		go func() {
+			if _, err := scanner.ScanLibrary(context.Background(), s.store, libCopy, "ffprobe"); err == nil {
+				_, _ = s.sched.EnqueueLibrary(libCopy)
+			}
+		}()
+	}
 }
 
 // New constructs a Server with all API routes and embedded SPA handler.
@@ -403,6 +430,7 @@ func (s *Server) handleCreateLibrary(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
 	}
+	s.notifyLibrariesChanged(lib)
 	writeJSON(w, http.StatusCreated, lib)
 }
 
@@ -422,6 +450,7 @@ func (s *Server) handleUpdateLibrary(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
 	}
+	s.notifyLibrariesChanged(&req)
 	writeJSON(w, http.StatusOK, req)
 }
 
@@ -435,6 +464,7 @@ func (s *Server) handleDeleteLibrary(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
 	}
+	s.notifyLibrariesChanged(nil)
 	writeJSON(w, http.StatusOK, map[string]string{"status": "deleted"})
 }
 

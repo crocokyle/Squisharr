@@ -121,7 +121,27 @@ func main() {
 		defer grpcSrv.GracefulStop()
 	}
 
-	srvHandler := server.New(cfg, store, logStore, sched, enc, hub).Handler()
+	apiSrv := server.New(cfg, store, logStore, sched, enc, hub)
+	if fw != nil {
+		apiSrv.SetOnLibrariesChanged(func() {
+			if libs, err := store.ListLibraries(); err == nil {
+				fw.SetLibraries(libs)
+			}
+		})
+		go func() {
+			if libs, err := store.ListLibraries(); err == nil {
+				for _, lib := range libs {
+					if !lib.Enabled || ctx.Err() != nil {
+						continue
+					}
+					if _, err := scanner.ScanLibrary(ctx, store, lib, "ffprobe"); err == nil {
+						_, _ = sched.EnqueueLibrary(lib)
+					}
+				}
+			}
+		}()
+	}
+	srvHandler := apiSrv.Handler()
 	srv := &http.Server{
 		Addr:              fmt.Sprintf(":%d", cfg.Port),
 		Handler:           srvHandler,

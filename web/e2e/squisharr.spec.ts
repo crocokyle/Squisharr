@@ -100,6 +100,7 @@ test.describe('Squisharr Web UI', () => {
     const libsCard = page.locator('.rounded-xl', { has: page.getByRole('heading', { name: 'Libraries', exact: true }) }).first();
     await libsCard.getByRole('button', { name: 'Edit' }).first().click();
     await expect(page.getByRole('heading', { name: /^Edit Library:/ })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Scan Now' })).toHaveCount(0);
     await page.getByRole('button', { name: 'Cancel' }).first().click();
     await expect(page.getByRole('heading', { name: /^Edit Library:/ })).toHaveCount(0);
 
@@ -393,6 +394,47 @@ test.describe('Squisharr Web UI', () => {
     const bnIcon = page.getByLabel('GPU bottleneck');
     await expect(bnIcon).toBeVisible();
     await expect(bnIcon).toHaveText('');
+
+    expect(errors).toEqual([]);
+  });
+
+  test('Queue automatically reflects newly discovered jobs on poll without manual scan', async ({ page }) => {
+    const errors = trackErrors(page);
+    let pollCount = 0;
+
+    await page.route('**/api/jobs/queue', async (route) => {
+      pollCount++;
+      if (pollCount === 1) {
+        await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify([]) });
+        return;
+      }
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify([
+          {
+            id: 'rt-q-1',
+            file_id: 301,
+            library_id: 1,
+            is_test: false,
+            node_id: 'local',
+            worker_type: 'gpu',
+            profile_version: 1,
+            task_diff_json: '[{"type":"video_transcode","target_codec":"hevc"}]',
+            ffmpeg_command: '',
+            status: 'queued',
+            original_size_bytes: 4096,
+            queued_at: new Date().toISOString(),
+            file_path: '/nas/realtime-drop.mkv',
+            library_name: 'Cyberpunk',
+          },
+        ]),
+      });
+    });
+
+    await page.goto('/');
+    await expect(page.getByText('realtime-drop.mkv')).toHaveCount(0);
+    await expect(page.getByText('realtime-drop.mkv')).toBeVisible({ timeout: 6000 });
 
     expect(errors).toEqual([]);
   });

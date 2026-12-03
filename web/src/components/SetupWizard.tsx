@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { AlertTriangle, FolderPlus, Play, Trash2, Pencil, Plus, Save } from 'lucide-react';
+import { AlertTriangle, FolderPlus, Trash2, Pencil, Plus, Save } from 'lucide-react';
 import { api, Library, TargetProfile } from '../api';
 
 export function SetupWizard() {
@@ -367,11 +367,6 @@ export function SetupWizard() {
     } catch (err) {
       setErrMsg(err instanceof Error ? err.message : 'Failed to toggle library');
     }
-  };
-
-  const handleScan = async (id: number) => {
-    const res = (await api.scanLibrary(id)) as { scan: { Probed: number; Cached: number }; queued: number };
-    setStatusMsg(`Scan complete: probed ${res.scan.Probed}, cached ${res.scan.Cached}, queued ${res.queued} jobs.`);
   };
 
   const confirmEnableAutoDelete = async () => {
@@ -861,15 +856,6 @@ export function SetupWizard() {
                   {editingLibrary ? `Edit Library: ${editingLibrary.name}` : 'Add Library'}
                 </h2>
                 <div className="flex items-center gap-2">
-                  {editingLibrary && (
-                    <button
-                      type="button"
-                      onClick={() => handleScan(editingLibrary.id)}
-                      className="inline-flex items-center gap-1 rounded-lg bg-sky-500/20 px-3 py-1.5 text-xs font-medium text-sky-300 hover:bg-sky-500/30"
-                    >
-                      <Play className="h-3.5 w-3.5" /> Scan Now
-                    </button>
-                  )}
                   <button
                     type="button"
                     onClick={() => setShowLibraryEditor(false)}

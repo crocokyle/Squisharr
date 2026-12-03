@@ -504,3 +504,58 @@ func TestDeleteJobSourceFileAPI(t *testing.T) {
 		t.Fatalf("expected 0 remaining live failures, got %+v", remaining)
 	}
 }
+
+func TestLibraryChangesTriggerWatcherSyncCallback(t *testing.T) {
+	cfg := config.Config{
+		Port:        8484,
+		ConfigDir:   t.TempDir(),
+		CacheDir:    t.TempDir(),
+		LogsDir:     t.TempDir(),
+		AuthEnabled: false,
+	}
+	store, err := db.Open(filepath.Join(cfg.ConfigDir, "test.db"))
+	if err != nil {
+		t.Fatalf("db.Open: %v", err)
+	}
+	defer store.Close()
+
+	logStore, _ := logs.NewStore(cfg.LogsDir)
+	sched := scheduler.New(store, logStore, cfg, compiler.CPUProvider{}, "ffmpeg", "ffprobe")
+	srv := New(cfg, store, logStore, sched, compiler.CPUProvider{})
+	syncCount := 0
+	srv.SetOnLibrariesChanged(func() { syncCount++ })
+	handler := srv.Handler()
+
+	prof, _ := store.CreateProfile("P", `{}`)
+	mediaDir := t.TempDir()
+
+	// Create (disabled so background ffprobe doesn't run in unit test).
+	body, _ := json.Marshal(map[string]any{
+		"name":       "SyncedLib",
+		"paths":      []string{mediaDir},
+		"enabled":    false,
+		"profile_id": prof.ID,
+	})
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/libraries", bytes.NewReader(body)))
+	if rec.Code != http.StatusCreated || syncCount != 1 {
+		t.Fatalf("expected 201 and syncCount=1, got code=%d syncCount=%d", rec.Code, syncCount)
+	}
+	var lib db.Library
+	_ = json.Unmarshal(rec.Body.Bytes(), &lib)
+
+	// Update
+	updBody, _ := json.Marshal(lib)
+	recUpd := httptest.NewRecorder()
+	handler.ServeHTTP(recUpd, httptest.NewRequest(http.MethodPut, fmt.Sprintf("/api/libraries/%d", lib.ID), bytes.NewReader(updBody)))
+	if recUpd.Code != http.StatusOK || syncCount != 2 {
+		t.Fatalf("expected 200 and syncCount=2, got code=%d syncCount=%d", recUpd.Code, syncCount)
+	}
+
+	// Delete
+	recDel := httptest.NewRecorder()
+	handler.ServeHTTP(recDel, httptest.NewRequest(http.MethodDelete, fmt.Sprintf("/api/libraries/%d", lib.ID), nil))
+	if recDel.Code != http.StatusOK || syncCount != 3 {
+		t.Fatalf("expected 200 and syncCount=3, got code=%d syncCount=%d", recDel.Code, syncCount)
+	}
+}
