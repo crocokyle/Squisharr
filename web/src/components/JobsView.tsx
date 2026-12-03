@@ -214,7 +214,7 @@ function JobTable({ tab, mode = 'live', refreshKey = 0, onOpenHistory }: TablePr
                       style={{ width: `${Math.min(100, Math.max(2, job.progress_percent ?? 0))}%` }}
                     />
                   </div>
-                  <div className="mt-1 text-[11px] font-mono text-neutral-300">
+                  <div className="mt-1 text-center text-[11px] font-mono text-neutral-300">
                     {(job.progress_percent ?? 0).toFixed(1)}%
                   </div>
                 </td>
