@@ -18,7 +18,9 @@ import (
 	"github.com/crocokyle/Squisharr/internal/config"
 	"github.com/crocokyle/Squisharr/internal/db"
 	"github.com/crocokyle/Squisharr/internal/logs"
+	"github.com/crocokyle/Squisharr/internal/nodegrpc"
 	"github.com/crocokyle/Squisharr/internal/profile"
+	"github.com/crocokyle/Squisharr/internal/profiler"
 	"github.com/crocokyle/Squisharr/internal/scanner"
 	"github.com/crocokyle/Squisharr/internal/scheduler"
 	"github.com/crocokyle/Squisharr/internal/testmode"
@@ -35,6 +37,7 @@ type Server struct {
 	logStore *logs.Store
 	sched    *scheduler.Scheduler
 	encoder  compiler.EncoderProvider
+	hub      *nodegrpc.Hub
 
 	authMu       sync.RWMutex
 	authEnabled  bool
@@ -44,15 +47,20 @@ type Server struct {
 }
 
 // New constructs a Server with all API routes and embedded SPA handler.
-func New(cfg config.Config, store *db.DB, logStore *logs.Store, sched *scheduler.Scheduler, encoder compiler.EncoderProvider) *Server {
+func New(cfg config.Config, store *db.DB, logStore *logs.Store, sched *scheduler.Scheduler, encoder compiler.EncoderProvider, hub ...*nodegrpc.Hub) *Server {
 	key := make([]byte, 32)
 	_, _ = rand.Read(key)
+	var h *nodegrpc.Hub
+	if len(hub) > 0 {
+		h = hub[0]
+	}
 	return &Server{
 		cfg:          cfg,
 		store:        store,
 		logStore:     logStore,
 		sched:        sched,
 		encoder:      encoder,
+		hub:          h,
 		authEnabled:  cfg.AuthEnabled,
 		authUsername: cfg.AuthUsername,
 		authPassword: cfg.AuthPassword,
@@ -98,6 +106,9 @@ func (s *Server) Handler() http.Handler {
 	api.HandleFunc("GET /api/settings", s.handleGetSettings)
 	api.HandleFunc("PUT /api/settings", s.handleUpdateSettings)
 	api.HandleFunc("POST /api/test-mode/run", s.handleTestModeRun)
+	api.HandleFunc("GET /api/nodes", s.handleListNodes)
+	api.HandleFunc("POST /api/nodes/pairing-token", s.handlePairingToken)
+	api.HandleFunc("POST /api/profiler/run", s.handleRunProfiler)
 	api.HandleFunc("GET /api/events", s.handleSSE)
 
 	mux.Handle("/api/", s.requireAuth(api))
@@ -560,6 +571,50 @@ func (s *Server) handleTestModeRun(w http.ResponseWriter, r *http.Request) {
 		"samples":           results,
 		"selected_file_ids": selectedIDs,
 	})
+}
+
+func (s *Server) handleListNodes(w http.ResponseWriter, r *http.Request) {
+	if s.hub == nil {
+		writeJSON(w, http.StatusOK, []any{})
+		return
+	}
+	writeJSON(w, http.StatusOK, s.hub.ListNodes())
+}
+
+func (s *Server) handlePairingToken(w http.ResponseWriter, r *http.Request) {
+	if s.hub == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "node hub unavailable"})
+		return
+	}
+	tok, err := s.hub.GeneratePairingToken(15 * time.Minute)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"token": tok, "expires_in_sec": 900})
+}
+
+func (s *Server) handleRunProfiler(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		LibraryDir   string `json:"library_dir"`
+		PayloadBytes int64  `json:"payload_bytes"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&req)
+	if req.LibraryDir == "" {
+		req.LibraryDir = s.cfg.ConfigDir
+	}
+	if req.PayloadBytes <= 0 {
+		req.PayloadBytes = 64 * 1024 * 1024
+	}
+	res, err := profiler.RunProfile(req.LibraryDir, s.cfg.CacheDir, req.PayloadBytes)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	counts := s.sched.GetWorkerCounts()
+	counts.IO = res.RecommendedIOWorkers
+	s.sched.SetWorkerCounts(counts)
+	writeJSON(w, http.StatusOK, res)
 }
 
 func (s *Server) handleSSE(w http.ResponseWriter, r *http.Request) {

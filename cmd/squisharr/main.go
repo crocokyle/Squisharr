@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -15,10 +16,12 @@ import (
 	"github.com/crocokyle/Squisharr/internal/config"
 	"github.com/crocokyle/Squisharr/internal/db"
 	"github.com/crocokyle/Squisharr/internal/logs"
+	"github.com/crocokyle/Squisharr/internal/nodegrpc"
 	"github.com/crocokyle/Squisharr/internal/scanner"
 	"github.com/crocokyle/Squisharr/internal/scheduler"
 	"github.com/crocokyle/Squisharr/internal/server"
 	"github.com/crocokyle/Squisharr/internal/watcher"
+	"google.golang.org/grpc"
 )
 
 func main() {
@@ -93,7 +96,28 @@ func main() {
 		}()
 	}
 
-	srvHandler := server.New(cfg, store, logStore, sched, enc).Handler()
+	// Start gRPC remote node hub & 60s heartbeat recovery monitor.
+	hub := nodegrpc.NewHub(cfg.NodeToken, cfg.CacheDir, func(nodeID string) {
+		log.Printf("Remote node %q missed heartbeat timeout; recovering jobs", nodeID)
+		_, _ = sched.RecoverOnStartup()
+	})
+	go hub.MonitorHeartbeats(ctx, 60*time.Second)
+
+	grpcSrv := grpc.NewServer()
+	nodegrpc.RegisterGRPC(grpcSrv, hub)
+	if lis, err := net.Listen("tcp", fmt.Sprintf(":%d", cfg.GRPCPort)); err != nil {
+		log.Printf("gRPC listener warning on :%d: %v", cfg.GRPCPort, err)
+	} else {
+		go func() {
+			log.Printf("Squisharr gRPC node hub listening on :%d", cfg.GRPCPort)
+			if err := grpcSrv.Serve(lis); err != nil {
+				log.Printf("gRPC server stopped: %v", err)
+			}
+		}()
+		defer grpcSrv.GracefulStop()
+	}
+
+	srvHandler := server.New(cfg, store, logStore, sched, enc, hub).Handler()
 	srv := &http.Server{
 		Addr:              fmt.Sprintf(":%d", cfg.Port),
 		Handler:           srvHandler,

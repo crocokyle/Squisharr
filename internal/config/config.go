@@ -9,6 +9,8 @@ import (
 // Config holds runtime configuration for the Squisharr server.
 type Config struct {
 	Port                 int
+	GRPCPort             int
+	NodeToken            string
 	ConfigDir            string
 	CacheDir             string
 	LogsDir              string
@@ -30,6 +32,8 @@ func Load() Config {
 
 	return Config{
 		Port:                 getEnvInt("SQUISHARR_PORT", 8484),
+		GRPCPort:             getEnvInt("SQUISHARR_GRPC_PORT", 9494),
+		NodeToken:            getEnv("SQUISHARR_NODE_TOKEN", ""),
 		ConfigDir:            configDir,
 		CacheDir:             cacheDir,
 		LogsDir:              getEnv("SQUISHARR_LOGS_DIR", filepath.Join(configDir, "logs")),
