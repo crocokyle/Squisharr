@@ -541,6 +541,19 @@ func (d *DB) UpdateMediaFileStatus(fileID int64, status FileStatus, newPath stri
 	return err
 }
 
+// ResetProfileFilesForReevaluation resets previously compliant/succeeded files in libraries
+// using profileID back to 'pending' so profile edits are re-evaluated.
+func (d *DB) ResetProfileFilesForReevaluation(profileID int64) error {
+	now := time.Now().UTC()
+	_, err := d.sql.Exec(
+		`UPDATE media_files SET status = ?, updated_at = ?
+		 WHERE library_id IN (SELECT id FROM libraries WHERE profile_id = ?)
+		   AND status IN (?, ?)`,
+		string(FileStatusPending), now, profileID, string(FileStatusCompliant), string(FileStatusSuccess),
+	)
+	return err
+}
+
 // MarkRunningJobsInterrupted marks any jobs left in 'running' state (from a crash/restart) as 'failed'.
 func (d *DB) MarkRunningJobsInterrupted() (int64, error) {
 	now := time.Now().UTC()

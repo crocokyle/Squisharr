@@ -29,7 +29,7 @@ export function SetupWizard() {
   const [audioLangs, setAudioLangs] = useState('eng, jpn');
   const [audioCodec, setAudioCodec] = useState('aac');
   const [audioMaxChannels, setAudioMaxChannels] = useState('0');
-  const [subMode, setSubMode] = useState<'ignore' | 'keep_langs' | 'strip_all'>('ignore');
+  const [subMode, setSubMode] = useState<'ignore' | 'keep_langs' | 'strip_all'>('keep_langs');
   const [subLangs, setSubLangs] = useState('eng, jpn');
   const [subFormat, setSubFormat] = useState('copy');
   const [requireSmaller, setRequireSmaller] = useState(true);
@@ -88,7 +88,7 @@ export function SetupWizard() {
     setAudioLangs('eng, jpn');
     setAudioCodec('aac');
     setAudioMaxChannels('0');
-    setSubMode('ignore');
+    setSubMode('keep_langs');
     setSubLangs('eng, jpn');
     setSubFormat('copy');
     setRequireSmaller(true);

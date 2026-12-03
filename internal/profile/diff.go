@@ -176,9 +176,9 @@ func Evaluate(spec TargetProfileSpec, probe *scanner.ProbeResult, filePath strin
 			if needAudioTranscode && res.WorkerType == db.WorkerIO {
 				res.WorkerType = db.WorkerCPU
 			}
-			codec := spec.Audio.Codec
-			if codec == "" || codec == "ignore" {
-				codec = "copy"
+			codec := "copy"
+			if needAudioTranscode && spec.Audio.Codec != "" && spec.Audio.Codec != "ignore" {
+				codec = spec.Audio.Codec
 			}
 			res.Tasks = append(res.Tasks, Task{
 				Type:        TaskAudioFilter,
