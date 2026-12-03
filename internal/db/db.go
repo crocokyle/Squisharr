@@ -128,6 +128,26 @@ CREATE TABLE IF NOT EXISTS app_settings (
 	key TEXT PRIMARY KEY,
 	value TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS node_tokens (
+	token TEXT PRIMARY KEY,
+	expires_at DATETIME NOT NULL,
+	created_at DATETIME NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS remote_nodes (
+	node_id TEXT PRIMARY KEY,
+	hostname TEXT NOT NULL DEFAULT '',
+	cpu_cores INTEGER NOT NULL DEFAULT 0,
+	has_nvenc INTEGER NOT NULL DEFAULT 0,
+	nvenc_codecs_json TEXT NOT NULL DEFAULT '[]',
+	cache_dir TEXT NOT NULL DEFAULT '',
+	paused INTEGER NOT NULL DEFAULT 1,
+	gpu_workers INTEGER NOT NULL DEFAULT 1,
+	cpu_workers INTEGER NOT NULL DEFAULT 1,
+	io_workers INTEGER NOT NULL DEFAULT 1,
+	last_heartbeat DATETIME NOT NULL
+);
 `
 	if _, err := d.sql.Exec(schema); err != nil {
 		return err
@@ -1134,4 +1154,103 @@ func boolToInt(b bool) int {
 		return 1
 	}
 	return 0
+}
+
+// RemoteNodeRecord represents a persisted remote node and its live worker/pause configuration.
+type RemoteNodeRecord struct {
+	NodeID        string
+	Hostname      string
+	CPUCores      int
+	HasNVENC      bool
+	NVENCCodecs   []string
+	CacheDir      string
+	Paused        bool
+	GPUWorkers    int
+	CPUWorkers    int
+	IOWorkers     int
+	LastHeartbeat time.Time
+}
+
+// SaveNodeToken persists a remote node pairing token in SQLite.
+func (d *DB) SaveNodeToken(token string, expiresAt time.Time) error {
+	now := time.Now().UTC()
+	_, err := d.sql.Exec(
+		`INSERT OR REPLACE INTO node_tokens (token, expires_at, created_at) VALUES (?, ?, ?)`,
+		token, expiresAt.UTC(), now,
+	)
+	return err
+}
+
+// ValidateNodeToken returns true if token exists in SQLite and has not expired.
+func (d *DB) ValidateNodeToken(token string) bool {
+	if token == "" {
+		return false
+	}
+	var expiresAt time.Time
+	err := d.sql.QueryRow(`SELECT expires_at FROM node_tokens WHERE token = ?`, token).Scan(&expiresAt)
+	if err != nil {
+		return false
+	}
+	if time.Now().UTC().After(expiresAt) {
+		_, _ = d.sql.Exec(`DELETE FROM node_tokens WHERE token = ?`, token)
+		return false
+	}
+	return true
+}
+
+// UpsertRemoteNode inserts or updates a remote node's hardware metadata while preserving existing settings on reconnect.
+func (d *DB) UpsertRemoteNode(n RemoteNodeRecord) error {
+	codecsJSON, _ := json.Marshal(n.NVENCCodecs)
+	_, err := d.sql.Exec(
+		`INSERT INTO remote_nodes (node_id, hostname, cpu_cores, has_nvenc, nvenc_codecs_json, cache_dir, paused, gpu_workers, cpu_workers, io_workers, last_heartbeat)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		 ON CONFLICT(node_id) DO UPDATE SET
+		   hostname=excluded.hostname,
+		   cpu_cores=excluded.cpu_cores,
+		   has_nvenc=excluded.has_nvenc,
+		   nvenc_codecs_json=excluded.nvenc_codecs_json,
+		   cache_dir=CASE WHEN remote_nodes.cache_dir != '' THEN remote_nodes.cache_dir ELSE excluded.cache_dir END,
+		   last_heartbeat=excluded.last_heartbeat`,
+		n.NodeID, n.Hostname, n.CPUCores, boolToInt(n.HasNVENC), string(codecsJSON),
+		n.CacheDir, boolToInt(n.Paused), n.GPUWorkers, n.CPUWorkers, n.IOWorkers, n.LastHeartbeat.UTC(),
+	)
+	return err
+}
+
+// UpdateRemoteNodeSettings persists a remote node's paused state, worker counts, and cache directory.
+func (d *DB) UpdateRemoteNodeSettings(nodeID string, paused bool, gpu, cpu, io int, cacheDir string) error {
+	_, err := d.sql.Exec(
+		`UPDATE remote_nodes SET paused = ?, gpu_workers = ?, cpu_workers = ?, io_workers = ?, cache_dir = ? WHERE node_id = ?`,
+		boolToInt(paused), gpu, cpu, io, cacheDir, nodeID,
+	)
+	return err
+}
+
+// ListRemoteNodes returns all persisted remote nodes.
+func (d *DB) ListRemoteNodes() ([]RemoteNodeRecord, error) {
+	rows, err := d.sql.Query(
+		`SELECT node_id, hostname, cpu_cores, has_nvenc, nvenc_codecs_json, cache_dir, paused, gpu_workers, cpu_workers, io_workers, last_heartbeat
+		 FROM remote_nodes ORDER BY node_id ASC`,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []RemoteNodeRecord
+	for rows.Next() {
+		var r RemoteNodeRecord
+		var hasNV, paused int
+		var codecsJSON string
+		if err := rows.Scan(
+			&r.NodeID, &r.Hostname, &r.CPUCores, &hasNV, &codecsJSON, &r.CacheDir,
+			&paused, &r.GPUWorkers, &r.CPUWorkers, &r.IOWorkers, &r.LastHeartbeat,
+		); err != nil {
+			return nil, err
+		}
+		r.HasNVENC = hasNV != 0
+		r.Paused = paused != 0
+		_ = json.Unmarshal([]byte(codecsJSON), &r.NVENCCodecs)
+		out = append(out, r)
+	}
+	return out, rows.Err()
 }

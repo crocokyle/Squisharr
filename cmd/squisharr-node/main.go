@@ -19,7 +19,9 @@ import (
 	"github.com/crocokyle/Squisharr/internal/compiler"
 	"github.com/crocokyle/Squisharr/internal/nodegrpc"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/status"
 )
 
 func main() {
@@ -61,16 +63,21 @@ func main() {
 	}
 	defer conn.Close()
 
-	var regResp nodegrpc.RegisterResponse
-	err = conn.Invoke(ctx, "/"+nodegrpc.ServiceName+"/RegisterNode", &nodegrpc.RegisterRequest{
-		NodeID:      nodeID,
-		Token:       token,
-		Hostname:    hostname,
-		CPUCores:    runtime.NumCPU(),
-		HasNVENC:    hasNVENC,
-		NVENCCodecs: nvCaps.Codecs,
-		CacheDir:    cacheDir,
-	}, &regResp)
+	register := func() (nodegrpc.RegisterResponse, error) {
+		var resp nodegrpc.RegisterResponse
+		rerr := conn.Invoke(ctx, "/"+nodegrpc.ServiceName+"/RegisterNode", &nodegrpc.RegisterRequest{
+			NodeID:      nodeID,
+			Token:       token,
+			Hostname:    hostname,
+			CPUCores:    runtime.NumCPU(),
+			HasNVENC:    hasNVENC,
+			NVENCCodecs: nvCaps.Codecs,
+			CacheDir:    cacheDir,
+		}, &resp)
+		return resp, rerr
+	}
+
+	regResp, err := register()
 	if err != nil || !regResp.Accepted {
 		log.Fatalf("node registration failed (err=%v, reason=%s)", err, regResp.Reason)
 	}
@@ -107,6 +114,11 @@ func main() {
 				ActiveJobIDs: ids,
 			}, &hbResp); err != nil {
 				log.Printf("heartbeat warning: %v", err)
+				if status.Code(err) == codes.NotFound {
+					if rresp, rerr := register(); rerr == nil && rresp.Accepted {
+						log.Printf("Re-registered node %q with %s", nodeID, serverAddr)
+					}
+				}
 			} else if hbResp.CacheDir != "" && hbResp.CacheDir != cacheDir {
 				if err := os.MkdirAll(hbResp.CacheDir, 0o755); err == nil {
 					cacheDir = hbResp.CacheDir
@@ -145,6 +157,7 @@ func main() {
 }
 
 func runRemoteJob(ctx context.Context, conn *grpc.ClientConn, nodeID, cacheDir, ffmpegPath string, job nodegrpc.ClaimJobResponse) {
+	log.Printf("Claimed job %s (%s): %s", job.JobID, job.WorkerType, job.InputPath)
 	start := time.Now()
 	var logBuf bytes.Buffer
 	fmt.Fprintf(&logBuf, "[orchestration] remote_node=%s job_id=%s\n", nodeID, job.JobID)
@@ -196,15 +209,18 @@ func runRemoteJob(ctx context.Context, conn *grpc.ClientConn, nodeID, cacheDir, 
 		if cmd.ProcessState != nil {
 			exitCode = cmd.ProcessState.ExitCode()
 		}
+		log.Printf("Job %s failed (exit=%d): %v", job.JobID, exitCode, err)
 		reportCompletion(ctx, conn, nodeID, job.JobID, exitCode, fmt.Sprintf("ffmpeg failed: %v", err), logBuf.String(), time.Since(start))
 		return
 	}
 
 	fmt.Fprintf(&logBuf, "[orchestration] streaming output via gRPC back to server\n")
 	if err := sendFileToServer(ctx, conn, job.JobID, tempOut); err != nil {
+		log.Printf("Job %s upload failed: %v", job.JobID, err)
 		reportCompletion(ctx, conn, nodeID, job.JobID, -1, fmt.Sprintf("gRPC upload failed: %v", err), logBuf.String(), time.Since(start))
 		return
 	}
+	log.Printf("Completed job %s in %s", job.JobID, time.Since(start).Round(time.Millisecond))
 	reportCompletion(ctx, conn, nodeID, job.JobID, 0, "", logBuf.String(), time.Since(start))
 }
 

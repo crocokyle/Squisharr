@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/crocokyle/Squisharr/internal/db"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -54,6 +55,7 @@ type NodeServiceServer interface {
 // Hub manages pairing tokens, registered remote nodes, heartbeat timeouts, and chunked gRPC transfers.
 type Hub struct {
 	mu            sync.RWMutex
+	store         *db.DB
 	staticToken   string
 	pairingTokens map[string]time.Time
 	nodes         map[string]*RemoteNode
@@ -61,6 +63,32 @@ type Hub struct {
 	onNodeTimeout func(nodeID string)
 	onClaimJob    func(ctx context.Context, req *ClaimJobRequest) (*ClaimJobResponse, error)
 	onCompleteJob func(ctx context.Context, req *CompleteJobRequest) (*CompleteJobResponse, error)
+}
+
+// SetStore attaches a SQLite DB for persisting pairing tokens and remote node configurations.
+func (h *Hub) SetStore(store *db.DB) {
+	if store == nil {
+		return
+	}
+	h.mu.Lock()
+	h.store = store
+	if recs, err := store.ListRemoteNodes(); err == nil {
+		for _, r := range recs {
+			h.nodes[r.NodeID] = &RemoteNode{
+				NodeID:        r.NodeID,
+				Hostname:      r.Hostname,
+				CPUCores:      r.CPUCores,
+				HasNVENC:      r.HasNVENC,
+				NVENCCodecs:   r.NVENCCodecs,
+				CacheDir:      r.CacheDir,
+				Online:        false,
+				Paused:        r.Paused,
+				Workers:       NodeWorkers{GPU: r.GPUWorkers, CPU: r.CPUWorkers, IO: r.IOWorkers},
+				LastHeartbeat: r.LastHeartbeat,
+			}
+		}
+	}
+	h.mu.Unlock()
 }
 
 // SetJobCallbacks configures server-side handlers for remote job claiming and completion.
@@ -85,16 +113,21 @@ func NewHub(staticToken, cacheDir string, onNodeTimeout func(nodeID string)) *Hu
 	}
 }
 
-// GeneratePairingToken creates a one-time pairing token valid for ttl.
+// GeneratePairingToken creates a pairing token valid for ttl and persists it when a store is configured.
 func (h *Hub) GeneratePairingToken(ttl time.Duration) (string, error) {
 	b := make([]byte, 16)
 	if _, err := rand.Read(b); err != nil {
 		return "", err
 	}
 	tok := hex.EncodeToString(b)
+	exp := time.Now().Add(ttl)
 	h.mu.Lock()
-	h.pairingTokens[tok] = time.Now().Add(ttl)
+	h.pairingTokens[tok] = exp
+	store := h.store
 	h.mu.Unlock()
+	if store != nil {
+		_ = store.SaveNodeToken(tok, exp)
+	}
 	return tok, nil
 }
 
@@ -105,6 +138,9 @@ func (h *Hub) validateAndConsumeToken(tok string) bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.staticToken != "" && tok == h.staticToken {
+		return true
+	}
+	if h.store != nil && h.store.ValidateNodeToken(tok) {
 		return true
 	}
 	exp, ok := h.pairingTokens[tok]
@@ -172,32 +208,67 @@ func (h *Hub) RegisterNode(_ context.Context, req *RegisterRequest) (*RegisterRe
 		gpuDefault = 1
 	}
 	h.mu.Lock()
-	h.nodes[req.NodeID] = &RemoteNode{
+	existing := h.nodes[req.NodeID]
+	paused := true
+	workers := NodeWorkers{GPU: gpuDefault, CPU: 1, IO: 1}
+	cacheDir := req.CacheDir
+	if existing != nil {
+		paused = existing.Paused
+		workers = existing.Workers
+		if existing.CacheDir != "" {
+			cacheDir = existing.CacheDir
+		}
+	}
+	node := &RemoteNode{
 		NodeID:         req.NodeID,
 		Hostname:       req.Hostname,
 		CPUCores:       req.CPUCores,
 		HasNVENC:       req.HasNVENC,
 		NVENCCodecs:    req.NVENCCodecs,
-		CacheDir:       req.CacheDir,
+		CacheDir:       cacheDir,
 		CacheFreeBytes: req.CacheFreeBytes,
 		Online:         true,
-		Paused:         true,
-		Workers:        NodeWorkers{GPU: gpuDefault, CPU: 1, IO: 1},
+		Paused:         paused,
+		Workers:        workers,
 		LastHeartbeat:  time.Now(),
 	}
+	h.nodes[req.NodeID] = node
+	store := h.store
 	h.mu.Unlock()
+	if store != nil {
+		_ = store.UpsertRemoteNode(db.RemoteNodeRecord{
+			NodeID:        node.NodeID,
+			Hostname:      node.Hostname,
+			CPUCores:      node.CPUCores,
+			HasNVENC:      node.HasNVENC,
+			NVENCCodecs:   node.NVENCCodecs,
+			CacheDir:      node.CacheDir,
+			Paused:        node.Paused,
+			GPUWorkers:    node.Workers.GPU,
+			CPUWorkers:    node.Workers.CPU,
+			IOWorkers:     node.Workers.IO,
+			LastHeartbeat: node.LastHeartbeat,
+		})
+	}
 	return &RegisterResponse{Accepted: true, HeartbeatIntervalSec: 15}, nil
 }
 
 // SetNodePaused pauses or resumes a remote node.
 func (h *Hub) SetNodePaused(nodeID string, paused bool) error {
 	h.mu.Lock()
-	defer h.mu.Unlock()
 	n, ok := h.nodes[nodeID]
 	if !ok {
+		h.mu.Unlock()
 		return fmt.Errorf("node %q not found", nodeID)
 	}
 	n.Paused = paused
+	store := h.store
+	w := n.Workers
+	cd := n.CacheDir
+	h.mu.Unlock()
+	if store != nil {
+		_ = store.UpdateRemoteNodeSettings(nodeID, paused, w.GPU, w.CPU, w.IO, cd)
+	}
 	return nil
 }
 
@@ -213,24 +284,38 @@ func (h *Hub) SetNodeWorkers(nodeID string, w NodeWorkers) error {
 		w.IO = 0
 	}
 	h.mu.Lock()
-	defer h.mu.Unlock()
 	n, ok := h.nodes[nodeID]
 	if !ok {
+		h.mu.Unlock()
 		return fmt.Errorf("node %q not found", nodeID)
 	}
 	n.Workers = w
+	store := h.store
+	paused := n.Paused
+	cd := n.CacheDir
+	h.mu.Unlock()
+	if store != nil {
+		_ = store.UpdateRemoteNodeSettings(nodeID, paused, w.GPU, w.CPU, w.IO, cd)
+	}
 	return nil
 }
 
 // SetNodeCacheDir updates the cache directory for a remote node.
 func (h *Hub) SetNodeCacheDir(nodeID, cacheDir string) error {
 	h.mu.Lock()
-	defer h.mu.Unlock()
 	n, ok := h.nodes[nodeID]
 	if !ok {
+		h.mu.Unlock()
 		return fmt.Errorf("node %q not found", nodeID)
 	}
 	n.CacheDir = cacheDir
+	store := h.store
+	paused := n.Paused
+	w := n.Workers
+	h.mu.Unlock()
+	if store != nil {
+		_ = store.UpdateRemoteNodeSettings(nodeID, paused, w.GPU, w.CPU, w.IO, cacheDir)
+	}
 	return nil
 }
 
@@ -256,11 +341,12 @@ func (h *Hub) ClaimJob(ctx context.Context, req *ClaimJobRequest) (*ClaimJobResp
 	cb := h.onClaimJob
 	n, registered := h.nodes[req.NodeID]
 	paused := registered && n.Paused
+	hasWorkers := registered && (n.Workers.GPU > 0 || n.Workers.CPU > 0 || n.Workers.IO > 0)
 	h.mu.RUnlock()
 	if !registered {
 		return nil, status.Errorf(codes.NotFound, "node %q not registered", req.NodeID)
 	}
-	if paused || cb == nil {
+	if paused || !hasWorkers || cb == nil {
 		return &ClaimJobResponse{HasJob: false}, nil
 	}
 	return cb(ctx, req)

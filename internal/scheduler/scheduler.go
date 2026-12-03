@@ -533,9 +533,6 @@ func (s *Scheduler) dispatchJob(ctx context.Context, job *db.Job, forceCPU bool)
 
 // ClaimRemoteJob claims the next queued job compatible with the remote node's capabilities.
 func (s *Scheduler) ClaimRemoteJob(_ context.Context, req *nodegrpc.ClaimJobRequest) (*nodegrpc.ClaimJobResponse, error) {
-	if s.IsPaused() {
-		return &nodegrpc.ClaimJobResponse{HasJob: false}, nil
-	}
 	s.claimMu.Lock()
 	defer s.claimMu.Unlock()
 
