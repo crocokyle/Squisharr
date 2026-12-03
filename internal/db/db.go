@@ -1,0 +1,348 @@
+package db
+
+import (
+	"database/sql"
+	"encoding/json"
+	"fmt"
+	"time"
+
+	_ "modernc.org/sqlite"
+)
+
+// DB wraps a SQLite database connection configured in WAL mode.
+type DB struct {
+	sql *sql.DB
+}
+
+// Open opens (or creates) the SQLite database at path, configures WAL mode, and runs migrations.
+func Open(path string) (*DB, error) {
+	conn, err := sql.Open("sqlite", path)
+	if err != nil {
+		return nil, fmt.Errorf("open sqlite: %w", err)
+	}
+	// Single writer connection prevents SQLITE_BUSY under concurrent Go goroutines while WAL allows concurrent reads.
+	conn.SetMaxOpenConns(1)
+
+	pragmas := []string{
+		"PRAGMA journal_mode=WAL;",
+		"PRAGMA foreign_keys=ON;",
+		"PRAGMA busy_timeout=5000;",
+		"PRAGMA synchronous=NORMAL;",
+	}
+	for _, p := range pragmas {
+		if _, err := conn.Exec(p); err != nil {
+			_ = conn.Close()
+			return nil, fmt.Errorf("apply pragma %q: %w", p, err)
+		}
+	}
+
+	d := &DB{sql: conn}
+	if err := d.migrate(); err != nil {
+		_ = conn.Close()
+		return nil, fmt.Errorf("migrate: %w", err)
+	}
+	return d, nil
+}
+
+// Close closes the underlying database connection.
+func (d *DB) Close() error {
+	return d.sql.Close()
+}
+
+// JournalMode returns the active SQLite journal_mode (e.g., "wal").
+func (d *DB) JournalMode() (string, error) {
+	var mode string
+	err := d.sql.QueryRow("PRAGMA journal_mode;").Scan(&mode)
+	return mode, err
+}
+
+func (d *DB) migrate() error {
+	const schema = `
+CREATE TABLE IF NOT EXISTS target_profiles (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	name TEXT NOT NULL,
+	version INTEGER NOT NULL DEFAULT 1,
+	config_json TEXT NOT NULL,
+	created_at DATETIME NOT NULL,
+	updated_at DATETIME NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS libraries (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	name TEXT NOT NULL,
+	paths_json TEXT NOT NULL,
+	enabled INTEGER NOT NULL DEFAULT 1,
+	profile_id INTEGER NOT NULL REFERENCES target_profiles(id),
+	auto_delete_failures INTEGER NOT NULL DEFAULT 0,
+	created_at DATETIME NOT NULL,
+	updated_at DATETIME NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS media_files (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	library_id INTEGER NOT NULL REFERENCES libraries(id) ON DELETE CASCADE,
+	path TEXT NOT NULL UNIQUE,
+	size_bytes INTEGER NOT NULL,
+	mtime_ns INTEGER NOT NULL,
+	ffprobe_json TEXT NOT NULL DEFAULT '',
+	status TEXT NOT NULL DEFAULT 'pending',
+	ignored_profile_version INTEGER NOT NULL DEFAULT 0,
+	ignored_size_bytes INTEGER NOT NULL DEFAULT 0,
+	ignored_mtime_ns INTEGER NOT NULL DEFAULT 0,
+	last_checked_at DATETIME,
+	created_at DATETIME NOT NULL,
+	updated_at DATETIME NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_media_files_lib_status ON media_files(library_id, status);
+
+CREATE TABLE IF NOT EXISTS jobs (
+	id TEXT PRIMARY KEY,
+	file_id INTEGER NOT NULL REFERENCES media_files(id) ON DELETE CASCADE,
+	library_id INTEGER NOT NULL REFERENCES libraries(id) ON DELETE CASCADE,
+	node_id TEXT NOT NULL DEFAULT 'local',
+	worker_type TEXT NOT NULL,
+	profile_version INTEGER NOT NULL,
+	task_diff_json TEXT NOT NULL DEFAULT '[]',
+	ffmpeg_command TEXT NOT NULL DEFAULT '',
+	status TEXT NOT NULL,
+	exit_code INTEGER,
+	error_summary TEXT NOT NULL DEFAULT '',
+	original_size_bytes INTEGER NOT NULL,
+	output_size_bytes INTEGER,
+	verification_json TEXT NOT NULL DEFAULT '',
+	log_path TEXT NOT NULL DEFAULT '',
+	log_size_bytes INTEGER NOT NULL DEFAULT 0,
+	queued_at DATETIME NOT NULL,
+	started_at DATETIME,
+	finished_at DATETIME,
+	duration_ms INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE INDEX IF NOT EXISTS idx_jobs_file_queued ON jobs(file_id, queued_at DESC);
+CREATE INDEX IF NOT EXISTS idx_jobs_status_queued ON jobs(status, queued_at DESC);
+`
+	_, err := d.sql.Exec(schema)
+	return err
+}
+
+// CreateProfile inserts a new TargetProfile.
+func (d *DB) CreateProfile(name, configJSON string) (*TargetProfile, error) {
+	now := time.Now().UTC()
+	res, err := d.sql.Exec(
+		`INSERT INTO target_profiles (name, version, config_json, created_at, updated_at) VALUES (?, 1, ?, ?, ?)`,
+		name, configJSON, now, now,
+	)
+	if err != nil {
+		return nil, err
+	}
+	id, err := res.LastInsertId()
+	if err != nil {
+		return nil, err
+	}
+	return &TargetProfile{
+		ID:         id,
+		Name:       name,
+		Version:    1,
+		ConfigJSON: configJSON,
+		CreatedAt:  now,
+		UpdatedAt:  now,
+	}, nil
+}
+
+// CreateLibrary inserts a new Library.
+func (d *DB) CreateLibrary(name string, paths []string, profileID int64, enabled, autoDeleteFailures bool) (*Library, error) {
+	pathsBytes, err := json.Marshal(paths)
+	if err != nil {
+		return nil, err
+	}
+	now := time.Now().UTC()
+	res, err := d.sql.Exec(
+		`INSERT INTO libraries (name, paths_json, enabled, profile_id, auto_delete_failures, created_at, updated_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		name, string(pathsBytes), boolToInt(enabled), profileID, boolToInt(autoDeleteFailures), now, now,
+	)
+	if err != nil {
+		return nil, err
+	}
+	id, err := res.LastInsertId()
+	if err != nil {
+		return nil, err
+	}
+	return &Library{
+		ID:                 id,
+		Name:               name,
+		Paths:              paths,
+		Enabled:            enabled,
+		ProfileID:          profileID,
+		AutoDeleteFailures: autoDeleteFailures,
+		CreatedAt:          now,
+		UpdatedAt:          now,
+	}, nil
+}
+
+// UpsertMediaFile inserts or updates a MediaFile by its unique path.
+func (d *DB) UpsertMediaFile(f *MediaFile) error {
+	now := time.Now().UTC()
+	if f.Status == "" {
+		f.Status = FileStatusPending
+	}
+	res, err := d.sql.Exec(
+		`INSERT INTO media_files (library_id, path, size_bytes, mtime_ns, ffprobe_json, status, last_checked_at, created_at, updated_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+		 ON CONFLICT(path) DO UPDATE SET
+		   library_id=excluded.library_id,
+		   size_bytes=excluded.size_bytes,
+		   mtime_ns=excluded.mtime_ns,
+		   ffprobe_json=CASE WHEN excluded.ffprobe_json != '' THEN excluded.ffprobe_json ELSE media_files.ffprobe_json END,
+		   status=excluded.status,
+		   last_checked_at=excluded.last_checked_at,
+		   updated_at=excluded.updated_at`,
+		f.LibraryID, f.Path, f.SizeBytes, f.MtimeNS, f.FFprobeJSON, string(f.Status), f.LastCheckedAt, now, now,
+	)
+	if err != nil {
+		return err
+	}
+	if f.ID == 0 {
+		id, err := res.LastInsertId()
+		if err == nil && id > 0 {
+			f.ID = id
+		} else {
+			_ = d.sql.QueryRow(`SELECT id FROM media_files WHERE path = ?`, f.Path).Scan(&f.ID)
+		}
+	}
+	f.UpdatedAt = now
+	if f.CreatedAt.IsZero() {
+		f.CreatedAt = now
+	}
+	return nil
+}
+
+// CreateJob inserts a new Job into a file's Job History.
+func (d *DB) CreateJob(j *Job) error {
+	if j.QueuedAt.IsZero() {
+		j.QueuedAt = time.Now().UTC()
+	}
+	if j.NodeID == "" {
+		j.NodeID = "local"
+	}
+	_, err := d.sql.Exec(
+		`INSERT INTO jobs (
+			id, file_id, library_id, node_id, worker_type, profile_version,
+			task_diff_json, ffmpeg_command, status, exit_code, error_summary,
+			original_size_bytes, output_size_bytes, verification_json, log_path, log_size_bytes,
+			queued_at, started_at, finished_at, duration_ms
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		j.ID, j.FileID, j.LibraryID, j.NodeID, string(j.WorkerType), j.ProfileVersion,
+		j.TaskDiffJSON, j.FFmpegCommand, string(j.Status), j.ExitCode, j.ErrorSummary,
+		j.OriginalSizeBytes, j.OutputSizeBytes, j.VerificationJSON, j.LogPath, j.LogSizeBytes,
+		j.QueuedAt, j.StartedAt, j.FinishedAt, j.DurationMS,
+	)
+	return err
+}
+
+// UpdateJobCompletion updates a job's execution outcome, verification, and log metadata.
+func (d *DB) UpdateJobCompletion(j *Job) error {
+	_, err := d.sql.Exec(
+		`UPDATE jobs SET
+			status = ?, exit_code = ?, error_summary = ?, output_size_bytes = ?,
+			verification_json = ?, log_path = ?, log_size_bytes = ?,
+			started_at = ?, finished_at = ?, duration_ms = ?
+		WHERE id = ?`,
+		string(j.Status), j.ExitCode, j.ErrorSummary, j.OutputSizeBytes,
+		j.VerificationJSON, j.LogPath, j.LogSizeBytes,
+		j.StartedAt, j.FinishedAt, j.DurationMS, j.ID,
+	)
+	return err
+}
+
+// ListJobsForFile returns the chronological Job History (newest first) for a given file.
+func (d *DB) ListJobsForFile(fileID int64) ([]Job, error) {
+	rows, err := d.sql.Query(
+		`SELECT id, file_id, library_id, node_id, worker_type, profile_version,
+			task_diff_json, ffmpeg_command, status, exit_code, error_summary,
+			original_size_bytes, output_size_bytes, verification_json, log_path, log_size_bytes,
+			queued_at, started_at, finished_at, duration_ms
+		FROM jobs WHERE file_id = ? ORDER BY queued_at DESC, rowid DESC`,
+		fileID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return scanJobs(rows)
+}
+
+// ListJobsByStatus returns jobs matching status (used for Queue, Active, Success, Failures UI lists).
+func (d *DB) ListJobsByStatus(status JobStatus, limit int) ([]Job, error) {
+	if limit <= 0 {
+		limit = 100
+	}
+	rows, err := d.sql.Query(
+		`SELECT id, file_id, library_id, node_id, worker_type, profile_version,
+			task_diff_json, ffmpeg_command, status, exit_code, error_summary,
+			original_size_bytes, output_size_bytes, verification_json, log_path, log_size_bytes,
+			queued_at, started_at, finished_at, duration_ms
+		FROM jobs WHERE status = ? ORDER BY queued_at DESC, rowid DESC LIMIT ?`,
+		string(status), limit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return scanJobs(rows)
+}
+
+// ClearPrunedLogPath clears log_path/log_size_bytes in SQLite when a log file is pruned from disk,
+// preserving the rest of the job's metadata.
+func (d *DB) ClearPrunedLogPath(relPath string) error {
+	_, err := d.sql.Exec(`UPDATE jobs SET log_path = '', log_size_bytes = 0 WHERE log_path = ?`, relPath)
+	return err
+}
+
+func scanJobs(rows *sql.Rows) ([]Job, error) {
+	var out []Job
+	for rows.Next() {
+		var j Job
+		var workerType, status string
+		var exitCode sql.NullInt64
+		var outSize sql.NullInt64
+		var startedAt, finishedAt sql.NullTime
+
+		if err := rows.Scan(
+			&j.ID, &j.FileID, &j.LibraryID, &j.NodeID, &workerType, &j.ProfileVersion,
+			&j.TaskDiffJSON, &j.FFmpegCommand, &status, &exitCode, &j.ErrorSummary,
+			&j.OriginalSizeBytes, &outSize, &j.VerificationJSON, &j.LogPath, &j.LogSizeBytes,
+			&j.QueuedAt, &startedAt, &finishedAt, &j.DurationMS,
+		); err != nil {
+			return nil, err
+		}
+		j.WorkerType = WorkerType(workerType)
+		j.Status = JobStatus(status)
+		if exitCode.Valid {
+			v := int(exitCode.Int64)
+			j.ExitCode = &v
+		}
+		if outSize.Valid {
+			v := outSize.Int64
+			j.OutputSizeBytes = &v
+		}
+		if startedAt.Valid {
+			t := startedAt.Time
+			j.StartedAt = &t
+		}
+		if finishedAt.Valid {
+			t := finishedAt.Time
+			j.FinishedAt = &t
+		}
+		out = append(out, j)
+	}
+	return out, rows.Err()
+}
+
+func boolToInt(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
+}

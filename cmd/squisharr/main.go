@@ -13,6 +13,8 @@ import (
 	"time"
 
 	"github.com/crocokyle/Squisharr/internal/config"
+	"github.com/crocokyle/Squisharr/internal/db"
+	"github.com/crocokyle/Squisharr/internal/logs"
 	"github.com/crocokyle/Squisharr/internal/web"
 )
 
@@ -25,12 +27,30 @@ func main() {
 		}
 	}
 
+	store, err := db.Open(cfg.DBPath)
+	if err != nil {
+		log.Fatalf("failed to open database %s: %v", cfg.DBPath, err)
+	}
+	defer func() {
+		if err := store.Close(); err != nil {
+			log.Printf("database close error: %v", err)
+		}
+	}()
+
+	logStore, err := logs.NewStore(cfg.LogsDir)
+	if err != nil {
+		log.Fatalf("failed to initialize log store: %v", err)
+	}
+	_ = logStore
+
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/health", func(w http.ResponseWriter, r *http.Request) {
+		mode, _ := store.JournalMode()
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"status": "ok",
-			"port":   cfg.Port,
+			"status":       "ok",
+			"port":         cfg.Port,
+			"journal_mode": mode,
 		})
 	})
 	mux.Handle("/", web.Handler())
