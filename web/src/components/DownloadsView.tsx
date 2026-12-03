@@ -238,7 +238,7 @@ export function DownloadsView() {
           ))}
         </div>
 
-        <div className="grid gap-4 lg:grid-cols-2">
+        <div className="space-y-3">
           {([
             {
               key: 'win-cli',
