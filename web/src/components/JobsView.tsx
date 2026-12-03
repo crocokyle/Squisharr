@@ -306,8 +306,8 @@ function JobTable({ tab, mode = 'live', refreshKey = 0, nodeFilter = 'all', onOp
             {tab === 'active' && renderSortHeader('progress', 'Progress')}
             {tab === 'active' && renderSortHeader('eta', 'ETA')}
             {tab === 'failures' && renderSortHeader('status', 'Status')}
-            {tab !== 'active' && renderSortHeader('original', 'Size')}
-            {tab === 'success' && renderSortHeader('output', 'Output')}
+            {tab !== 'active' && renderSortHeader('original', tab === 'queue' ? 'Size' : 'Original')}
+            {(tab === 'success' || tab === 'failures') && renderSortHeader('output', 'After')}
             {tab === 'success' && renderSortHeader('ratio', 'Ratio')}
             {(tab === 'success' || tab === 'failures') && renderSortHeader('time', 'Time')}
             <th className="px-4 py-3 text-right">Actions</th>
@@ -472,11 +472,13 @@ function JobTable({ tab, mode = 'live', refreshKey = 0, nodeFilter = 'all', onOp
               {tab !== 'active' && (
                 <td className="px-4 py-3 text-neutral-300">{formatBytes(job.original_size_bytes)}</td>
               )}
-              {tab === 'success' && (
+              {(tab === 'success' || tab === 'failures') && (
                 <td className={`px-4 py-3 ${
                   job.output_size_bytes && job.output_size_bytes > job.original_size_bytes
                     ? 'text-amber-400'
-                    : 'text-emerald-400'
+                    : job.output_size_bytes
+                      ? 'text-emerald-400'
+                      : 'text-neutral-500'
                 }`}>
                   {job.output_size_bytes ? formatBytes(job.output_size_bytes) : '—'}
                 </td>

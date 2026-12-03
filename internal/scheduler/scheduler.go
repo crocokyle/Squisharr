@@ -557,6 +557,9 @@ func (s *Scheduler) executeJob(ctx context.Context, job *db.Job, mf db.MediaFile
 		)
 		verBytes, _ := json.Marshal(ver)
 		job.VerificationJSON = string(verBytes)
+		if ver.OutputSize > 0 {
+			job.OutputSizeBytes = &ver.OutputSize
+		}
 		if verErr != nil {
 			job.Status = db.JobStatusFailed
 			job.ErrorSummary = verErr.Error()
@@ -564,7 +567,6 @@ func (s *Scheduler) executeJob(ctx context.Context, job *db.Job, mf db.MediaFile
 			fmt.Fprintf(&logBuf, "\n[orchestration] verification_failed=%s\n", verErr.Error())
 		} else {
 			job.Status = db.JobStatusSuccess
-			job.OutputSizeBytes = &ver.OutputSize
 			_ = s.store.UpdateMediaFileStatus(mf.ID, db.FileStatusSuccess, finalPath)
 			fmt.Fprintf(&logBuf, "\n[orchestration] atomic_replace=%s original=%d output=%d\n", finalPath, ver.OriginalSize, ver.OutputSize)
 		}
