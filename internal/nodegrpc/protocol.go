@@ -40,9 +40,10 @@ type RegisterRequest struct {
 
 // RegisterResponse acknowledges node registration.
 type RegisterResponse struct {
-	Accepted             bool   `json:"accepted"`
-	Reason               string `json:"reason,omitempty"`
-	HeartbeatIntervalSec int    `json:"heartbeat_interval_sec"`
+	Accepted             bool         `json:"accepted"`
+	Reason               string       `json:"reason,omitempty"`
+	HeartbeatIntervalSec int          `json:"heartbeat_interval_sec"`
+	Workers              *NodeWorkers `json:"workers,omitempty"`
 }
 
 // HeartbeatRequest is sent periodically by each remote node.
@@ -54,14 +55,17 @@ type HeartbeatRequest struct {
 
 // HeartbeatResponse is returned by the central server.
 type HeartbeatResponse struct {
-	OK       bool   `json:"ok"`
-	CacheDir string `json:"cache_dir,omitempty"`
+	OK       bool         `json:"ok"`
+	CacheDir string       `json:"cache_dir,omitempty"`
+	Workers  *NodeWorkers `json:"workers,omitempty"`
 }
 
 // ClaimJobRequest is sent by a remote node polling for queued work.
 type ClaimJobRequest struct {
-	NodeID   string `json:"node_id"`
-	HasNVENC bool   `json:"has_nvenc"`
+	NodeID        string       `json:"node_id"`
+	HasNVENC      bool         `json:"has_nvenc"`
+	ActiveWorkers NodeWorkers  `json:"active_workers"`
+	MaxWorkers    *NodeWorkers `json:"max_workers,omitempty"`
 }
 
 // ClaimJobResponse returns a claimed job and FFmpeg arguments with {{INPUT}}/{{OUTPUT}} placeholders.

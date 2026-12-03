@@ -583,6 +583,22 @@ func (s *Scheduler) ClaimRemoteJob(_ context.Context, req *nodegrpc.ClaimJobRequ
 	}
 	for i := range queued {
 		job := queued[i]
+		if req.MaxWorkers != nil {
+			switch job.WorkerType {
+			case db.WorkerGPU:
+				if req.ActiveWorkers.GPU >= req.MaxWorkers.GPU {
+					continue
+				}
+			case db.WorkerCPU:
+				if req.ActiveWorkers.CPU >= req.MaxWorkers.CPU {
+					continue
+				}
+			case db.WorkerIO:
+				if req.ActiveWorkers.IO >= req.MaxWorkers.IO {
+					continue
+				}
+			}
+		}
 		_, mf, spec, probe, diff, err := s.resolveJobContext(&job)
 		if err != nil {
 			continue

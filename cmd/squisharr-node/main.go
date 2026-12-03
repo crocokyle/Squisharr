@@ -90,11 +90,19 @@ func main() {
 	log.Printf("Squisharr node %q registered with %s (cpu=%d, nvenc=%v)", nodeID, serverAddr, runtime.NumCPU(), hasNVENC)
 
 	var activeMu sync.Mutex
-	activeJobIDs := map[string]bool{}
+	activeJobIDs := map[string]string{}
+	activeByType := map[string]int{}
+	workers := nodegrpc.NodeWorkers{CPU: 1, IO: 1}
+	if hasNVENC {
+		workers.GPU = 1
+	}
+	if regResp.Workers != nil {
+		workers = *regResp.Workers
+	}
 
 	hbTicker := time.NewTicker(interval)
 	defer hbTicker.Stop()
-	pollTicker := time.NewTicker(3 * time.Second)
+	pollTicker := time.NewTicker(2 * time.Second)
 	defer pollTicker.Stop()
 
 	for {
@@ -118,41 +126,68 @@ func main() {
 				if status.Code(err) == codes.NotFound {
 					if rresp, rerr := register(); rerr == nil && rresp.Accepted {
 						log.Printf("Re-registered node %q with %s", nodeID, serverAddr)
+						if rresp.Workers != nil {
+							activeMu.Lock()
+							workers = *rresp.Workers
+							activeMu.Unlock()
+						}
 					}
 				}
-			} else if hbResp.CacheDir != "" && hbResp.CacheDir != cacheDir {
-				if err := os.MkdirAll(hbResp.CacheDir, 0o755); err == nil {
-					cacheDir = hbResp.CacheDir
-					log.Printf("Updated node cache directory to %s", cacheDir)
+			} else {
+				if hbResp.CacheDir != "" && hbResp.CacheDir != cacheDir {
+					if err := os.MkdirAll(hbResp.CacheDir, 0o755); err == nil {
+						cacheDir = hbResp.CacheDir
+						log.Printf("Updated node cache directory to %s", cacheDir)
+					}
+				}
+				if hbResp.Workers != nil {
+					activeMu.Lock()
+					workers = *hbResp.Workers
+					activeMu.Unlock()
 				}
 			}
 		case <-pollTicker.C:
-			activeMu.Lock()
-			busy := len(activeJobIDs) > 0
-			activeMu.Unlock()
-			if busy {
-				continue
-			}
-			var claimResp nodegrpc.ClaimJobResponse
-			if err := conn.Invoke(ctx, "/"+nodegrpc.ServiceName+"/ClaimJob", &nodegrpc.ClaimJobRequest{
-				NodeID:   nodeID,
-				HasNVENC: hasNVENC,
-			}, &claimResp); err != nil || !claimResp.HasJob {
-				continue
-			}
+			for {
+				activeMu.Lock()
+				wCopy := workers
+				aGPU := activeByType["gpu"]
+				aCPU := activeByType["cpu"]
+				aIO := activeByType["io"]
+				hasSlot := aGPU < wCopy.GPU || aCPU < wCopy.CPU || aIO < wCopy.IO
+				activeMu.Unlock()
+				if !hasSlot {
+					break
+				}
+				var claimResp nodegrpc.ClaimJobResponse
+				if err := conn.Invoke(ctx, "/"+nodegrpc.ServiceName+"/ClaimJob", &nodegrpc.ClaimJobRequest{
+					NodeID:        nodeID,
+					HasNVENC:      hasNVENC,
+					ActiveWorkers: nodegrpc.NodeWorkers{GPU: aGPU, CPU: aCPU, IO: aIO},
+				}, &claimResp); err != nil || !claimResp.HasJob {
+					break
+				}
 
-			activeMu.Lock()
-			activeJobIDs[claimResp.JobID] = true
-			activeMu.Unlock()
+				wt := claimResp.WorkerType
+				if wt == "" {
+					wt = "cpu"
+				}
+				activeMu.Lock()
+				activeJobIDs[claimResp.JobID] = wt
+				activeByType[wt]++
+				activeMu.Unlock()
 
-			go func(job nodegrpc.ClaimJobResponse) {
-				defer func() {
-					activeMu.Lock()
-					delete(activeJobIDs, job.JobID)
-					activeMu.Unlock()
-				}()
-				runRemoteJob(ctx, conn, nodeID, cacheDir, ffmpegPath, job)
-			}(claimResp)
+				go func(job nodegrpc.ClaimJobResponse, workerType string) {
+					defer func() {
+						activeMu.Lock()
+						delete(activeJobIDs, job.JobID)
+						if activeByType[workerType] > 0 {
+							activeByType[workerType]--
+						}
+						activeMu.Unlock()
+					}()
+					runRemoteJob(ctx, conn, nodeID, cacheDir, ffmpegPath, job)
+				}(claimResp, wt)
+			}
 		}
 	}
 }

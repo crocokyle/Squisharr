@@ -259,7 +259,8 @@ func (h *Hub) RegisterNode(_ context.Context, req *RegisterRequest) (*RegisterRe
 			LastHeartbeat: node.LastHeartbeat,
 		})
 	}
-	return &RegisterResponse{Accepted: true, HeartbeatIntervalSec: 15}, nil
+	wCopy := node.Workers
+	return &RegisterResponse{Accepted: true, HeartbeatIntervalSec: 15, Workers: &wCopy}, nil
 }
 
 // SetNodePaused pauses or resumes a remote node.
@@ -366,17 +367,19 @@ func (h *Hub) Heartbeat(_ context.Context, req *HeartbeatRequest) (*HeartbeatRes
 	h.mu.Lock()
 	n, ok := h.nodes[req.NodeID]
 	var cacheDir string
+	var wCopy NodeWorkers
 	if ok {
 		n.Online = true
 		n.LastHeartbeat = time.Now()
 		n.CacheFreeBytes = req.CacheFreeBytes
 		cacheDir = n.CacheDir
+		wCopy = n.Workers
 	}
 	h.mu.Unlock()
 	if !ok {
 		return nil, status.Errorf(codes.NotFound, "node %q not registered", req.NodeID)
 	}
-	return &HeartbeatResponse{OK: true, CacheDir: cacheDir}, nil
+	return &HeartbeatResponse{OK: true, CacheDir: cacheDir, Workers: &wCopy}, nil
 }
 
 func (h *Hub) ClaimJob(ctx context.Context, req *ClaimJobRequest) (*ClaimJobResponse, error) {
@@ -384,7 +387,11 @@ func (h *Hub) ClaimJob(ctx context.Context, req *ClaimJobRequest) (*ClaimJobResp
 	cb := h.onClaimJob
 	n, registered := h.nodes[req.NodeID]
 	paused := registered && n.Paused
-	hasWorkers := registered && (n.Workers.GPU > 0 || n.Workers.CPU > 0 || n.Workers.IO > 0)
+	var wCopy NodeWorkers
+	if registered {
+		wCopy = n.Workers
+	}
+	hasWorkers := registered && (wCopy.GPU > 0 || wCopy.CPU > 0 || wCopy.IO > 0)
 	h.mu.RUnlock()
 	if !registered {
 		return nil, status.Errorf(codes.NotFound, "node %q not registered", req.NodeID)
@@ -392,7 +399,9 @@ func (h *Hub) ClaimJob(ctx context.Context, req *ClaimJobRequest) (*ClaimJobResp
 	if paused || !hasWorkers || cb == nil {
 		return &ClaimJobResponse{HasJob: false}, nil
 	}
-	return cb(ctx, req)
+	reqCopy := *req
+	reqCopy.MaxWorkers = &wCopy
+	return cb(ctx, &reqCopy)
 }
 
 func (h *Hub) CompleteJob(ctx context.Context, req *CompleteJobRequest) (*CompleteJobResponse, error) {
