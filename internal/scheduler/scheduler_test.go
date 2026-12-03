@@ -319,3 +319,58 @@ func TestDisabledLibrarySkipsEnqueueDispatchAndRemoteClaim(t *testing.T) {
 		t.Fatalf("expected 1 queued job after enabling library, got %d", queuedEnabled)
 	}
 }
+
+func TestClaimRemoteJobLookaheadOverflowBackfill(t *testing.T) {
+	cfg := config.Config{
+		ConfigDir: t.TempDir(),
+		CacheDir:  t.TempDir(),
+	}
+	store, err := db.Open(filepath.Join(cfg.ConfigDir, "test.db"))
+	if err != nil {
+		t.Fatalf("db.Open: %v", err)
+	}
+	defer store.Close()
+
+	profJSON := `{"container":{"mode":"any_of","target":"mkv"},"video":{"mode":"any_of","codecs":["hevc"],"quality_preset":"balanced"},"scheduling":{"allow_cpu_for_gpu":true}}`
+	prof, _ := store.CreateProfile("HEVC+Backfill", profJSON)
+	lib, _ := store.CreateLibrary("Movies", []string{t.TempDir()}, prof.ID, true, false)
+
+	probeJSON := `{"format":{"format_name":"matroska,webm","duration":"10.0"},"streams":[{"index":0,"codec_type":"video","codec_name":"h264","width":1920,"height":1080}]}`
+	mf := &db.MediaFile{
+		LibraryID:   lib.ID,
+		Path:        "/media/movie.mkv",
+		SizeBytes:   2048,
+		MtimeNS:     1,
+		FFprobeJSON: probeJSON,
+		Status:      db.FileStatusQueued,
+	}
+	_ = store.UpsertMediaFile(mf)
+	_ = store.CreateJob(&db.Job{
+		ID:                "gpu-job-1",
+		FileID:            mf.ID,
+		LibraryID:         lib.ID,
+		NodeID:            "local",
+		WorkerType:        db.WorkerGPU,
+		ProfileVersion:    prof.Version,
+		TaskDiffJSON:      `[{"type":"video_transcode","target_codec":"hevc"}]`,
+		Status:            db.JobStatusQueued,
+		OriginalSizeBytes: mf.SizeBytes,
+		QueuedAt:          time.Now().UTC(),
+	})
+
+	sched := New(store, nil, cfg, compiler.CPUProvider{}, "ffmpeg", "ffprobe")
+
+	// Remote node GPU slot is busy (1/1), CPU slot is idle (0/1), no native CPU jobs queued -> Pass 2 overflows GPU job to CPU slot!
+	resp, err := sched.ClaimRemoteJob(context.Background(), &nodegrpc.ClaimJobRequest{
+		NodeID:        "anuhea",
+		HasNVENC:      true,
+		ActiveWorkers: nodegrpc.NodeWorkers{GPU: 1, CPU: 0, IO: 0},
+		MaxWorkers:    &nodegrpc.NodeWorkers{GPU: 1, CPU: 1, IO: 1},
+	})
+	if err != nil {
+		t.Fatalf("ClaimRemoteJob: %v", err)
+	}
+	if !resp.HasJob || resp.JobID != "gpu-job-1" || resp.WorkerType != string(db.WorkerCPU) {
+		t.Fatalf("expected GPU job to backfill onto remote CPU slot, got %+v", resp)
+	}
+}

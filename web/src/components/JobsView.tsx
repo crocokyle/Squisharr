@@ -293,7 +293,6 @@ function JobTable({ tab, mode = 'live', refreshKey = 0, nodeFilter = 'all', onOp
           <tr>
             {renderSortHeader('file', 'File')}
             {tab === 'queue' && renderSortHeader('library', 'Library')}
-            {tab === 'queue' && renderSortHeader('library', 'Library')}
             {tab !== 'active' && renderSortHeader('codec', 'Codec')}
             {tab !== 'active' && renderSortHeader('resolution', 'Resolution')}
             {renderSortHeader('tasks', 'Tasks')}

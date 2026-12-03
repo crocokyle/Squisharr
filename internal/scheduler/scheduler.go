@@ -613,6 +613,7 @@ func (s *Scheduler) dispatchJob(ctx context.Context, job *db.Job, forceCPU bool)
 }
 
 // ClaimRemoteJob claims the next queued job compatible with the remote node's capabilities.
+// Pass 1 matches native worker types; Pass 2 uses PickOverflowSlot lookahead to saturate idle CPU/GPU slots.
 func (s *Scheduler) ClaimRemoteJob(_ context.Context, req *nodegrpc.ClaimJobRequest) (*nodegrpc.ClaimJobResponse, error) {
 	s.claimMu.Lock()
 	defer s.claimMu.Unlock()
@@ -621,48 +622,72 @@ func (s *Scheduler) ClaimRemoteJob(_ context.Context, req *nodegrpc.ClaimJobRequ
 	if err != nil || len(queued) == 0 {
 		return &nodegrpc.ClaimJobResponse{HasJob: false}, nil
 	}
-	for i := range queued {
-		job := queued[i]
-		if req.MaxWorkers != nil {
-			switch job.WorkerType {
-			case db.WorkerGPU:
-				if req.ActiveWorkers.GPU >= req.MaxWorkers.GPU {
-					continue
-				}
-			case db.WorkerCPU:
-				if req.ActiveWorkers.CPU >= req.MaxWorkers.CPU {
-					continue
-				}
-			case db.WorkerIO:
-				if req.ActiveWorkers.IO >= req.MaxWorkers.IO {
-					continue
-				}
-			}
+
+	slotAvailable := func(slot db.WorkerType) bool {
+		if slot == db.WorkerGPU && !req.HasNVENC {
+			return false
+		}
+		if req.MaxWorkers == nil {
+			return true
+		}
+		switch slot {
+		case db.WorkerGPU:
+			return req.ActiveWorkers.GPU < req.MaxWorkers.GPU
+		case db.WorkerCPU:
+			return req.ActiveWorkers.CPU < req.MaxWorkers.CPU
+		case db.WorkerIO:
+			return req.ActiveWorkers.IO < req.MaxWorkers.IO
+		}
+		return false
+	}
+
+	claimWithSlot := func(job db.Job, slot db.WorkerType, forceCPU bool) (*nodegrpc.ClaimJobResponse, bool) {
+		if !slotAvailable(slot) {
+			return nil, false
 		}
 		lib, mf, spec, probe, diff, err := s.resolveJobContext(&job)
 		if err != nil || !lib.Enabled {
-			continue
+			return nil, false
 		}
 		var enc compiler.EncoderProvider = compiler.CPUProvider{}
-		if req.HasNVENC && job.WorkerType == db.WorkerGPU {
+		if !forceCPU && req.HasNVENC && slot == db.WorkerGPU {
 			enc = compiler.NVENCProvider{}
 		}
-		if err := s.store.MarkJobStartedForNode(job.ID, req.NodeID, time.Now().UTC(), job.WorkerType); err != nil {
-			continue
+		if err := s.store.MarkJobStartedForNode(job.ID, req.NodeID, time.Now().UTC(), slot); err != nil {
+			return nil, false
 		}
 		compiled := compiler.Compile(diff, spec, &probe, enc, "{{INPUT}}", "{{OUTPUT}}")
 		return &nodegrpc.ClaimJobResponse{
 			HasJob:         true,
 			JobID:          job.ID,
-			WorkerType:     string(job.WorkerType),
+			WorkerType:     string(slot),
 			InputPath:      mf.Path,
 			InputSizeBytes: mf.SizeBytes,
 			DurationSec:    probe.DurationSeconds(),
 			OutputExt:      diff.TargetContainer,
 			FFmpegArgs:     compiled.Args,
 			FFmpegCommand:  strings.Join(compiled.Args, " "),
-		}, nil
+		}, true
 	}
+
+	hasNativeQueued := map[db.WorkerType]bool{}
+	for i := range queued {
+		hasNativeQueued[queued[i].WorkerType] = true
+		if resp, ok := claimWithSlot(queued[i], queued[i].WorkerType, false); ok {
+			return resp, nil
+		}
+	}
+
+	// Pass 2: Lookahead overflow backfill so idle remote CPU/GPU slots stay saturated.
+	for i := range queued {
+		schedSpec := s.loadProfileScheduling(queued[i].LibraryID)
+		if slot, forceCPU, ok := PickOverflowSlot(queued[i].WorkerType, schedSpec, hasNativeQueued[db.WorkerCPU], hasNativeQueued[db.WorkerGPU]); ok {
+			if resp, claimed := claimWithSlot(queued[i], slot, forceCPU); claimed {
+				return resp, nil
+			}
+		}
+	}
+
 	return &nodegrpc.ClaimJobResponse{HasJob: false}, nil
 }
 

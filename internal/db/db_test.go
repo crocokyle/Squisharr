@@ -413,3 +413,39 @@ func TestListEnabledQueuedJobsFiltersDisabledLibraries(t *testing.T) {
 		t.Fatalf("expected 1 queued job across ETA buckets, got %d", totalBucketQ)
 	}
 }
+
+func TestRequeueJobRestoresNativeGPUWorkerType(t *testing.T) {
+	store, err := Open(filepath.Join(t.TempDir(), "squisharr.db"))
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer store.Close()
+
+	prof, _ := store.CreateProfile("P", `{}`)
+	lib, _ := store.CreateLibrary("L", []string{"/media"}, prof.ID, true, false)
+	mf := &MediaFile{LibraryID: lib.ID, Path: "/media/ep09.mkv", SizeBytes: 1000, MtimeNS: 1, Status: FileStatusFailed}
+	_ = store.UpsertMediaFile(mf)
+
+	// Simulate a GPU job that was mutated to WorkerCPU during backfill before failing.
+	_ = store.CreateJob(&Job{
+		ID:             "failed-backfill",
+		FileID:         mf.ID,
+		LibraryID:      lib.ID,
+		WorkerType:     WorkerCPU,
+		ProfileVersion: 1,
+		TaskDiffJSON:   `[{"type":"video_transcode","target_codec":"hevc"}]`,
+		Status:         JobStatusFailed,
+		QueuedAt:       time.Now().UTC(),
+	})
+
+	if _, err := store.RequeueJob("failed-backfill", "requeued-1"); err != nil {
+		t.Fatalf("RequeueJob: %v", err)
+	}
+	queued, err := store.ListJobsByStatus(JobStatusQueued, 10)
+	if err != nil || len(queued) != 1 {
+		t.Fatalf("expected 1 queued job, got %+v err=%v", queued, err)
+	}
+	if queued[0].WorkerType != WorkerGPU {
+		t.Fatalf("expected requeued job to restore WorkerGPU, got %s", queued[0].WorkerType)
+	}
+}

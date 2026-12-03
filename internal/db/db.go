@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -808,13 +809,17 @@ func (d *DB) RequeueJob(jobID string, newJobID string) (isTest bool, err error) 
 		return false, err
 	}
 	now := time.Now().UTC()
+	nativeWT := WorkerType(workerType)
+	if strings.Contains(taskDiff, `"video_transcode"`) {
+		nativeWT = WorkerGPU
+	}
 	if err := d.CreateJob(&Job{
 		ID:                newJobID,
 		FileID:            fileID,
 		LibraryID:         libID,
 		IsTest:            isTestInt != 0,
 		NodeID:            nodeID,
-		WorkerType:        WorkerType(workerType),
+		WorkerType:        nativeWT,
 		ProfileVersion:    profVer,
 		TaskDiffJSON:      taskDiff,
 		FFmpegCommand:     cmd,
