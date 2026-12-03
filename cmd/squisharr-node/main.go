@@ -354,6 +354,7 @@ func runRemoteJob(ctx context.Context, conn *grpc.ClientConn, serverAddr, nodeID
 	cmd.Stderr = stderrWriter
 
 	var procSampler metrics.ProcCPUSampler
+	bnTracker := metrics.NewBottleneckTracker()
 	var err error
 	if startErr := cmd.Start(); startErr != nil {
 		err = startErr
@@ -375,7 +376,7 @@ func runRemoteJob(ctx context.Context, conn *grpc.ClientConn, serverAddr, nodeID
 				bn := ""
 				if cmd.Process != nil {
 					procCPU, inIOWait := procSampler.Sample(cmd.Process.Pid)
-					bn = metrics.ClassifyBottleneck("Transcoding", procCPU, inIOWait, metrics.SampleGPU())
+					bn = bnTracker.Update("Transcoding", procCPU, inIOWait, metrics.SampleGPU())
 				}
 				var resp nodegrpc.JobProgressResponse
 				_ = conn.Invoke(ctx, "/"+nodegrpc.ServiceName+"/ReportJobProgress", &nodegrpc.JobProgressRequest{

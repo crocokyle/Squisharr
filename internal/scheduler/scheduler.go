@@ -378,6 +378,7 @@ func (s *Scheduler) executeJob(ctx context.Context, job *db.Job, mf db.MediaFile
 			pid := cmd.Process.Pid
 			go func() {
 				var procSampler metrics.ProcCPUSampler
+				bnTracker := metrics.NewBottleneckTracker()
 				procSampler.Sample(pid)
 				t := time.NewTicker(1500 * time.Millisecond)
 				defer t.Stop()
@@ -390,7 +391,7 @@ func (s *Scheduler) executeJob(ctx context.Context, job *db.Job, mf db.MediaFile
 					case <-t.C:
 						procCPU, inIOWait := procSampler.Sample(pid)
 						gpu := metrics.SampleGPU()
-						bn := metrics.ClassifyBottleneck("Transcoding", procCPU, inIOWait, gpu)
+						bn := bnTracker.Update("Transcoding", procCPU, inIOWait, gpu)
 						s.Tracker.SetBottleneck(job.ID, bn)
 					}
 				}

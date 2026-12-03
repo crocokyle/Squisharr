@@ -57,3 +57,31 @@ func TestClassifyBottleneck(t *testing.T) {
 		})
 	}
 }
+
+func TestBottleneckTrackerSmoothingAndHysteresis(t *testing.T) {
+	tr := NewBottleneckTracker()
+
+	// Initial sample establishes "io" (low CPU and low GPU/Encoder).
+	if got := tr.Update("Transcoding", 20, false, GPUUtil{GPU: 15, Encoder: 15}); got != "io" {
+		t.Fatalf("expected initial 'io', got %q", got)
+	}
+
+	// Single brief Wi-Fi read burst spiking GPU encoder must NOT flip away from "io".
+	if got := tr.Update("Transcoding", 30, false, GPUUtil{GPU: 40, Encoder: 90}); got != "io" {
+		t.Fatalf("expected single burst to stay 'io', got %q", got)
+	}
+
+	// Sustained GPU saturation across enough samples eventually transitions to "gpu".
+	var last string
+	for i := 0; i < 10; i++ {
+		last = tr.Update("Transcoding", 25, false, GPUUtil{GPU: 50, Encoder: 95})
+	}
+	if last != "gpu" {
+		t.Fatalf("expected sustained encoder saturation to transition to 'gpu', got %q", last)
+	}
+
+	// Leaving Transcoding resets state and returns "".
+	if got := tr.Update("Copy to library", 0, false, GPUUtil{}); got != "" {
+		t.Fatalf("expected '' outside Transcoding, got %q", got)
+	}
+}
