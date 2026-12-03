@@ -12,7 +12,7 @@ import { Cpu, HardDrive, Zap, Minus, Plus, Clock, Database, Server } from 'lucid
 import { api, DashboardStats, formatBytes, formatDurationSec, NodeUtilizationResponse, RemoteNode, WorkerCounts } from '../api';
 import { RunPauseControl } from './RunPauseControl';
 
-const NODE_COLORS = ['#38bdf8', '#34d399', '#fbbf24', '#f472b6', '#a78bfa', '#fb7185'];
+const NODE_COLORS = ['#a855f7', '#f97316', '#ec4899', '#eab308', '#6366f1', '#14b8a6'];
 
 interface DashboardProps {
   mode?: 'live' | 'test';
