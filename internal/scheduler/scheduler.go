@@ -70,9 +70,13 @@ func New(store *db.DB, logStore *logs.Store, cfg config.Config, encoder compiler
 		encoder = compiler.CPUProvider{}
 	}
 	counts := WorkerCounts{GPU: 1, CPU: 1, IO: 1}
+	paused := true
 	if store != nil {
 		if g, c, i, err := store.GetWorkerSettings(false); err == nil {
 			counts = WorkerCounts{GPU: g, CPU: c, IO: i}
+		}
+		if v, err := store.GetAppSetting("local_paused"); err == nil && v == "false" {
+			paused = false
 		}
 	}
 	return &Scheduler{
@@ -84,7 +88,7 @@ func New(store *db.DB, logStore *logs.Store, cfg config.Config, encoder compiler
 		ffmpegPath:         ffmpegPath,
 		ffprobePath:        ffprobePath,
 		counts:             counts,
-		paused:             true,
+		paused:             paused,
 		localCacheDir:      cfg.CacheDir,
 		intelligentQueuing: true,
 		activeCancels:      make(map[string]context.CancelFunc),
@@ -130,11 +134,19 @@ func (s *Scheduler) GetWorkerCounts() WorkerCounts {
 	return s.counts
 }
 
-// SetPaused pauses or resumes dispatching queued jobs without altering configured worker counts.
+// SetPaused pauses or resumes dispatching queued jobs and persists the state across restarts.
 func (s *Scheduler) SetPaused(paused bool) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	s.paused = paused
+	store := s.store
+	s.mu.Unlock()
+	if store != nil {
+		val := "true"
+		if !paused {
+			val = "false"
+		}
+		_ = store.SetAppSetting("local_paused", val)
+	}
 }
 
 // IsPaused returns true when worker dispatching is paused.

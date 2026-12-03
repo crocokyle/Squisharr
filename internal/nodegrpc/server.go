@@ -128,11 +128,10 @@ func (h *Hub) SetStore(store *db.DB) {
 				AllowCPUForGPU: r.AllowCPUForGPU,
 				AllowGPUForCPU: r.AllowGPUForCPU,
 				Online:         false,
-				Paused:        true,
-				Workers:       NodeWorkers{GPU: r.GPUWorkers, CPU: r.CPUWorkers, IO: r.IOWorkers},
-				LastHeartbeat: r.LastHeartbeat,
+				Paused:         r.Paused,
+				Workers:        NodeWorkers{GPU: r.GPUWorkers, CPU: r.CPUWorkers, IO: r.IOWorkers},
+				LastHeartbeat:  r.LastHeartbeat,
 			}
-			_ = store.UpdateRemoteNodeSettings(r.NodeID, true, r.GPUWorkers, r.CPUWorkers, r.IOWorkers, r.CacheDir)
 		}
 	}
 	h.mu.Unlock()

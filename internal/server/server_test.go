@@ -741,3 +741,53 @@ func TestNodeVersioningAndPushUpdateAPI(t *testing.T) {
 		t.Fatalf("expected 200 and binary bytes from /api/node-update, got %d (%q)", recDL.Code, recDL.Body.String())
 	}
 }
+
+func TestPersistentNodePausedStateAcrossRestart(t *testing.T) {
+	cfg := config.Config{
+		Port:        8484,
+		ConfigDir:   t.TempDir(),
+		CacheDir:    t.TempDir(),
+		LogsDir:     t.TempDir(),
+		AuthEnabled: false,
+	}
+	store, err := db.Open(filepath.Join(cfg.ConfigDir, "test.db"))
+	if err != nil {
+		t.Fatalf("db.Open: %v", err)
+	}
+	defer store.Close()
+
+	logStore, _ := logs.NewStore(cfg.LogsDir)
+	sched1 := scheduler.New(store, logStore, cfg, compiler.CPUProvider{}, "ffmpeg", "ffprobe")
+	hub1 := nodegrpc.NewHub(cfg.CacheDir, nil)
+	hub1.SetStore(store)
+
+	// Fresh startup: local starts paused.
+	if !sched1.IsPaused() {
+		t.Fatal("expected fresh local node to start paused")
+	}
+	_, _ = hub1.RegisterNode(context.Background(), &nodegrpc.RegisterRequest{NodeID: "node-1", Version: version.Version, CPUCores: 4})
+	_, _ = hub1.RegisterNode(context.Background(), &nodegrpc.RegisterRequest{NodeID: "node-2", Version: version.Version, CPUCores: 4})
+
+	// Unpause local and node-1; leave node-2 paused.
+	sched1.SetPaused(false)
+	_ = hub1.SetNodePaused("node-1", false)
+
+	// Simulate reboot: new Scheduler + new Hub loading from same SQLite DB.
+	sched2 := scheduler.New(store, logStore, cfg, compiler.CPUProvider{}, "ffmpeg", "ffprobe")
+	if sched2.IsPaused() {
+		t.Fatal("expected local node to remain unpaused after restart")
+	}
+	hub2 := nodegrpc.NewHub(cfg.CacheDir, nil)
+	hub2.SetStore(store)
+	_, _ = hub2.RegisterNode(context.Background(), &nodegrpc.RegisterRequest{NodeID: "node-1", Version: version.Version, CPUCores: 4})
+	_, _ = hub2.RegisterNode(context.Background(), &nodegrpc.RegisterRequest{NodeID: "node-2", Version: version.Version, CPUCores: 4})
+
+	n1, ok1 := hub2.GetNode("node-1")
+	n2, ok2 := hub2.GetNode("node-2")
+	if !ok1 || n1.Paused {
+		t.Fatalf("expected node-1 to remain unpaused after restart, got %+v (ok=%v)", n1, ok1)
+	}
+	if !ok2 || !n2.Paused {
+		t.Fatalf("expected node-2 to remain paused after restart, got %+v (ok=%v)", n2, ok2)
+	}
+}
