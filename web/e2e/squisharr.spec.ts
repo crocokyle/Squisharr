@@ -42,6 +42,8 @@ test.describe('Squisharr Web UI', () => {
     await page.goto('/');
     await expect(page.getByText('Declarative Media Transcoder')).toHaveCount(0);
     await expect(page.locator('header').getByText(/^v\d+\.\d+\.\d+$/)).toBeVisible();
+    await expect(page.locator('header a svg').first()).toBeVisible();
+    await expect(page.locator('link[rel="icon"]')).toHaveAttribute('href', '/favicon.svg');
 
     // Icon-only Nodes & Agent Downloads link in header
     const nodesNavLink = page.getByRole('link', { name: 'Nodes & Agent Downloads' });
@@ -682,26 +684,43 @@ test.describe('Squisharr Web UI', () => {
     expect(errors).toEqual([]);
   });
 
-  test('Library scan toast displays progress at the top and stays visible across page switches', async ({ page }) => {
+  test('Library scan toast displays progress at the top, persists across page switches, and can be dismissed when done', async ({ page }) => {
     const errors = trackErrors(page);
+    let scanDone = false;
 
     await page.route('**/api/libraries/scan-status', async (route) => {
       await route.fulfill({
         status: 200,
         contentType: 'application/json',
-        body: JSON.stringify({
-          active: true,
-          library_id: 1,
-          library_name: 'Cyberpunk',
-          scanned: 3,
-          total: 10,
-          probed: 2,
-          cached: 1,
-          errors: 0,
-          queued: 0,
-          current_file: 'S02E03.mkv',
-          updated_at: new Date().toISOString(),
-        }),
+        body: JSON.stringify(
+          scanDone
+            ? {
+                active: false,
+                done: true,
+                library_id: 1,
+                library_name: 'Cyberpunk',
+                scanned: 10,
+                total: 10,
+                probed: 2,
+                cached: 8,
+                errors: 0,
+                queued: 2,
+                updated_at: '2026-12-03T15:00:00Z',
+              }
+            : {
+                active: true,
+                library_id: 1,
+                library_name: 'Cyberpunk',
+                scanned: 3,
+                total: 10,
+                probed: 2,
+                cached: 1,
+                errors: 0,
+                queued: 0,
+                current_file: 'S02E03.mkv',
+                updated_at: '2026-12-03T14:59:55Z',
+              },
+        ),
       });
     });
 
@@ -719,6 +738,12 @@ test.describe('Squisharr Web UI', () => {
 
     await page.getByRole('link', { name: 'Test Mode' }).click();
     await expect(toast).toBeVisible();
+
+    scanDone = true;
+    await expect(toast).toContainText('Scan complete: Cyberpunk', { timeout: 4000 });
+    await expect(toast).toContainText('10 files scanned · 2 queued');
+    await toast.getByRole('button', { name: 'Dismiss scan notification' }).click();
+    await expect(toast).toHaveCount(0);
 
     expect(errors).toEqual([]);
   });

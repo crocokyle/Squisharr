@@ -44,3 +44,21 @@ func TestBrowseEmptyPath(t *testing.T) {
 		t.Fatalf("expected CurrentPath=/ on Unix, got %q", res.CurrentPath)
 	}
 }
+
+func TestBrowseParentPathAndMissingDir(t *testing.T) {
+	root := t.TempDir()
+	sub := filepath.Join(root, "child")
+	_ = os.Mkdir(sub, 0o755)
+
+	res, err := Browse(sub)
+	if err != nil {
+		t.Fatalf("Browse sub: %v", err)
+	}
+	if res.ParentPath != filepath.Clean(root) {
+		t.Fatalf("expected ParentPath=%q, got %q", filepath.Clean(root), res.ParentPath)
+	}
+
+	if _, err := Browse(filepath.Join(root, "does-not-exist")); err == nil {
+		t.Fatal("expected error for missing directory")
+	}
+}

@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/crocokyle/Squisharr/internal/db"
 	"github.com/crocokyle/Squisharr/internal/fsbrowse"
 	"github.com/crocokyle/Squisharr/internal/version"
 	"google.golang.org/grpc"
@@ -397,5 +398,40 @@ func TestRemoteBrowseFSOverGRPC(t *testing.T) {
 	}
 	if len(got.Entries) != 2 || got.Entries[0].Name != "Movies" || got.Entries[1].Name != "TV" {
 		t.Fatalf("expected [Movies, TV], got %+v", got.Entries)
+	}
+}
+
+func TestHeartbeatCancelsOrphanedJobInDB(t *testing.T) {
+	store, err := db.Open(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatalf("db.Open: %v", err)
+	}
+	defer store.Close()
+
+	prof, _ := store.CreateProfile("P", `{}`)
+	lib, _ := store.CreateLibrary("Lib", []string{t.TempDir()}, prof.ID, true, false)
+	mf := &db.MediaFile{LibraryID: lib.ID, Path: "/media/a.mkv", SizeBytes: 100, MtimeNS: 1, Status: db.FileStatusFailed}
+	_ = store.UpsertMediaFile(mf)
+	_ = store.CreateJob(&db.Job{
+		ID: "job-orphan", FileID: mf.ID, LibraryID: lib.ID, NodeID: "cachyos",
+		WorkerType: db.WorkerCPU, ProfileVersion: 1, Status: db.JobStatusFailed, QueuedAt: time.Now().UTC(),
+	})
+
+	hub := NewHub(t.TempDir(), nil)
+	hub.SetStore(store)
+	_, _ = hub.RegisterNode(context.Background(), &RegisterRequest{
+		NodeID: "cachyos", Version: version.Version, CPUCores: 8,
+	})
+
+	hbResp, err := hub.Heartbeat(context.Background(), &HeartbeatRequest{
+		NodeID:       "cachyos",
+		Version:      version.Version,
+		ActiveJobIDs: []string{"job-orphan"},
+	})
+	if err != nil {
+		t.Fatalf("Heartbeat: %v", err)
+	}
+	if len(hbResp.CancelledJobIDs) != 1 || hbResp.CancelledJobIDs[0] != "job-orphan" {
+		t.Fatalf("expected job-orphan in CancelledJobIDs, got %+v", hbResp.CancelledJobIDs)
 	}
 }
