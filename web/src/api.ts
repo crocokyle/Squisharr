@@ -50,6 +50,8 @@ export interface Library {
   enabled: boolean;
   profile_id: number;
   auto_delete_failures: boolean;
+  output_dir?: string;
+  cache_dir?: string;
 }
 
 export interface TargetProfile {

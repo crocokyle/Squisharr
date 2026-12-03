@@ -349,12 +349,14 @@ func (s *Server) handleCreateLibrary(w http.ResponseWriter, r *http.Request) {
 		Enabled            bool     `json:"enabled"`
 		ProfileID          int64    `json:"profile_id"`
 		AutoDeleteFailures bool     `json:"auto_delete_failures"`
+		OutputDir          string   `json:"output_dir"`
+		CacheDir           string   `json:"cache_dir"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Name == "" || len(req.Paths) == 0 {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "name, paths, and profile_id required"})
 		return
 	}
-	lib, err := s.store.CreateLibrary(req.Name, req.Paths, req.ProfileID, req.Enabled, req.AutoDeleteFailures)
+	lib, err := s.store.CreateLibraryWithDirs(req.Name, req.Paths, req.ProfileID, req.Enabled, req.AutoDeleteFailures, req.OutputDir, req.CacheDir)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return

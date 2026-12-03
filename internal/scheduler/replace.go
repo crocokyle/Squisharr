@@ -23,8 +23,8 @@ type VerificationResult struct {
 }
 
 // VerifyAndReplace verifies tempOutPath with ffprobe, checks the optional smaller-than-original
-// guardrail, and atomically swaps it into place (no staging area). If targetExt differs from
-// origPath's extension, the old path is safely unlinked after the new file is in place.
+// guardrail, and atomically swaps it into place. If targetExt differs from origPath's extension,
+// the old path is safely unlinked after the new file is in place.
 func VerifyAndReplace(
 	ctx context.Context,
 	ffprobePath string,
@@ -33,6 +33,23 @@ func VerifyAndReplace(
 	targetExt string,
 	requireSmaller bool,
 	maxSizeRatio float64,
+) (string, VerificationResult, error) {
+	return VerifyAndDeliver(ctx, ffprobePath, origPath, tempOutPath, targetExt, requireSmaller, maxSizeRatio, "", nil)
+}
+
+// VerifyAndDeliver verifies tempOutPath with ffprobe, checks the optional smaller-than-original
+// guardrail, and delivers the verified output either to outputDir (preserving origPath's relative
+// path under libRoots and leaving origPath untouched) or in-place overwriting origPath when outputDir is empty.
+func VerifyAndDeliver(
+	ctx context.Context,
+	ffprobePath string,
+	origPath string,
+	tempOutPath string,
+	targetExt string,
+	requireSmaller bool,
+	maxSizeRatio float64,
+	outputDir string,
+	libRoots []string,
 ) (string, VerificationResult, error) {
 	var ver VerificationResult
 
@@ -93,13 +110,30 @@ func VerifyAndReplace(
 
 	ver.Passed = true
 
-	dir := filepath.Dir(origPath)
 	origBase := filepath.Base(origPath)
 	stem := strings.TrimSuffix(origBase, filepath.Ext(origBase))
 	if targetExt == "" {
 		targetExt = strings.TrimPrefix(filepath.Ext(origBase), ".")
 	}
 	targetExt = strings.TrimPrefix(strings.ToLower(targetExt), ".")
+
+	outputDir = strings.TrimSpace(outputDir)
+	dir := filepath.Dir(origPath)
+	if outputDir != "" {
+		rel := origBase
+		for _, root := range libRoots {
+			cleanRoot := filepath.Clean(root)
+			if r, err := filepath.Rel(cleanRoot, origPath); err == nil && r != "." && !strings.HasPrefix(r, "..") {
+				rel = r
+				break
+			}
+		}
+		dir = filepath.Join(outputDir, filepath.Dir(rel))
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			_ = os.Remove(tempOutPath)
+			return "", ver, fmt.Errorf("create output dir %q: %w", dir, err)
+		}
+	}
 	finalPath := filepath.Join(dir, fmt.Sprintf("%s.%s", stem, targetExt))
 
 	swapPath := filepath.Join(dir, fmt.Sprintf(".%s.squisharr.swap.%s", stem, targetExt))
@@ -111,12 +145,35 @@ func VerifyAndReplace(
 		_ = os.Remove(swapPath)
 		return "", ver, fmt.Errorf("atomic rename to %q: %w", finalPath, err)
 	}
-	if finalPath != origPath {
+	if outputDir == "" && finalPath != origPath {
 		// Unlink old container path safely (preserves hardlinked torrent inodes).
 		_ = os.Remove(origPath)
 	}
 
 	return finalPath, ver, nil
+}
+
+// CopyFile copies src to dst without removing src (used for cache staging).
+func CopyFile(src, dst string) error {
+	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+		return err
+	}
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+
+	out, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(out, in); err != nil {
+		_ = out.Close()
+		_ = os.Remove(dst)
+		return err
+	}
+	return out.Close()
 }
 
 func moveFile(src, dst string) error {

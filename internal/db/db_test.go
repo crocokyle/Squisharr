@@ -227,3 +227,35 @@ func TestWorkerSettingsPersistence(t *testing.T) {
 		t.Fatalf("expected test (3,5,4), got (%d,%d,%d)", tg, tc, ti)
 	}
 }
+
+func TestLibraryOutputAndCacheDirsPersistence(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "squisharr.db")
+	store, err := Open(dbPath)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer store.Close()
+
+	prof, _ := store.CreateProfile("P", `{}`)
+	lib, err := store.CreateLibraryWithDirs("Movies", []string{"/media"}, prof.ID, true, false, "/out", "/fast-cache")
+	if err != nil {
+		t.Fatalf("CreateLibraryWithDirs: %v", err)
+	}
+	got, err := store.GetLibrary(lib.ID)
+	if err != nil {
+		t.Fatalf("GetLibrary: %v", err)
+	}
+	if got.OutputDir != "/out" || got.CacheDir != "/fast-cache" {
+		t.Fatalf("expected (/out, /fast-cache), got (%q, %q)", got.OutputDir, got.CacheDir)
+	}
+
+	got.OutputDir = ""
+	got.CacheDir = "/cache2"
+	if err := store.UpdateLibrary(got); err != nil {
+		t.Fatalf("UpdateLibrary: %v", err)
+	}
+	got2, _ := store.GetLibrary(lib.ID)
+	if got2.OutputDir != "" || got2.CacheDir != "/cache2" {
+		t.Fatalf("expected ('', /cache2), got (%q, %q)", got2.OutputDir, got2.CacheDir)
+	}
+}

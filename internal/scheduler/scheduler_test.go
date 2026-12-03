@@ -113,3 +113,70 @@ func TestWorkerOverflowFillInOnlyWhenNativeIdle(t *testing.T) {
 		t.Fatalf("expected GPU overflow with forceCPU=false, got slot=%s forceCPU=%v ok=%v", slot2, forceCPU2, ok2)
 	}
 }
+
+func TestCopyFileToCacheAndDeliver(t *testing.T) {
+	tmp := t.TempDir()
+	src := filepath.Join(tmp, "media", "Movies", "clip.mkv")
+	staged := filepath.Join(tmp, "cache", "job1.src.mkv")
+	_ = os.MkdirAll(filepath.Dir(src), 0o755)
+	_ = os.WriteFile(src, []byte("hello-media"), 0o644)
+
+	if err := CopyFile(src, staged); err != nil {
+		t.Fatalf("CopyFile: %v", err)
+	}
+	got, err := os.ReadFile(staged)
+	if err != nil || string(got) != "hello-media" {
+		t.Fatalf("unexpected staged contents: %q err=%v", string(got), err)
+	}
+	if _, err := os.Stat(src); err != nil {
+		t.Fatalf("expected src to remain untouched: %v", err)
+	}
+}
+
+func TestVerifyAndDeliverToOutputDirPreservesOriginal(t *testing.T) {
+	ffmpegPath, err := exec.LookPath("ffmpeg")
+	if err != nil {
+		t.Skip("ffmpeg not on PATH; skipping live VerifyAndDeliver test")
+	}
+	ffprobePath, err := exec.LookPath("ffprobe")
+	if err != nil {
+		t.Skip("ffprobe not on PATH; skipping live VerifyAndDeliver test")
+	}
+
+	tmp := t.TempDir()
+	libRoot := filepath.Join(tmp, "media")
+	subDir := filepath.Join(libRoot, "Movies")
+	outRoot := filepath.Join(tmp, "out")
+	cacheDir := filepath.Join(tmp, "cache")
+	_ = os.MkdirAll(subDir, 0o755)
+	_ = os.MkdirAll(cacheDir, 0o755)
+
+	origPath := filepath.Join(subDir, "clip.mkv")
+	tempOut := filepath.Join(cacheDir, "clip.tmp.mp4")
+	for _, args := range [][]string{
+		{"-y", "-f", "lavfi", "-i", "testsrc=duration=1:size=320x240:rate=24", "-c:v", "libx264", origPath},
+		{"-y", "-f", "lavfi", "-i", "testsrc=duration=1:size=320x240:rate=24", "-c:v", "libx264", "-crf", "32", tempOut},
+	} {
+		if out, err := exec.Command(ffmpegPath, args...).CombinedOutput(); err != nil {
+			t.Fatalf("ffmpeg failed: %v\n%s", err, string(out))
+		}
+	}
+
+	finalPath, ver, err := VerifyAndDeliver(context.Background(), ffprobePath, origPath, tempOut, "mp4", false, 0.98, outRoot, []string{libRoot})
+	if err != nil {
+		t.Fatalf("VerifyAndDeliver: %v", err)
+	}
+	if !ver.Passed {
+		t.Fatalf("expected verification to pass: %+v", ver)
+	}
+	wantFinal := filepath.Join(outRoot, "Movies", "clip.mp4")
+	if finalPath != wantFinal {
+		t.Fatalf("expected finalPath %q, got %q", wantFinal, finalPath)
+	}
+	if _, err := os.Stat(origPath); err != nil {
+		t.Fatalf("expected original file %q to remain untouched: %v", origPath, err)
+	}
+	if _, err := os.Stat(finalPath); err != nil {
+		t.Fatalf("expected delivered file %q to exist: %v", finalPath, err)
+	}
+}

@@ -53,6 +53,8 @@ type Library struct {
 	Enabled            bool      `json:"enabled"`
 	ProfileID          int64     `json:"profile_id"`
 	AutoDeleteFailures bool      `json:"auto_delete_failures"`
+	OutputDir          string    `json:"output_dir"`
+	CacheDir           string    `json:"cache_dir"`
 	CreatedAt          time.Time `json:"created_at"`
 	UpdatedAt          time.Time `json:"updated_at"`
 }

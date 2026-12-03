@@ -44,6 +44,8 @@ export function SetupWizard() {
   const [renameLibDraft, setRenameLibDraft] = useState('');
   const [libName, setLibName] = useState('');
   const [libPath, setLibPath] = useState('/media');
+  const [libOutputDir, setLibOutputDir] = useState('');
+  const [libCacheDir, setLibCacheDir] = useState('');
   const [selectedProfileId, setSelectedProfileId] = useState<number>(0);
   const [libEnabled, setLibEnabled] = useState(true);
 
@@ -254,6 +256,8 @@ export function SetupWizard() {
     setEditingLibraryId(null);
     setLibName('');
     setLibPath('/media');
+    setLibOutputDir('');
+    setLibCacheDir('');
     setLibEnabled(true);
     if (profiles.length > 0 && selectedProfileId === 0) {
       setSelectedProfileId(profiles[0].id);
@@ -266,6 +270,8 @@ export function SetupWizard() {
     setEditingLibraryId(lib.id);
     setLibName(lib.name);
     setLibPath(lib.paths.join(', '));
+    setLibOutputDir(lib.output_dir || '');
+    setLibCacheDir(lib.cache_dir || '');
     setSelectedProfileId(lib.profile_id);
     setLibEnabled(lib.enabled);
     setErrMsg('');
@@ -316,6 +322,8 @@ export function SetupWizard() {
           enabled: libEnabled,
           profile_id: selectedProfileId,
           auto_delete_failures: existing?.auto_delete_failures ?? false,
+          output_dir: libOutputDir.trim(),
+          cache_dir: libCacheDir.trim(),
         });
         setStatusMsg(`Saved settings for "${libName.trim()}"`);
       } else {
@@ -325,6 +333,8 @@ export function SetupWizard() {
           enabled: libEnabled,
           profile_id: selectedProfileId,
           auto_delete_failures: false,
+          output_dir: libOutputDir.trim(),
+          cache_dir: libCacheDir.trim(),
         });
         setStatusMsg(`Added library "${libName.trim()}"`);
       }
@@ -870,6 +880,31 @@ export function SetupWizard() {
                   className="mt-1 w-full rounded-lg border border-neutral-800 bg-black px-3 py-2 text-sm text-white"
                 />
               </label>
+
+              <div className="grid gap-3 sm:grid-cols-2">
+                <label htmlFor="lib-output-dir" className="text-xs text-neutral-300">
+                  Output Directory (optional, blank = overwrite original)
+                  <input
+                    id="lib-output-dir"
+                    name="lib-output-dir"
+                    placeholder="Overwrite original in-place"
+                    value={libOutputDir}
+                    onChange={(e) => setLibOutputDir(e.target.value)}
+                    className="mt-1 w-full rounded-lg border border-neutral-800 bg-black px-3 py-2 text-sm text-white"
+                  />
+                </label>
+                <label htmlFor="lib-cache-dir" className="text-xs text-neutral-300">
+                  Cache Directory (optional, default /cache)
+                  <input
+                    id="lib-cache-dir"
+                    name="lib-cache-dir"
+                    placeholder="/cache"
+                    value={libCacheDir}
+                    onChange={(e) => setLibCacheDir(e.target.value)}
+                    className="mt-1 w-full rounded-lg border border-neutral-800 bg-black px-3 py-2 text-sm text-white"
+                  />
+                </label>
+              </div>
 
               <div className="space-y-3 rounded-lg border border-neutral-800/80 bg-black p-3.5">
                 <label htmlFor="lib-enabled" className="flex items-center gap-2.5 text-xs text-neutral-200">

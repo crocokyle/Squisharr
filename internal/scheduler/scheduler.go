@@ -217,6 +217,32 @@ func (s *Scheduler) ExecuteJob(ctx context.Context, job *db.Job, mf db.MediaFile
 
 	var logBuf strings.Builder
 	fmt.Fprintf(&logBuf, "[orchestration] job_id=%s node=%s worker=%s pipeline=%s\n", job.ID, job.NodeID, job.WorkerType, compiled.PipelineMode)
+
+	// If compiled input points to a staged cache path, copy the source file there before running FFmpeg.
+	inputPath := ""
+	for i := 0; i+1 < len(compiled.Args); i++ {
+		if compiled.Args[i] == "-i" {
+			inputPath = compiled.Args[i+1]
+			break
+		}
+	}
+	var stagedInput string
+	if inputPath != "" && inputPath != mf.Path {
+		stagedInput = inputPath
+		fmt.Fprintf(&logBuf, "[orchestration] staging_input=%s -> %s\n", mf.Path, stagedInput)
+		if copyErr := CopyFile(mf.Path, stagedInput); copyErr != nil {
+			_ = os.Remove(stagedInput)
+			job.Status = db.JobStatusFailed
+			job.ErrorSummary = fmt.Sprintf("stage input to cache failed: %v", copyErr)
+			finished := time.Now().UTC()
+			job.FinishedAt = &finished
+			job.DurationMS = finished.Sub(start).Milliseconds()
+			_ = s.store.UpdateMediaFileStatus(mf.ID, db.FileStatusFailed, "")
+			return s.store.UpdateJobCompletion(job)
+		}
+		defer os.Remove(stagedInput)
+	}
+
 	fmt.Fprintf(&logBuf, "[orchestration] command=%s %s\n", s.ffmpegPath, strings.Join(compiled.Args, " "))
 
 	var totalDur float64
@@ -278,9 +304,10 @@ func (s *Scheduler) ExecuteJob(ctx context.Context, job *db.Job, mf db.MediaFile
 			_ = os.Remove(mf.Path)
 		}
 	} else {
-		finalPath, ver, verErr := VerifyAndReplace(
+		finalPath, ver, verErr := VerifyAndDeliver(
 			ctx, s.ffprobePath, mf.Path, tempOutPath,
 			compiled.OutputExt, spec.Guardrail.RequireSmaller, spec.Guardrail.MaxSizeRatio,
+			lib.OutputDir, lib.Paths,
 		)
 		verBytes, _ := json.Marshal(ver)
 		job.VerificationJSON = string(verBytes)
@@ -459,11 +486,20 @@ func (s *Scheduler) dispatchJob(ctx context.Context, job *db.Job, forceCPU bool)
 	var probe scanner.ProbeResult
 	_ = json.Unmarshal([]byte(mf.FFprobeJSON), &probe)
 	diff := profile.Evaluate(spec, &probe, mf.Path)
-	tempOut := filepath.Join(s.cfg.CacheDir, fmt.Sprintf("%s.squisharr.tmp.%s", job.ID, diff.TargetContainer))
+	cacheDir := strings.TrimSpace(lib.CacheDir)
+	if cacheDir == "" {
+		cacheDir = s.cfg.CacheDir
+	}
+	inputPath := mf.Path
+	if cacheDir != "" {
+		_ = os.MkdirAll(cacheDir, 0o755)
+		inputPath = filepath.Join(cacheDir, fmt.Sprintf("%s.squisharr.src%s", job.ID, filepath.Ext(mf.Path)))
+	}
+	tempOut := filepath.Join(cacheDir, fmt.Sprintf("%s.squisharr.tmp.%s", job.ID, diff.TargetContainer))
 	enc := s.encoder
 	if forceCPU {
 		enc = compiler.CPUProvider{}
 	}
-	compiled := compiler.Compile(diff, spec, &probe, enc, mf.Path, tempOut)
+	compiled := compiler.Compile(diff, spec, &probe, enc, inputPath, tempOut)
 	_ = s.ExecuteJob(ctx, job, *mf, *lib, spec, compiled)
 }
