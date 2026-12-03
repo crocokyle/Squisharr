@@ -105,6 +105,17 @@ func (t *Tracker) Get(jobID string) (Info, bool) {
 	return info, ok
 }
 
+// Snapshot returns a shallow copy of all active job progress entries.
+func (t *Tracker) Snapshot() map[string]Info {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	out := make(map[string]Info, len(t.jobs))
+	for k, v := range t.jobs {
+		out[k] = v
+	}
+	return out
+}
+
 // Delete removes jobID once execution completes.
 func (t *Tracker) Delete(jobID string) {
 	t.mu.Lock()

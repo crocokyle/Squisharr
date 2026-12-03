@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -605,6 +606,8 @@ func (s *Scheduler) Start(ctx context.Context) {
 			if err != nil || len(queued) == 0 {
 				continue
 			}
+			bnCtx := s.buildBottleneckContext("local")
+			queued = prioritizeQueuedJobs(queued, bnCtx)
 			limits := s.GetWorkerCounts()
 
 			tryDispatch := func(j db.Job, slotType db.WorkerType, forceCPU bool) bool {
@@ -666,7 +669,7 @@ func (s *Scheduler) Start(ctx context.Context) {
 				}
 				j := queued[i]
 				schedSpec := s.loadProfileScheduling(j.LibraryID)
-				if slot, forceCPU, ok := PickOverflowSlot(j.WorkerType, schedSpec, hasNativeQueued[db.WorkerCPU], hasNativeQueued[db.WorkerGPU]); ok {
+				if slot, forceCPU, ok := PickOverflowSlot(j.WorkerType, schedSpec, hasNativeQueued[db.WorkerCPU], hasNativeQueued[db.WorkerGPU]); ok && allowOverflowForBottleneck(slot, bnCtx) {
 					tryDispatch(j, slot, forceCPU)
 				}
 			}
@@ -699,6 +702,103 @@ func PickOverflowSlot(jobType db.WorkerType, sched profile.SchedulingSpec, hasNa
 		return db.WorkerGPU, false, true
 	}
 	return "", false, false
+}
+
+// BottleneckContext summarizes active transcode bottlenecks on a node for queue prioritization.
+type BottleneckContext struct {
+	HasIOBound           bool
+	HasCPUBound          bool
+	HasGPUBound          bool
+	IOContendedLibraries map[int64]bool
+}
+
+func (s *Scheduler) buildBottleneckContext(nodeID string) BottleneckContext {
+	ctx := BottleneckContext{
+		IOContendedLibraries: make(map[int64]bool),
+	}
+	if s.Tracker == nil || s.store == nil {
+		return ctx
+	}
+	snap := s.Tracker.Snapshot()
+	if len(snap) == 0 {
+		return ctx
+	}
+	running, err := s.store.ListJobsByStatus(db.JobStatusRunning, 200)
+	if err != nil {
+		return ctx
+	}
+	for _, rj := range running {
+		if nodeID != "" && rj.NodeID != nodeID {
+			continue
+		}
+		info, ok := snap[rj.ID]
+		if !ok {
+			continue
+		}
+		switch info.Bottleneck {
+		case "io":
+			ctx.HasIOBound = true
+			ctx.IOContendedLibraries[rj.LibraryID] = true
+		case "cpu":
+			ctx.HasCPUBound = true
+		case "gpu":
+			ctx.HasGPUBound = true
+		}
+	}
+	return ctx
+}
+
+func isHybridGPUJob(taskDiffJSON string) bool {
+	return strings.Contains(taskDiffJSON, `"video_transcode"`) && strings.Contains(taskDiffJSON, `"audio_filter"`)
+}
+
+func scoreQueuedJob(j db.Job, ctx BottleneckContext) int {
+	score := 0
+	if ctx.HasIOBound {
+		if ctx.IOContendedLibraries[j.LibraryID] {
+			score -= 20
+		} else {
+			score += 20
+		}
+		if j.WorkerType == db.WorkerIO {
+			score -= 10
+		}
+	}
+	if ctx.HasCPUBound {
+		if j.WorkerType == db.WorkerGPU && !isHybridGPUJob(j.TaskDiffJSON) {
+			score += 15
+		} else if j.WorkerType == db.WorkerCPU || isHybridGPUJob(j.TaskDiffJSON) {
+			score -= 15
+		}
+	}
+	if ctx.HasGPUBound {
+		if j.WorkerType == db.WorkerCPU || j.WorkerType == db.WorkerIO {
+			score += 10
+		}
+	}
+	return score
+}
+
+func prioritizeQueuedJobs(queued []db.Job, ctx BottleneckContext) []db.Job {
+	if !ctx.HasIOBound && !ctx.HasCPUBound && !ctx.HasGPUBound {
+		return queued
+	}
+	out := make([]db.Job, len(queued))
+	copy(out, queued)
+	sort.SliceStable(out, func(i, j int) bool {
+		return scoreQueuedJob(out[i], ctx) > scoreQueuedJob(out[j], ctx)
+	})
+	return out
+}
+
+func allowOverflowForBottleneck(slot db.WorkerType, ctx BottleneckContext) bool {
+	if slot == db.WorkerCPU && ctx.HasCPUBound {
+		return false
+	}
+	if slot == db.WorkerGPU && ctx.HasGPUBound {
+		return false
+	}
+	return true
 }
 
 func (s *Scheduler) resolveJobContext(job *db.Job) (*db.Library, *db.MediaFile, profile.TargetProfileSpec, scanner.ProbeResult, profile.DiffResult, error) {
@@ -773,6 +873,8 @@ func (s *Scheduler) ClaimRemoteJob(_ context.Context, req *nodegrpc.ClaimJobRequ
 	if err != nil || len(queued) == 0 {
 		return &nodegrpc.ClaimJobResponse{HasJob: false}, nil
 	}
+	bnCtx := s.buildBottleneckContext(req.NodeID)
+	queued = prioritizeQueuedJobs(queued, bnCtx)
 
 	slotAvailable := func(slot db.WorkerType) bool {
 		if slot == db.WorkerGPU && !req.HasNVENC {
@@ -832,7 +934,7 @@ func (s *Scheduler) ClaimRemoteJob(_ context.Context, req *nodegrpc.ClaimJobRequ
 	// Pass 2: Lookahead overflow backfill so idle remote CPU/GPU slots stay saturated.
 	for i := range queued {
 		schedSpec := s.loadProfileScheduling(queued[i].LibraryID)
-		if slot, forceCPU, ok := PickOverflowSlot(queued[i].WorkerType, schedSpec, hasNativeQueued[db.WorkerCPU], hasNativeQueued[db.WorkerGPU]); ok {
+		if slot, forceCPU, ok := PickOverflowSlot(queued[i].WorkerType, schedSpec, hasNativeQueued[db.WorkerCPU], hasNativeQueued[db.WorkerGPU]); ok && allowOverflowForBottleneck(slot, bnCtx) {
 			if resp, claimed := claimWithSlot(queued[i], slot, forceCPU); claimed {
 				return resp, nil
 			}

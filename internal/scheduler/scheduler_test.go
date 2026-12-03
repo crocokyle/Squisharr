@@ -412,3 +412,80 @@ func TestSlotPoolHandoffPriorityAndBackpressure(t *testing.T) {
 	}
 	pool.release("gpu-2", db.WorkerGPU, false)
 }
+
+func TestPrioritizeQueuedJobsComplementBottlenecks(t *testing.T) {
+	// 1. When library 1 is I/O-bound, jobs from library 2 should outrank library 1 and I/O jobs.
+	ioCtx := BottleneckContext{
+		HasIOBound:           true,
+		IOContendedLibraries: map[int64]bool{1: true},
+	}
+	queuedIO := []db.Job{
+		{ID: "nas-gpu", LibraryID: 1, WorkerType: db.WorkerGPU},
+		{ID: "local-io", LibraryID: 2, WorkerType: db.WorkerIO},
+		{ID: "local-gpu", LibraryID: 2, WorkerType: db.WorkerGPU},
+	}
+	gotIO := prioritizeQueuedJobs(queuedIO, ioCtx)
+	if gotIO[0].ID != "local-gpu" {
+		t.Fatalf("expected non-contended library GPU job first under I/O bottleneck, got %s", gotIO[0].ID)
+	}
+
+	// 2. When CPU-bound, pure GPU jobs outrank hybrid GPU+audio and CPU jobs, and CPU overflow is blocked.
+	cpuCtx := BottleneckContext{HasCPUBound: true}
+	queuedCPU := []db.Job{
+		{ID: "cpu-only", WorkerType: db.WorkerCPU},
+		{ID: "hybrid-gpu", WorkerType: db.WorkerGPU, TaskDiffJSON: `[{"type":"video_transcode"},{"type":"audio_filter"}]`},
+		{ID: "pure-gpu", WorkerType: db.WorkerGPU, TaskDiffJSON: `[{"type":"video_transcode"}]`},
+	}
+	gotCPU := prioritizeQueuedJobs(queuedCPU, cpuCtx)
+	if gotCPU[0].ID != "pure-gpu" {
+		t.Fatalf("expected pure-gpu first under CPU bottleneck, got %s", gotCPU[0].ID)
+	}
+	if allowOverflowForBottleneck(db.WorkerCPU, cpuCtx) {
+		t.Fatal("expected CPU overflow blocked when node is CPU-bound")
+	}
+
+	// 3. When GPU-bound, CPU/I/O jobs are prioritized and GPU overflow is blocked.
+	gpuCtx := BottleneckContext{HasGPUBound: true}
+	queuedGPU := []db.Job{
+		{ID: "gpu-next", WorkerType: db.WorkerGPU},
+		{ID: "cpu-next", WorkerType: db.WorkerCPU},
+	}
+	gotGPU := prioritizeQueuedJobs(queuedGPU, gpuCtx)
+	if gotGPU[0].ID != "cpu-next" {
+		t.Fatalf("expected cpu-next first under GPU bottleneck, got %s", gotGPU[0].ID)
+	}
+	if allowOverflowForBottleneck(db.WorkerGPU, gpuCtx) {
+		t.Fatal("expected GPU overflow blocked when node is GPU-bound")
+	}
+}
+
+func TestBuildBottleneckContextFromTracker(t *testing.T) {
+	cfg := config.Config{ConfigDir: t.TempDir(), CacheDir: t.TempDir()}
+	store, err := db.Open(filepath.Join(cfg.ConfigDir, "test.db"))
+	if err != nil {
+		t.Fatalf("db.Open: %v", err)
+	}
+	defer store.Close()
+
+	prof, _ := store.CreateProfile("P", `{}`)
+	lib, _ := store.CreateLibrary("NAS", []string{t.TempDir()}, prof.ID, true, false)
+	mf := &db.MediaFile{LibraryID: lib.ID, Path: "/nas/ep.mkv", SizeBytes: 1000, MtimeNS: 1, Status: db.FileStatusRunning}
+	_ = store.UpsertMediaFile(mf)
+	_ = store.CreateJob(&db.Job{
+		ID: "run-1", FileID: mf.ID, LibraryID: lib.ID, NodeID: "local",
+		WorkerType: db.WorkerGPU, ProfileVersion: 1, Status: db.JobStatusRunning, QueuedAt: time.Now().UTC(),
+	})
+
+	sched := New(store, nil, cfg, compiler.CPUProvider{}, "ffmpeg", "ffprobe")
+	sched.Tracker.SetStage("run-1", "Transcoding")
+	sched.Tracker.SetBottleneck("run-1", "io")
+
+	localCtx := sched.buildBottleneckContext("local")
+	if !localCtx.HasIOBound || !localCtx.IOContendedLibraries[lib.ID] {
+		t.Fatalf("expected local BottleneckContext to flag library %d as I/O contended, got %+v", lib.ID, localCtx)
+	}
+	remoteCtx := sched.buildBottleneckContext("remote-2")
+	if remoteCtx.HasIOBound || remoteCtx.HasCPUBound || remoteCtx.HasGPUBound {
+		t.Fatalf("expected remote-2 BottleneckContext to be empty, got %+v", remoteCtx)
+	}
+}
