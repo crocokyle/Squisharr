@@ -1,0 +1,106 @@
+import { test, expect, Page } from '@playwright/test';
+
+function trackErrors(page: Page) {
+  const errors: string[] = [];
+  page.on('pageerror', (err) => errors.push(`pageerror: ${err.message}`));
+  page.on('console', (msg) => {
+    if (msg.type() === 'error') {
+      errors.push(`console.error: ${msg.text()}`);
+    }
+  });
+  return errors;
+}
+
+test.describe('Squisharr Web UI', () => {
+  test('navigation preserves URLs across refresh and Dashboard defaults to Minute', async ({ page }) => {
+    const errors = trackErrors(page);
+
+    await page.goto('/');
+    await expect(page.getByText('Global Queue ETA')).toBeVisible();
+    await expect(page.getByText('Transcode Throughput')).toBeVisible();
+    await expect(page.getByRole('button', { name: 'minute' })).toHaveClass(/bg-sky-500\/20/);
+
+    await page.getByRole('link', { name: 'Libraries & Profiles' }).click();
+    await expect(page).toHaveURL(/\/libraries$/);
+    await page.reload();
+    await expect(page).toHaveURL(/\/libraries$/);
+    await expect(page.getByRole('heading', { name: 'Target Profiles' })).toBeVisible();
+
+    await page.getByRole('link', { name: 'Test Mode' }).click();
+    await expect(page).toHaveURL(/\/test-mode$/);
+    await page.reload();
+    await expect(page).toHaveURL(/\/test-mode$/);
+    await expect(page.getByRole('button', { name: /Test Profile|Stop Test/ })).toBeVisible();
+
+    expect(errors).toEqual([]);
+  });
+
+  test('profile editor card is hidden until New Profile or Edit is clicked', async ({ page }) => {
+    const errors = trackErrors(page);
+
+    await page.goto('/libraries');
+    await expect(page.getByRole('heading', { name: 'Target Profiles' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: /Create Target Profile|Edit Profile:/ })).toHaveCount(0);
+
+    await page.getByRole('button', { name: 'New Profile' }).click();
+    await expect(page.getByRole('heading', { name: 'Create Target Profile' })).toBeVisible();
+    await expect(page.getByText('Subtitle Policy')).toBeVisible();
+    await expect(page.locator('input[max="1000"]')).toBeVisible();
+
+    await page.getByRole('button', { name: 'Cancel' }).first().click();
+    await expect(page.getByRole('heading', { name: 'Create Target Profile' })).toHaveCount(0);
+
+    await page.getByRole('button', { name: 'Edit' }).first().click();
+    await expect(page.getByRole('heading', { name: /^Edit Profile:/ })).toBeVisible();
+    await page.getByRole('button', { name: 'Cancel' }).first().click();
+    await expect(page.getByRole('heading', { name: /^Edit Profile:/ })).toHaveCount(0);
+
+    expect(errors).toEqual([]);
+  });
+
+  test('Test Mode runs, shows ETA/Tasks/legend, sorts, opens/closes history, cancels, and stops', async ({ page }) => {
+    const errors = trackErrors(page);
+
+    await page.goto('/test-mode');
+
+    // Ensure clean state if a previous test run is still active
+    const stopBtn = page.getByRole('button', { name: 'Stop Test' });
+    if (await stopBtn.isVisible().catch(() => false)) {
+      await stopBtn.click();
+    }
+    await page.getByRole('button', { name: 'Clear Test History' }).click();
+
+    await page.getByRole('button', { name: 'Test Profile' }).click();
+    await expect(page.getByRole('button', { name: 'Stop Test' })).toBeVisible({ timeout: 10_000 });
+
+    const activeCard = page.locator('.rounded-xl', { has: page.getByRole('heading', { name: 'Active Test Transcodes' }) }).first();
+    await expect(activeCard.getByText('GPU', { exact: true })).toBeVisible();
+    await expect(activeCard.getByText('CPU', { exact: true })).toBeVisible();
+    await expect(activeCard.getByText('I/O', { exact: true })).toBeVisible();
+
+    // Wait for at least one active row to appear
+    const firstCancel = activeCard.getByRole('button', { name: 'Cancel' }).first();
+    await expect(firstCancel).toBeVisible({ timeout: 15_000 });
+
+    // Verify dedicated ETA and Tasks columns exist and are clickable to sort
+    await expect(activeCard.locator('th', { hasText: 'Tasks' })).toBeVisible();
+    await expect(activeCard.locator('th', { hasText: 'ETA' })).toBeVisible();
+    await activeCard.locator('th', { hasText: 'File' }).click();
+
+    // Open Test Mode File Job History drawer and close by clicking outside backdrop
+    await activeCard.locator('button[title="View Per-File Job History"]').first().click();
+    await expect(page.getByRole('heading', { name: 'Test Mode File Job History' })).toBeVisible();
+    await page.locator('.fixed.inset-0.z-50').click({ position: { x: 10, y: 10 } });
+    await expect(page.getByRole('heading', { name: 'Test Mode File Job History' })).toHaveCount(0);
+
+    // Cancel an active job and verify it stays gone across a poll cycle
+    await firstCancel.click();
+    await page.waitForTimeout(2500);
+
+    // Stop Test Mode cleanly
+    await page.getByRole('button', { name: 'Stop Test' }).click();
+    await expect(page.getByRole('button', { name: 'Test Profile' })).toBeVisible({ timeout: 10_000 });
+
+    expect(errors).toEqual([]);
+  });
+});

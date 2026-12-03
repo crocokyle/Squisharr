@@ -39,3 +39,6 @@ web/dist/
 Thumbs.db
 .vscode/
 .idea/
+
+web/test-results/
+web/playwright-report/
