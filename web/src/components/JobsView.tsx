@@ -202,7 +202,7 @@ function JobTable({ tab, mode = 'live', refreshKey = 0, onOpenHistory }: TablePr
             <th className="px-4 py-3">Original</th>
             {tab === 'success' && <th className="px-4 py-3">Output</th>}
             {tab === 'success' && <th className="px-4 py-3">Ratio</th>}
-            <th className="px-4 py-3">Time</th>
+            {tab !== 'active' && <th className="px-4 py-3">Time</th>}
             <th className="px-4 py-3 text-right">Actions</th>
           </tr>
         </thead>
@@ -299,17 +299,21 @@ function JobTable({ tab, mode = 'live', refreshKey = 0, onOpenHistory }: TablePr
                     : '—'}
                 </td>
               )}
-              <td className="px-4 py-3 text-xs text-neutral-400">
-                {new Date(job.finished_at || job.queued_at).toLocaleString()}
-              </td>
+              {tab !== 'active' && (
+                <td className="px-4 py-3 text-xs text-neutral-400">
+                  {new Date(job.finished_at || job.queued_at).toLocaleString()}
+                </td>
+              )}
               <td className="px-4 py-3 text-right">
                 <div className="inline-flex items-center gap-2">
                   {tab === 'active' && (
                     <button
                       onClick={(e) => handleCancel(e, job.id)}
-                      className="inline-flex items-center gap-1 rounded-md bg-rose-500/15 px-2.5 py-1 text-xs font-medium text-rose-300 hover:bg-rose-500/25"
+                      className="inline-flex items-center rounded-md bg-rose-500/15 px-2 py-1 text-xs text-rose-300 hover:bg-rose-500/25"
+                      title="Cancel"
+                      aria-label="Cancel"
                     >
-                      <XCircle className="h-3.5 w-3.5" /> Cancel
+                      <XCircle className="h-3.5 w-3.5" />
                     </button>
                   )}
                   {tab === 'failures' && (
