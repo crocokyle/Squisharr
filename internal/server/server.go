@@ -82,6 +82,11 @@ func New(cfg config.Config, store *db.DB, logStore *logs.Store, sched *scheduler
 		if g, c, i, err := store.GetWorkerSettings(true); err == nil {
 			testWorkers = scheduler.WorkerCounts{GPU: g, CPU: c, IO: i}
 		}
+		if sched != nil {
+			if ci, err := store.GetAppSetting("local_cache_input"); err == nil && ci == "true" {
+				sched.SetCacheInput(true)
+			}
+		}
 	}
 	srv := &Server{
 		cfg:            cfg,
@@ -110,6 +115,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/auth/status", s.handleAuthStatus)
 	mux.HandleFunc("POST /api/auth/login", s.handleAuthLogin)
 	mux.HandleFunc("POST /api/auth/logout", s.handleAuthLogout)
+	mux.HandleFunc("GET /api/node-stream/{jobID}", s.handleNodeStream)
 
 	// Protected API routes
 	api := http.NewServeMux()
@@ -163,6 +169,7 @@ func (s *Server) Handler() http.Handler {
 	api.HandleFunc("PUT /api/nodes/{id}/workers", s.handleSetNodeWorkers)
 	api.HandleFunc("POST /api/nodes/{id}/paused", s.handleSetNodePaused)
 	api.HandleFunc("PUT /api/nodes/{id}/cache-dir", s.handleSetNodeCacheDir)
+	api.HandleFunc("PUT /api/nodes/{id}/cache-input", s.handleSetNodeCacheInput)
 	api.HandleFunc("PUT /api/nodes/{id}/name", s.handleRenameNode)
 	api.HandleFunc("DELETE /api/nodes/{id}", s.handleDeleteNode)
 	api.HandleFunc("POST /api/nodes/pairing-token", s.handlePairingToken)
@@ -1316,9 +1323,10 @@ func (s *Server) handleListNodes(w http.ResponseWriter, r *http.Request) {
 		Hostname: s.localNodeDisplayName(),
 		IsLocal:  true,
 		CPUCores: runtime.NumCPU(),
-		HasNVENC: s.encoder != nil && s.encoder.Name() == "nvenc",
-		CacheDir: s.sched.GetCacheDir(),
-		Online:   true,
+		HasNVENC:   s.encoder != nil && s.encoder.Name() == "nvenc",
+		CacheDir:   s.sched.GetCacheDir(),
+		CacheInput: s.sched.GetCacheInput(),
+		Online:     true,
 		Paused:   s.sched.IsPaused(),
 		Workers: nodegrpc.NodeWorkers{
 			GPU: counts.GPU,
@@ -1463,6 +1471,56 @@ func (s *Server) handleSetNodeCacheDir(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"node_id": id, "cache_dir": dir})
+}
+
+func (s *Server) handleSetNodeCacheInput(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if id != "local" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "cache_input toggle is only supported on local host node"})
+		return
+	}
+	var req struct {
+		CacheInput bool `json:"cache_input"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json"})
+		return
+	}
+	s.sched.SetCacheInput(req.CacheInput)
+	if s.store != nil {
+		val := "false"
+		if req.CacheInput {
+			val = "true"
+		}
+		_ = s.store.SetAppSetting("local_cache_input", val)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"node_id": "local", "cache_input": s.sched.GetCacheInput()})
+}
+
+func (s *Server) handleNodeStream(w http.ResponseWriter, r *http.Request) {
+	if s.hub == nil {
+		http.Error(w, "node hub unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	jobID := r.PathValue("jobID")
+	token := r.URL.Query().Get("token")
+	filePath, ok := s.hub.ValidateStreamToken(jobID, token)
+	if !ok {
+		http.Error(w, "invalid or expired stream token", http.StatusUnauthorized)
+		return
+	}
+	f, err := os.Open(filePath)
+	if err != nil {
+		http.Error(w, "source file not found", http.StatusNotFound)
+		return
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil {
+		http.Error(w, "stat failed", http.StatusInternalServerError)
+		return
+	}
+	http.ServeContent(w, r, filepath.Base(filePath), st.ModTime(), f)
 }
 
 func (s *Server) handleRenameNode(w http.ResponseWriter, r *http.Request) {

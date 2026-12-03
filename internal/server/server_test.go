@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -380,5 +381,63 @@ func TestNodeRenameCacheAndDeleteAPI(t *testing.T) {
 	handler.ServeHTTP(recDelRemote, httptest.NewRequest(http.MethodDelete, "/api/nodes/worker-2", nil))
 	if recDelRemote.Code != http.StatusOK {
 		t.Fatalf("expected 200 deleting remote node, got %d: %s", recDelRemote.Code, recDelRemote.Body.String())
+	}
+}
+
+func TestNodeStreamRangeAndCacheInputAPI(t *testing.T) {
+	cfg := config.Config{
+		Port:        8484,
+		ConfigDir:   t.TempDir(),
+		CacheDir:    t.TempDir(),
+		LogsDir:     t.TempDir(),
+		AuthEnabled: true,
+	}
+	store, err := db.Open(filepath.Join(cfg.ConfigDir, "test.db"))
+	if err != nil {
+		t.Fatalf("db.Open: %v", err)
+	}
+	defer store.Close()
+
+	logStore, err := logs.NewStore(cfg.LogsDir)
+	if err != nil {
+		t.Fatalf("logs.NewStore: %v", err)
+	}
+	sched := scheduler.New(store, logStore, cfg, compiler.CPUProvider{}, "ffmpeg", "ffprobe")
+	hub := nodegrpc.NewHub("tok", cfg.CacheDir, nil)
+	srv := New(cfg, store, logStore, sched, compiler.CPUProvider{}, hub)
+	handler := srv.Handler()
+
+	// Default cache_input is false.
+	if sched.GetCacheInput() {
+		t.Fatal("expected cache_input false by default")
+	}
+
+	// Create sample source file and issue stream token.
+	srcPath := filepath.Join(t.TempDir(), "sample.bin")
+	if err := os.WriteFile(srcPath, []byte("0123456789"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	tok, err := hub.IssueStreamToken("job-range-1", srcPath, time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Bad token -> 401.
+	recUnauth := httptest.NewRecorder()
+	handler.ServeHTTP(recUnauth, httptest.NewRequest(http.MethodGet, "/api/node-stream/job-range-1?token=bad", nil))
+	if recUnauth.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 on bad stream token, got %d", recUnauth.Code)
+	}
+
+	// Range request with valid token -> 206 Partial Content even with AuthEnabled=true.
+	reqRange := httptest.NewRequest(http.MethodGet, "/api/node-stream/job-range-1?token="+tok, nil)
+	reqRange.Header.Set("Range", "bytes=2-5")
+	recRange := httptest.NewRecorder()
+	handler.ServeHTTP(recRange, reqRange)
+	if recRange.Code != http.StatusPartialContent {
+		t.Fatalf("expected 206 Partial Content, got %d: %s", recRange.Code, recRange.Body.String())
+	}
+	if recRange.Body.String() != "2345" {
+		t.Fatalf("expected range body '2345', got %q", recRange.Body.String())
 	}
 }

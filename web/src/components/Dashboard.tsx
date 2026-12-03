@@ -29,6 +29,7 @@ export function Dashboard({ mode = 'live', refreshKey = 0, onStats, onNodesChang
   const [editingNode, setEditingNode] = useState<RemoteNode | null>(null);
   const [nameDraft, setNameDraft] = useState('');
   const [cacheDraft, setCacheDraft] = useState('');
+  const [cacheInputDraft, setCacheInputDraft] = useState(false);
   const [settingsErr, setSettingsErr] = useState('');
   const [util, setUtil] = useState<NodeUtilizationResponse>({ nodes: [], series: [] });
 
@@ -76,6 +77,7 @@ export function Dashboard({ mode = 'live', refreshKey = 0, onStats, onNodesChang
     setEditingNode(node);
     setNameDraft(node.hostname || node.node_id);
     setCacheDraft(node.cache_dir || '');
+    setCacheInputDraft(Boolean(node.cache_input));
     setSettingsErr('');
   };
 
@@ -92,6 +94,7 @@ export function Dashboard({ mode = 'live', refreshKey = 0, onStats, onNodesChang
     try {
       let nextHostname = editingNode.hostname;
       let nextCacheDir = editingNode.cache_dir;
+      let nextCacheInput = Boolean(editingNode.cache_input);
       if (trimmedName !== (editingNode.hostname || editingNode.node_id)) {
         const res = await api.renameNode(editingNode.node_id, trimmedName);
         nextHostname = res.name;
@@ -100,9 +103,15 @@ export function Dashboard({ mode = 'live', refreshKey = 0, onStats, onNodesChang
         const res = await api.setNodeCacheDir(editingNode.node_id, trimmedCache);
         nextCacheDir = res.cache_dir;
       }
+      if (editingNode.is_local && cacheInputDraft !== Boolean(editingNode.cache_input)) {
+        const res = await api.setNodeCacheInput(editingNode.node_id, cacheInputDraft);
+        nextCacheInput = res.cache_input;
+      }
       setNodes((prev) =>
         prev.map((n) =>
-          n.node_id === editingNode.node_id ? { ...n, hostname: nextHostname, cache_dir: nextCacheDir } : n,
+          n.node_id === editingNode.node_id
+            ? { ...n, hostname: nextHostname, cache_dir: nextCacheDir, cache_input: nextCacheInput }
+            : n,
         ),
       );
       setEditingNode(null);
@@ -274,6 +283,17 @@ export function Dashboard({ mode = 'live', refreshKey = 0, onStats, onNodesChang
                 className="mt-1 w-full rounded-lg border border-neutral-800 bg-black px-3 py-2 font-mono text-sm text-white placeholder:text-neutral-600 focus:border-sky-500 focus:outline-none"
               />
             </label>
+            {editingNode.is_local && (
+              <label htmlFor="node-settings-cache-input" className="flex items-center gap-2 text-xs text-neutral-300">
+                <input
+                  id="node-settings-cache-input"
+                  type="checkbox"
+                  checked={cacheInputDraft}
+                  onChange={(e) => setCacheInputDraft(e.target.checked)}
+                />
+                Copy input to cache before transcoding
+              </label>
+            )}
             {settingsErr && <p className="rounded-lg bg-rose-500/15 px-3 py-2 text-xs text-rose-300">{settingsErr}</p>}
             <div className="flex items-center justify-between pt-2">
               <div>

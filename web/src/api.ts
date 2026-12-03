@@ -205,6 +205,11 @@ export const api = {
       method: 'PUT',
       body: JSON.stringify({ cache_dir }),
     }),
+  setNodeCacheInput: (id: string, cache_input: boolean) =>
+    req<{ node_id: string; cache_input: boolean }>(`/api/nodes/${encodeURIComponent(id)}/cache-input`, {
+      method: 'PUT',
+      body: JSON.stringify({ cache_input }),
+    }),
   renameNode: (id: string, name: string) =>
     req<{ node_id: string; name: string }>(`/api/nodes/${encodeURIComponent(id)}/name`, {
       method: 'PUT',
@@ -225,6 +230,7 @@ export interface RemoteNode {
   has_nvenc: boolean;
   nvenc_codecs?: string[];
   cache_dir?: string;
+  cache_input?: boolean;
   cache_free_bytes: number;
   online: boolean;
   paused: boolean;

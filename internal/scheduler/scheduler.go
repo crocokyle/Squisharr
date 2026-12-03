@@ -44,6 +44,7 @@ type Scheduler struct {
 	counts        WorkerCounts
 	paused        bool
 	localCacheDir string
+	cacheInput    bool
 	cancelMu      sync.Mutex
 	activeCancels map[string]context.CancelFunc
 	claimMu       sync.Mutex
@@ -176,6 +177,20 @@ func (s *Scheduler) SetCacheDir(dir string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.localCacheDir = strings.TrimSpace(dir)
+}
+
+// GetCacheInput returns whether the local host node copies source files to cache before transcoding.
+func (s *Scheduler) GetCacheInput() bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.cacheInput
+}
+
+// SetCacheInput configures whether the local host node copies source files to cache before transcoding.
+func (s *Scheduler) SetCacheInput(enabled bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.cacheInput = enabled
 }
 
 // RecoverOnStartup marks interrupted running jobs as failed and purges orphaned cache temp files.
@@ -601,7 +616,9 @@ func (s *Scheduler) dispatchJob(ctx context.Context, job *db.Job, forceCPU bool)
 	inputPath := mf.Path
 	if cacheDir != "" {
 		_ = os.MkdirAll(cacheDir, 0o755)
-		inputPath = filepath.Join(cacheDir, fmt.Sprintf("%s.squisharr.src%s", job.ID, filepath.Ext(mf.Path)))
+		if s.GetCacheInput() {
+			inputPath = filepath.Join(cacheDir, fmt.Sprintf("%s.squisharr.src%s", job.ID, filepath.Ext(mf.Path)))
+		}
 	}
 	tempOut := filepath.Join(cacheDir, fmt.Sprintf("%s.squisharr.tmp.%s", job.ID, diff.TargetContainer))
 	enc := s.encoder

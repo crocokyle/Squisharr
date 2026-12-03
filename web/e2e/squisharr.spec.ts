@@ -55,6 +55,7 @@ test.describe('Squisharr Web UI', () => {
     await expect(dialog).toBeVisible();
     await expect(dialog.getByLabel('Node Name')).toBeVisible();
     await expect(dialog.getByLabel('Cache Directory')).toBeVisible();
+    await expect(dialog.getByLabel('Copy input to cache before transcoding')).toBeVisible();
     await dialog.getByRole('button', { name: 'Cancel' }).click();
     await expect(dialog).toHaveCount(0);
 

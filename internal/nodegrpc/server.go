@@ -35,6 +35,7 @@ type RemoteNode struct {
 	HasNVENC       bool        `json:"has_nvenc"`
 	NVENCCodecs    []string    `json:"nvenc_codecs,omitempty"`
 	CacheDir       string      `json:"cache_dir"`
+	CacheInput     bool        `json:"cache_input"`
 	CacheFreeBytes int64       `json:"cache_free_bytes"`
 	CPUPercent     float64     `json:"cpu_percent"`
 	GPUPercent     float64     `json:"gpu_percent"`
@@ -63,10 +64,19 @@ type Hub struct {
 	pairingTokens map[string]time.Time
 	nodes         map[string]*RemoteNode
 	cacheDir      string
+	httpPort      int
+	streamMu      sync.RWMutex
+	streamTokens  map[string]streamTokenEntry
 	onNodeTimeout func(nodeID string)
 	onClaimJob    func(ctx context.Context, req *ClaimJobRequest) (*ClaimJobResponse, error)
 	onCompleteJob func(ctx context.Context, req *CompleteJobRequest) (*CompleteJobResponse, error)
 	onProgress    func(ctx context.Context, req *JobProgressRequest) (*JobProgressResponse, error)
+}
+
+type streamTokenEntry struct {
+	token     string
+	filePath  string
+	expiresAt time.Time
 }
 
 // SetProgressCallback configures the server-side handler for live remote job progress and logs.
@@ -121,8 +131,57 @@ func NewHub(staticToken, cacheDir string, onNodeTimeout func(nodeID string)) *Hu
 		pairingTokens: make(map[string]time.Time),
 		nodes:         make(map[string]*RemoteNode),
 		cacheDir:      cacheDir,
+		streamTokens:  make(map[string]streamTokenEntry),
 		onNodeTimeout: onNodeTimeout,
 	}
+}
+
+// SetHTTPPort configures the server's HTTP port advertised to remote nodes for Range streaming.
+func (h *Hub) SetHTTPPort(port int) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.httpPort = port
+}
+
+// IssueStreamToken generates a short-lived token granting Range-read access to filePath for jobID.
+func (h *Hub) IssueStreamToken(jobID, filePath string, ttl time.Duration) (string, error) {
+	b := make([]byte, 16)
+	if _, err := rand.Read(b); err != nil {
+		return "", err
+	}
+	tok := hex.EncodeToString(b)
+	h.streamMu.Lock()
+	if h.streamTokens == nil {
+		h.streamTokens = make(map[string]streamTokenEntry)
+	}
+	h.streamTokens[jobID] = streamTokenEntry{
+		token:     tok,
+		filePath:  filePath,
+		expiresAt: time.Now().Add(ttl),
+	}
+	h.streamMu.Unlock()
+	return tok, nil
+}
+
+// ValidateStreamToken checks a remote node stream token and returns the authorized file path.
+func (h *Hub) ValidateStreamToken(jobID, token string) (string, bool) {
+	if jobID == "" || token == "" {
+		return "", false
+	}
+	h.streamMu.RLock()
+	entry, ok := h.streamTokens[jobID]
+	h.streamMu.RUnlock()
+	if !ok || entry.token != token || time.Now().After(entry.expiresAt) {
+		return "", false
+	}
+	return entry.filePath, true
+}
+
+// RevokeStreamToken invalidates the HTTP stream token for jobID once the job completes.
+func (h *Hub) RevokeStreamToken(jobID string) {
+	h.streamMu.Lock()
+	delete(h.streamTokens, jobID)
+	h.streamMu.Unlock()
 }
 
 // GeneratePairingToken creates a pairing token valid for ttl and persists it when a store is configured.
@@ -453,10 +512,24 @@ func (h *Hub) ClaimJob(ctx context.Context, req *ClaimJobRequest) (*ClaimJobResp
 	}
 	reqCopy := *req
 	reqCopy.MaxWorkers = &wCopy
-	return cb(ctx, &reqCopy)
+	resp, err := cb(ctx, &reqCopy)
+	if err != nil || resp == nil || !resp.HasJob {
+		return resp, err
+	}
+	h.mu.RLock()
+	port := h.httpPort
+	h.mu.RUnlock()
+	if port > 0 && resp.InputPath != "" {
+		if tok, tokErr := h.IssueStreamToken(resp.JobID, resp.InputPath, 6*time.Hour); tokErr == nil {
+			resp.StreamPath = fmt.Sprintf("/api/node-stream/%s?token=%s", resp.JobID, tok)
+			resp.HTTPPort = port
+		}
+	}
+	return resp, nil
 }
 
 func (h *Hub) CompleteJob(ctx context.Context, req *CompleteJobRequest) (*CompleteJobResponse, error) {
+	h.RevokeStreamToken(req.JobID)
 	h.mu.RLock()
 	cb := h.onCompleteJob
 	h.mu.RUnlock()

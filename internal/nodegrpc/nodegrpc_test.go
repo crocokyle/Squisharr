@@ -175,3 +175,21 @@ func TestNodeTimeoutDisappearsReappearsRenameAndDelete(t *testing.T) {
 		t.Fatalf("expected 0 nodes after delete")
 	}
 }
+
+func TestStreamTokenLifecycle(t *testing.T) {
+	hub := NewHub("tok", t.TempDir(), nil)
+	tok, err := hub.IssueStreamToken("job-1", "/media/test.mkv", time.Minute)
+	if err != nil || tok == "" {
+		t.Fatalf("IssueStreamToken: %v", err)
+	}
+	if gotPath, ok := hub.ValidateStreamToken("job-1", tok); !ok || gotPath != "/media/test.mkv" {
+		t.Fatalf("ValidateStreamToken valid failed: ok=%v path=%q", ok, gotPath)
+	}
+	if _, ok := hub.ValidateStreamToken("job-1", "wrong"); ok {
+		t.Fatal("expected wrong token to fail")
+	}
+	hub.RevokeStreamToken("job-1")
+	if _, ok := hub.ValidateStreamToken("job-1", tok); ok {
+		t.Fatal("expected revoked token to fail")
+	}
+}

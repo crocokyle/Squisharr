@@ -101,6 +101,7 @@ func main() {
 		log.Printf("Remote node %q missed heartbeat timeout; recovering jobs", nodeID)
 		_, _ = sched.RecoverOnStartup()
 	})
+	hub.SetHTTPPort(cfg.Port)
 	hub.SetStore(store)
 	hub.SetJobCallbacks(sched.ClaimRemoteJob, sched.CompleteRemoteJob)
 	hub.SetProgressCallback(sched.ReportRemoteProgress)

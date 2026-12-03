@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -191,14 +192,25 @@ func main() {
 						}
 						activeMu.Unlock()
 					}()
-					runRemoteJob(ctx, conn, nodeID, cacheDir, ffmpegPath, job)
+					runRemoteJob(ctx, conn, serverAddr, nodeID, cacheDir, ffmpegPath, job)
 				}(claimResp, wt)
 			}
 		}
 	}
 }
 
-func runRemoteJob(ctx context.Context, conn *grpc.ClientConn, nodeID, cacheDir, ffmpegPath string, job nodegrpc.ClaimJobResponse) {
+func buildHTTPStreamURL(serverAddr, streamPath string, httpPort int) string {
+	host, _, err := net.SplitHostPort(serverAddr)
+	if err != nil || host == "" {
+		host = strings.Split(serverAddr, ":")[0]
+	}
+	if host == "" {
+		host = "localhost"
+	}
+	return fmt.Sprintf("http://%s:%d%s", host, httpPort, streamPath)
+}
+
+func runRemoteJob(ctx context.Context, conn *grpc.ClientConn, serverAddr, nodeID, cacheDir, ffmpegPath string, job nodegrpc.ClaimJobResponse) {
 	log.Printf("Claimed job %s (%s): %s", job.JobID, job.WorkerType, job.InputPath)
 	start := time.Now()
 	var logBuf bytes.Buffer
@@ -208,41 +220,46 @@ func runRemoteJob(ctx context.Context, conn *grpc.ClientConn, nodeID, cacheDir, 
 	stagedInput := ""
 	var netRate float64
 	if !nodegrpc.DirectMountAccessible(job.InputPath, job.InputSizeBytes) {
-		stagedInput = filepath.Join(cacheDir, fmt.Sprintf("%s.src%s", job.JobID, filepath.Ext(job.InputPath)))
-		defer os.Remove(stagedInput)
-		var progResp nodegrpc.JobProgressResponse
-		_ = conn.Invoke(ctx, "/"+nodegrpc.ServiceName+"/ReportJobProgress", &nodegrpc.JobProgressRequest{
-			JobID:   job.JobID,
-			NodeID:  nodeID,
-			Stage:   "Sending to node",
-			LogText: logBuf.String(),
-		}, &progResp)
-		fmt.Fprintf(&logBuf, "[orchestration] streaming source via gRPC to %s\n", stagedInput)
-		var dlErr error
-		netRate, dlErr = receiveFileFromServer(ctx, conn, job.JobID, job.InputPath, stagedInput, job.InputSizeBytes, func(copied, total int64, rate float64) {
-			if total <= 0 {
-				return
-			}
-			pct := float64(copied) / float64(total) * 100
-			var eta float64
-			if rate > 0 {
-				eta = float64(total-copied)/rate + (float64(total)*0.5)/rate + 2.0
-			}
-			var r nodegrpc.JobProgressResponse
+		if job.StreamPath != "" && job.HTTPPort > 0 {
+			inputPath = buildHTTPStreamURL(serverAddr, job.StreamPath, job.HTTPPort)
+			fmt.Fprintf(&logBuf, "[orchestration] streaming source via HTTP Range: %s\n", inputPath)
+		} else {
+			stagedInput = filepath.Join(cacheDir, fmt.Sprintf("%s.src%s", job.JobID, filepath.Ext(job.InputPath)))
+			defer os.Remove(stagedInput)
+			var progResp nodegrpc.JobProgressResponse
 			_ = conn.Invoke(ctx, "/"+nodegrpc.ServiceName+"/ReportJobProgress", &nodegrpc.JobProgressRequest{
 				JobID:   job.JobID,
 				NodeID:  nodeID,
-				Percent: pct,
-				ETASec:  eta,
 				Stage:   "Sending to node",
 				LogText: logBuf.String(),
-			}, &r)
-		})
-		if dlErr != nil {
-			reportCompletion(ctx, conn, nodeID, job.JobID, -1, fmt.Sprintf("gRPC download failed: %v", dlErr), logBuf.String(), time.Since(start))
-			return
+			}, &progResp)
+			fmt.Fprintf(&logBuf, "[orchestration] streaming source via gRPC to %s\n", stagedInput)
+			var dlErr error
+			netRate, dlErr = receiveFileFromServer(ctx, conn, job.JobID, job.InputPath, stagedInput, job.InputSizeBytes, func(copied, total int64, rate float64) {
+				if total <= 0 {
+					return
+				}
+				pct := float64(copied) / float64(total) * 100
+				var eta float64
+				if rate > 0 {
+					eta = float64(total-copied)/rate + (float64(total)*0.5)/rate + 2.0
+				}
+				var r nodegrpc.JobProgressResponse
+				_ = conn.Invoke(ctx, "/"+nodegrpc.ServiceName+"/ReportJobProgress", &nodegrpc.JobProgressRequest{
+					JobID:   job.JobID,
+					NodeID:  nodeID,
+					Percent: pct,
+					ETASec:  eta,
+					Stage:   "Sending to node",
+					LogText: logBuf.String(),
+				}, &r)
+			})
+			if dlErr != nil {
+				reportCompletion(ctx, conn, nodeID, job.JobID, -1, fmt.Sprintf("gRPC download failed: %v", dlErr), logBuf.String(), time.Since(start))
+				return
+			}
+			inputPath = stagedInput
 		}
-		inputPath = stagedInput
 	} else {
 		fmt.Fprintf(&logBuf, "[orchestration] direct-mount access verified for %s\n", job.InputPath)
 	}
