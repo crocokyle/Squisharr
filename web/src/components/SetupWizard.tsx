@@ -289,7 +289,7 @@ export function SetupWizard() {
     if (maxBitrateKbps.trim() !== '' && !Number.isNaN(Number(maxBitrateKbps))) {
       advanced.max_bitrate_kbps = Number(maxBitrateKbps);
     }
-    const ratioNum = Math.min(100, Math.max(10, Number(maxSizeRatioPct) || 98)) / 100;
+    const ratioNum = Math.min(1000, Math.max(10, Number(maxSizeRatioPct) || 98)) / 100;
 
     return JSON.stringify({
       container: {
@@ -684,7 +684,7 @@ export function SetupWizard() {
               {requireSmaller && (
                 <label className="flex items-center gap-2">
                   Max Size Ratio (%)
-                  <input type="number" min={10} max={100} value={maxSizeRatioPct} onChange={(e) => setMaxSizeRatioPct(e.target.value)} className="w-20 rounded-lg border border-neutral-800 bg-black px-2 py-1 text-sm text-white" />
+                  <input type="number" min={10} max={1000} value={maxSizeRatioPct} onChange={(e) => setMaxSizeRatioPct(e.target.value)} className="w-20 rounded-lg border border-neutral-800 bg-black px-2 py-1 text-sm text-white" />
                 </label>
               )}
             </div>
