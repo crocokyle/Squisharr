@@ -396,16 +396,6 @@ function JobTable({ tab, mode = 'live', refreshKey = 0, onOpenHistory }: TablePr
               )}
               <td className="px-4 py-3 text-right">
                 <div className="inline-flex items-center gap-2">
-                  {tab === 'active' && (
-                    <button
-                      onClick={(e) => handleCancel(e, job.id)}
-                      className="inline-flex items-center rounded-md bg-rose-500/15 px-2 py-1 text-xs text-rose-300 hover:bg-rose-500/25"
-                      title="Cancel"
-                      aria-label="Cancel"
-                    >
-                      <XCircle className="h-3.5 w-3.5" />
-                    </button>
-                  )}
                   {tab === 'failures' && (
                     <>
                       <button
@@ -432,6 +422,16 @@ function JobTable({ tab, mode = 'live', refreshKey = 0, onOpenHistory }: TablePr
                   >
                     <History className="h-3.5 w-3.5" />
                   </button>
+                  {tab === 'active' && (
+                    <button
+                      onClick={(e) => handleCancel(e, job.id)}
+                      className="inline-flex items-center rounded-md bg-rose-500/15 px-2 py-1 text-xs text-rose-300 hover:bg-rose-500/25"
+                      title="Cancel"
+                      aria-label="Cancel"
+                    >
+                      <XCircle className="h-3.5 w-3.5" />
+                    </button>
+                  )}
                 </div>
               </td>
             </tr>
