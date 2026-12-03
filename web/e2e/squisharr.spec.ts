@@ -17,6 +17,7 @@ test.describe('Squisharr Web UI', () => {
 
     await page.goto('/');
     await expect(page.getByText('Global Queue ETA')).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Active Jobs' })).toBeVisible();
     await expect(page.getByText('Transcode Throughput')).toBeVisible();
     await expect(page.getByRole('button', { name: 'minute' })).toHaveClass(/bg-sky-500\/20/);
 
@@ -204,7 +205,7 @@ test.describe('Squisharr Web UI', () => {
     await page.getByRole('button', { name: 'Test Profile' }).click();
     await expect(page.getByRole('button', { name: 'Stop Test' })).toBeVisible({ timeout: 10_000 });
 
-    const activeCard = page.locator('.rounded-xl', { has: page.getByRole('heading', { name: 'Active Test Transcodes' }) }).first();
+    const activeCard = page.locator('.rounded-xl', { has: page.getByRole('heading', { name: 'Active Test Jobs' }) }).first();
     await expect(activeCard.getByText('GPU', { exact: true })).toBeVisible();
     await expect(activeCard.getByText('CPU', { exact: true })).toBeVisible();
     await expect(activeCard.getByText('I/O', { exact: true })).toBeVisible();
@@ -231,6 +232,58 @@ test.describe('Squisharr Web UI', () => {
     // Stop Test Mode cleanly
     await page.getByRole('button', { name: 'Stop Test' }).click();
     await expect(page.getByRole('button', { name: 'Test Profile' })).toBeVisible({ timeout: 10_000 });
+
+    expect(errors).toEqual([]);
+  });
+
+  test('Failures tab shows icon-only Requeue, Ignore, and Delete Source warning dialog', async ({ page }) => {
+    const errors = trackErrors(page);
+
+    await page.route('**/api/jobs/failures', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify([
+          {
+            id: 'fail-e2e-1',
+            file_id: 99,
+            library_id: 1,
+            is_test: false,
+            node_id: 'local',
+            worker_type: 'gpu',
+            profile_version: 1,
+            task_diff_json: '[]',
+            ffmpeg_command: '',
+            status: 'failed',
+            error_summary: 'probe failed',
+            original_size_bytes: 1024,
+            queued_at: new Date().toISOString(),
+            file_path: '/nas/broken-episode.mkv',
+          },
+        ]),
+      });
+    });
+
+    await page.goto('/');
+    await page.getByRole('button', { name: /^Failures/ }).click();
+
+    const requeueBtn = page.getByRole('button', { name: 'Requeue', exact: true });
+    const ignoreBtn = page.getByRole('button', { name: 'Ignore', exact: true });
+    const deleteBtn = page.getByRole('button', { name: 'Delete source file' });
+
+    await expect(requeueBtn).toBeVisible();
+    await expect(requeueBtn).toHaveText('');
+    await expect(ignoreBtn).toBeVisible();
+    await expect(ignoreBtn).toHaveText('');
+    await expect(deleteBtn).toBeVisible();
+    await expect(deleteBtn).toHaveText('');
+
+    await deleteBtn.click();
+    const dialog = page.getByRole('dialog', { name: 'Delete Source File' });
+    await expect(dialog).toBeVisible();
+    await expect(dialog.getByText('/nas/broken-episode.mkv')).toBeVisible();
+    await dialog.getByRole('button', { name: 'Cancel' }).click();
+    await expect(dialog).toHaveCount(0);
 
     expect(errors).toEqual([]);
   });

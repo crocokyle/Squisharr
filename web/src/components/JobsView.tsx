@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { RotateCcw, EyeOff, History, XCircle, Cpu, Zap, HardDrive, ArrowUp, ArrowDown, ArrowUpDown } from 'lucide-react';
+import { RotateCcw, EyeOff, History, XCircle, Cpu, Zap, HardDrive, Trash2, ArrowUp, ArrowDown, ArrowUpDown } from 'lucide-react';
 import { api, EnrichedJob, formatBytes, formatDurationSec, JobStatusCounts, RemoteNode } from '../api';
 
 interface TableProps {
@@ -140,6 +140,8 @@ function JobTable({ tab, mode = 'live', refreshKey = 0, nodeFilter = 'all', onOp
   const [pageIndex, setPageIndex] = useState(0);
   const [sortKey, setSortKey] = useState<SortKey | null>(null);
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('asc');
+  const [deleteTarget, setDeleteTarget] = useState<EnrichedJob | null>(null);
+  const [deleteErr, setDeleteErr] = useState('');
   const fetchSeqRef = useRef(0);
   const pageSize = 50;
 
@@ -470,15 +472,19 @@ function JobTable({ tab, mode = 'live', refreshKey = 0, nodeFilter = 'all', onOp
                     <>
                       <button
                         onClick={(e) => handleRequeue(e, job.id)}
-                        className="inline-flex items-center gap-1 rounded-md bg-sky-500/15 px-2.5 py-1 text-xs font-medium text-sky-300 hover:bg-sky-500/25"
+                        title="Requeue"
+                        aria-label="Requeue"
+                        className="inline-flex items-center rounded-md bg-sky-500/15 p-1.5 text-sky-300 hover:bg-sky-500/25"
                       >
-                        <RotateCcw className="h-3.5 w-3.5" /> Requeue
+                        <RotateCcw className="h-3.5 w-3.5" />
                       </button>
                       <button
                         onClick={(e) => handleIgnore(e, job.id)}
-                        className="inline-flex items-center gap-1 rounded-md bg-neutral-800 px-2.5 py-1 text-xs font-medium text-neutral-300 hover:bg-neutral-700"
+                        title="Ignore"
+                        aria-label="Ignore"
+                        className="inline-flex items-center rounded-md bg-neutral-800 p-1.5 text-neutral-300 hover:bg-neutral-700"
                       >
-                        <EyeOff className="h-3.5 w-3.5" /> Ignore
+                        <EyeOff className="h-3.5 w-3.5" />
                       </button>
                     </>
                   )}
@@ -487,19 +493,34 @@ function JobTable({ tab, mode = 'live', refreshKey = 0, nodeFilter = 'all', onOp
                       e.stopPropagation();
                       onOpenHistory(job.file_id, job.file_path);
                     }}
-                    className="inline-flex items-center gap-1 rounded-md bg-neutral-800/80 px-2 py-1 text-xs text-neutral-300 hover:bg-neutral-700"
+                    className="inline-flex items-center rounded-md bg-neutral-800/80 p-1.5 text-neutral-300 hover:bg-neutral-700"
                     title="View Per-File Job History"
+                    aria-label="View Per-File Job History"
                   >
                     <History className="h-3.5 w-3.5" />
                   </button>
                   {tab === 'active' && (
                     <button
                       onClick={(e) => handleCancel(e, job.id)}
-                      className="inline-flex items-center rounded-md bg-rose-500/15 px-2 py-1 text-xs text-rose-300 hover:bg-rose-500/25"
+                      className="inline-flex items-center rounded-md bg-rose-500/15 p-1.5 text-rose-300 hover:bg-rose-500/25"
                       title="Cancel"
                       aria-label="Cancel"
                     >
                       <XCircle className="h-3.5 w-3.5" />
+                    </button>
+                  )}
+                  {tab === 'failures' && mode !== 'test' && (
+                    <button
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setDeleteErr('');
+                        setDeleteTarget(job);
+                      }}
+                      title="Delete source file"
+                      aria-label="Delete source file"
+                      className="inline-flex items-center rounded-md bg-rose-500/15 p-1.5 text-rose-300 hover:bg-rose-500/25"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
                     </button>
                   )}
                 </div>
@@ -534,6 +555,46 @@ function JobTable({ tab, mode = 'live', refreshKey = 0, nodeFilter = 'all', onOp
             >
               Next
             </button>
+          </div>
+        </div>
+      )}
+      {deleteTarget && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4" role="dialog" aria-modal="true" aria-label="Delete Source File">
+          <div className="w-full max-w-md space-y-4 rounded-xl border border-rose-500/30 bg-neutral-950 p-5 shadow-2xl">
+            <h3 className="text-sm font-semibold text-rose-300">Permanently Delete Source File?</h3>
+            <p className="text-xs text-neutral-300">
+              This will permanently delete the original media file from disk and remove its job history. This action cannot be undone.
+            </p>
+            <div className="rounded-lg border border-neutral-800 bg-black px-3 py-2 font-mono text-xs text-neutral-200 break-all">
+              {deleteTarget.file_path}
+            </div>
+            {deleteErr && <p className="rounded-lg bg-rose-500/15 px-3 py-2 text-xs text-rose-300">{deleteErr}</p>}
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setDeleteTarget(null)}
+                className="rounded-lg bg-neutral-800 px-3 py-2 text-xs text-neutral-300 hover:bg-neutral-700"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  try {
+                    fetchSeqRef.current++;
+                    await api.deleteJobSource(deleteTarget.id);
+                    setJobs((prev) => prev.filter((j) => j.id !== deleteTarget.id));
+                    setDeleteTarget(null);
+                    load(false);
+                  } catch (err) {
+                    setDeleteErr(err instanceof Error ? err.message : 'Failed to delete source file');
+                  }
+                }}
+                className="rounded-lg bg-rose-600 px-4 py-2 text-xs font-semibold text-white hover:bg-rose-500"
+              >
+                Delete File
+              </button>
+            </div>
           </div>
         </div>
       )}
@@ -577,7 +638,7 @@ export function ActiveJobsCard({
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-neutral-800/80 px-5 py-3.5">
         <div className="flex flex-wrap items-center gap-3">
           <h2 className="text-sm font-semibold uppercase tracking-wider text-neutral-300">
-            {mode === 'test' ? 'Active Test Transcodes' : 'Active Transcodes'}
+            {mode === 'test' ? 'Active Test Jobs' : 'Active Jobs'}
           </h2>
           <div className="inline-flex rounded-lg border border-neutral-800 bg-black p-0.5 text-xs">
             {nodeTabs.map((t) => (
@@ -638,8 +699,10 @@ export function JobTabsCard({
 
   return (
     <div className="rounded-xl border border-neutral-800/80 bg-neutral-950 overflow-hidden">
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-neutral-800/80 px-5 py-3">
-        <div className="inline-flex rounded-lg border border-neutral-800 bg-black p-0.5 text-xs">
+      <div className="grid grid-cols-1 items-center gap-2 border-b border-neutral-800/80 px-5 py-3 sm:grid-cols-3">
+        <div className="hidden sm:block" />
+        <div className="flex justify-center">
+          <div className="inline-flex rounded-lg border border-neutral-800 bg-black p-0.5 text-xs">
           {([
             { id: 'queue', label: mode === 'test' ? 'Test Queue' : 'Queue', count: counts?.queue },
             { id: 'success', label: mode === 'test' ? 'Test Success' : 'Success', count: counts?.success },
@@ -670,8 +733,9 @@ export function JobTabsCard({
               )}
             </button>
           ))}
+          </div>
         </div>
-        <div className="flex items-center gap-3">
+        <div className="flex items-center justify-end gap-3">
           {subTab === 'success' && (
             <span className="text-xs text-neutral-500">
               {mode === 'test'

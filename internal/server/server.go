@@ -145,6 +145,7 @@ func (s *Server) Handler() http.Handler {
 	api.HandleFunc("POST /api/jobs/ignore-all", s.handleIgnoreAll)
 	api.HandleFunc("POST /api/jobs/{id}/cancel", s.handleCancelJob)
 	api.HandleFunc("POST /api/jobs/{id}/ignore", s.handleIgnoreJob)
+	api.HandleFunc("DELETE /api/jobs/{id}/source", s.handleDeleteJobSource)
 	api.HandleFunc("GET /api/jobs/{id}/log", s.handleGetJobLog)
 	api.HandleFunc("GET /api/files/{id}/history", s.handleFileHistory)
 
@@ -694,6 +695,28 @@ func (s *Server) handleIgnoreJob(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ignored"})
+}
+
+func (s *Server) handleDeleteJobSource(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	fileID, filePath, isTest, err := s.store.GetJobSourceFile(id)
+	if err != nil {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "job not found"})
+		return
+	}
+	if isTest {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "cannot delete source files from Test Mode"})
+		return
+	}
+	if err := os.Remove(filePath); err != nil && !os.IsNotExist(err) {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	if err := s.store.DeleteMediaFile(fileID); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "deleted", "path": filePath})
 }
 
 func (s *Server) handleIgnoreAll(w http.ResponseWriter, r *http.Request) {

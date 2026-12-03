@@ -794,6 +794,24 @@ func containsAny(s string, subs ...string) bool {
 	return false
 }
 
+// DeleteMediaFile deletes a MediaFile (and cascades to its jobs).
+func (d *DB) DeleteMediaFile(fileID int64) error {
+	_, err := d.sql.Exec(`DELETE FROM media_files WHERE id = ?`, fileID)
+	return err
+}
+
+// GetJobSourceFile returns the media_file id, path, and is_test flag for a job.
+func (d *DB) GetJobSourceFile(jobID string) (fileID int64, filePath string, isTest bool, err error) {
+	var isTestInt int
+	err = d.sql.QueryRow(
+		`SELECT j.file_id, m.path, j.is_test
+		 FROM jobs j
+		 JOIN media_files m ON m.id = j.file_id
+		 WHERE j.id = ?`, jobID,
+	).Scan(&fileID, &filePath, &isTestInt)
+	return fileID, filePath, isTestInt != 0, err
+}
+
 // RequeueJob creates a new queued job for the failed job's file (preserving is_test)
 // and marks the old failed job as 'skipped' so it leaves the Failures list while staying in Job History.
 func (d *DB) RequeueJob(jobID string, newJobID string) (isTest bool, err error) {

@@ -441,3 +441,66 @@ func TestNodeStreamRangeAndCacheInputAPI(t *testing.T) {
 		t.Fatalf("expected range body '2345', got %q", recRange.Body.String())
 	}
 }
+
+func TestDeleteJobSourceFileAPI(t *testing.T) {
+	cfg := config.Config{
+		Port:        8484,
+		ConfigDir:   t.TempDir(),
+		CacheDir:    t.TempDir(),
+		LogsDir:     t.TempDir(),
+		AuthEnabled: false,
+	}
+	store, err := db.Open(filepath.Join(cfg.ConfigDir, "test.db"))
+	if err != nil {
+		t.Fatalf("db.Open: %v", err)
+	}
+	defer store.Close()
+
+	logStore, err := logs.NewStore(cfg.LogsDir)
+	if err != nil {
+		t.Fatalf("logs.NewStore: %v", err)
+	}
+	sched := scheduler.New(store, logStore, cfg, compiler.CPUProvider{}, "ffmpeg", "ffprobe")
+	srv := New(cfg, store, logStore, sched, compiler.CPUProvider{})
+	handler := srv.Handler()
+
+	prof, _ := store.CreateProfile("P", `{}`)
+	lib, _ := store.CreateLibrary("L", []string{t.TempDir()}, prof.ID, true, false)
+
+	liveFile := filepath.Join(t.TempDir(), "broken.mkv")
+	testFile := filepath.Join(t.TempDir(), "orig.mkv")
+	_ = os.WriteFile(liveFile, []byte("bad"), 0o644)
+	_ = os.WriteFile(testFile, []byte("keep"), 0o644)
+
+	mfLive := &db.MediaFile{LibraryID: lib.ID, Path: liveFile, SizeBytes: 3, MtimeNS: 1, Status: db.FileStatusFailed}
+	mfTest := &db.MediaFile{LibraryID: lib.ID, Path: testFile, SizeBytes: 4, MtimeNS: 2, Status: db.FileStatusFailed}
+	_ = store.UpsertMediaFile(mfLive)
+	_ = store.UpsertMediaFile(mfTest)
+
+	_ = store.CreateJob(&db.Job{ID: "fail-live", FileID: mfLive.ID, LibraryID: lib.ID, IsTest: false, WorkerType: db.WorkerCPU, ProfileVersion: 1, Status: db.JobStatusFailed, QueuedAt: time.Now().UTC()})
+	_ = store.CreateJob(&db.Job{ID: "fail-test", FileID: mfTest.ID, LibraryID: lib.ID, IsTest: true, WorkerType: db.WorkerCPU, ProfileVersion: 1, Status: db.JobStatusFailed, QueuedAt: time.Now().UTC()})
+
+	// Test Mode source cannot be deleted.
+	recTest := httptest.NewRecorder()
+	handler.ServeHTTP(recTest, httptest.NewRequest(http.MethodDelete, "/api/jobs/fail-test/source", nil))
+	if recTest.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 deleting test mode source, got %d", recTest.Code)
+	}
+	if _, err := os.Stat(testFile); err != nil {
+		t.Fatalf("expected testFile to remain untouched: %v", err)
+	}
+
+	// Live failed job source is deleted from disk and DB.
+	recLive := httptest.NewRecorder()
+	handler.ServeHTTP(recLive, httptest.NewRequest(http.MethodDelete, "/api/jobs/fail-live/source", nil))
+	if recLive.Code != http.StatusOK {
+		t.Fatalf("expected 200 deleting live failed source, got %d: %s", recLive.Code, recLive.Body.String())
+	}
+	if _, err := os.Stat(liveFile); !os.IsNotExist(err) {
+		t.Fatalf("expected liveFile to be deleted, got err=%v", err)
+	}
+	remaining, _ := store.ListEnrichedJobsByStatus(db.JobStatusFailed, false, 10)
+	if len(remaining) != 0 {
+		t.Fatalf("expected 0 remaining live failures, got %+v", remaining)
+	}
+}

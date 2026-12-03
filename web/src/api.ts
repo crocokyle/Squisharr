@@ -151,6 +151,8 @@ export const api = {
     }),
   cancelJob: (id: string) => req(`/api/jobs/${id}/cancel`, { method: 'POST' }),
   ignoreJob: (id: string) => req(`/api/jobs/${id}/ignore`, { method: 'POST' }),
+  deleteJobSource: (id: string) =>
+    req<{ status: string; path: string }>(`/api/jobs/${id}/source`, { method: 'DELETE' }),
   fileHistory: (fileId: number, mode: 'live' | 'test' = 'live') =>
     req<Job[]>(`/api/files/${fileId}/history?is_test=${mode === 'test'}`),
   jobLog: (jobId: string) => req<{ job_id: string; log: string }>(`/api/jobs/${jobId}/log`),
