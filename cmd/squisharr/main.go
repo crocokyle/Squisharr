@@ -135,32 +135,8 @@ func main() {
 				fw.SetLibraries(libs)
 			}
 		})
-		go func() {
-			libs, err := store.ListLibraries()
-			if err != nil {
-				log.Printf("startup library scan skipped: list libraries failed: %v", err)
-				return
-			}
-			for _, lib := range libs {
-				if !lib.Enabled || ctx.Err() != nil {
-					continue
-				}
-				log.Printf("Startup scan starting for library %q (id=%d)", lib.Name, lib.ID)
-				stats, err := scanner.ScanLibrary(ctx, store, lib, "ffprobe")
-				if err != nil {
-					log.Printf("Startup scan failed for library %q (id=%d): %v", lib.Name, lib.ID, err)
-					continue
-				}
-				queued, err := sched.EnqueueLibrary(lib)
-				if err != nil {
-					log.Printf("Startup enqueue failed for library %q (id=%d): %v", lib.Name, lib.ID, err)
-					continue
-				}
-				log.Printf("Startup scan complete for library %q (id=%d): scanned=%d, probed=%d, cached=%d, errors=%d, queued=%d",
-					lib.Name, lib.ID, stats.Scanned, stats.Probed, stats.Cached, stats.Errors, queued)
-			}
-		}()
 	}
+	apiSrv.StartStartupScans(ctx)
 	srvHandler := apiSrv.Handler()
 	srv := &http.Server{
 		Addr:              fmt.Sprintf(":%d", cfg.Port),

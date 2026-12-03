@@ -118,6 +118,34 @@ func (s *Server) startLibraryScan(lib db.Library) {
 	if s.store == nil || s.sched == nil || !lib.Enabled {
 		return
 	}
+	go s.runLibraryScanSync(context.Background(), lib)
+}
+
+// StartStartupScans resumes scanning and enqueuing for all enabled libraries in the background.
+func (s *Server) StartStartupScans(ctx context.Context) {
+	if s.store == nil || s.sched == nil {
+		return
+	}
+	go func() {
+		libs, err := s.store.ListLibraries()
+		if err != nil {
+			log.Printf("Startup library scan skipped: list libraries failed: %v", err)
+			return
+		}
+		for _, lib := range libs {
+			if !lib.Enabled || ctx.Err() != nil {
+				continue
+			}
+			s.runLibraryScanSync(ctx, lib)
+		}
+	}()
+}
+
+func (s *Server) runLibraryScanSync(ctx context.Context, lib db.Library) {
+	if s.store == nil || s.sched == nil || !lib.Enabled {
+		return
+	}
+	log.Printf("Library scan starting for %q (id=%d)", lib.Name, lib.ID)
 	s.scanMu.Lock()
 	s.scanState = ScanState{
 		Active:      true,
@@ -127,52 +155,63 @@ func (s *Server) startLibraryScan(lib db.Library) {
 	}
 	s.scanMu.Unlock()
 
-	go func() {
-		lastProbed := 0
-		queuedTotal := 0
-		stats, err := scanner.ScanLibraryWithProgress(context.Background(), s.store, lib, "ffprobe", func(p scanner.ScanProgress) {
-			if p.Probed > lastProbed {
-				lastProbed = p.Probed
-				if q, qErr := s.sched.EnqueueLibrary(lib); qErr == nil && q > 0 {
-					queuedTotal += q
-				}
+	queuedTotal := 0
+	// Enqueue any pending files already probed before a prior interruption right away.
+	if q, qErr := s.sched.EnqueueLibrary(lib); qErr == nil && q > 0 {
+		queuedTotal += q
+		s.scanMu.Lock()
+		s.scanState.Queued = queuedTotal
+		s.scanState.UpdatedAt = time.Now().UTC()
+		s.scanMu.Unlock()
+	}
+
+	lastProbed := 0
+	stats, err := scanner.ScanLibraryWithProgress(ctx, s.store, lib, "ffprobe", func(p scanner.ScanProgress) {
+		if p.Probed > lastProbed {
+			lastProbed = p.Probed
+			if q, qErr := s.sched.EnqueueLibrary(lib); qErr == nil && q > 0 {
+				queuedTotal += q
 			}
-			s.scanMu.Lock()
-			s.scanState.Scanned = p.Scanned
-			s.scanState.Total = p.Total
-			s.scanState.Probed = p.Probed
-			s.scanState.Cached = p.Cached
-			s.scanState.Errors = p.Errors
-			s.scanState.Queued = queuedTotal
-			s.scanState.CurrentFile = p.CurrentFile
-			s.scanState.UpdatedAt = time.Now().UTC()
-			s.scanMu.Unlock()
-		})
-		var errMsg string
-		if err != nil {
-			errMsg = err.Error()
-		} else if q, qErr := s.sched.EnqueueLibrary(lib); qErr != nil {
-			errMsg = qErr.Error()
-		} else {
-			queuedTotal += q
 		}
 		s.scanMu.Lock()
-		s.scanState = ScanState{
-			Active:      false,
-			Done:        true,
-			LibraryID:   lib.ID,
-			LibraryName: lib.Name,
-			Scanned:     stats.Scanned,
-			Total:       s.scanState.Total,
-			Probed:      stats.Probed,
-			Cached:      stats.Cached,
-			Errors:      stats.Errors,
-			Queued:      queuedTotal,
-			Error:       errMsg,
-			UpdatedAt:   time.Now().UTC(),
-		}
+		s.scanState.Scanned = p.Scanned
+		s.scanState.Total = p.Total
+		s.scanState.Probed = p.Probed
+		s.scanState.Cached = p.Cached
+		s.scanState.Errors = p.Errors
+		s.scanState.Queued = queuedTotal
+		s.scanState.CurrentFile = p.CurrentFile
+		s.scanState.UpdatedAt = time.Now().UTC()
 		s.scanMu.Unlock()
-	}()
+	})
+	var errMsg string
+	if err != nil {
+		errMsg = err.Error()
+		log.Printf("Library scan failed for %q (id=%d): %v", lib.Name, lib.ID, err)
+	} else if q, qErr := s.sched.EnqueueLibrary(lib); qErr != nil {
+		errMsg = qErr.Error()
+		log.Printf("Library enqueue failed for %q (id=%d): %v", lib.Name, lib.ID, qErr)
+	} else {
+		queuedTotal += q
+		log.Printf("Library scan complete for %q (id=%d): scanned=%d, probed=%d, cached=%d, errors=%d, queued=%d",
+			lib.Name, lib.ID, stats.Scanned, stats.Probed, stats.Cached, stats.Errors, queuedTotal)
+	}
+	s.scanMu.Lock()
+	s.scanState = ScanState{
+		Active:      false,
+		Done:        true,
+		LibraryID:   lib.ID,
+		LibraryName: lib.Name,
+		Scanned:     stats.Scanned,
+		Total:       s.scanState.Total,
+		Probed:      stats.Probed,
+		Cached:      stats.Cached,
+		Errors:      stats.Errors,
+		Queued:      queuedTotal,
+		Error:       errMsg,
+		UpdatedAt:   time.Now().UTC(),
+	}
+	s.scanMu.Unlock()
 }
 
 // New constructs a Server with all API routes and embedded SPA handler.

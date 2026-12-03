@@ -878,3 +878,73 @@ func TestBrowseFSAPI(t *testing.T) {
 		t.Fatalf("expected [Anime, Shows], got %+v", res.Entries)
 	}
 }
+
+func TestStartStartupScansResumesPendingFiles(t *testing.T) {
+	cfg := config.Config{
+		Port:      8484,
+		ConfigDir: t.TempDir(),
+		CacheDir:  t.TempDir(),
+		LogsDir:   t.TempDir(),
+	}
+	store, err := db.Open(filepath.Join(cfg.ConfigDir, "test.db"))
+	if err != nil {
+		t.Fatalf("db.Open: %v", err)
+	}
+	defer store.Close()
+
+	mediaDir := t.TempDir()
+	mediaFile := filepath.Join(mediaDir, "movie.mkv")
+	if err := os.WriteFile(mediaFile, []byte("not-a-real-mkv-but-cached"), 0o644); err != nil {
+		t.Fatalf("write media file: %v", err)
+	}
+	info, err := os.Stat(mediaFile)
+	if err != nil {
+		t.Fatalf("stat media file: %v", err)
+	}
+
+	prof, err := store.CreateProfile("HEVC", `{"container":{"mode":"any_of","target":"mkv"},"video":{"mode":"any_of","codecs":["hevc"],"quality_preset":"balanced"},"audio":{"mode":"any_of","codecs":["aac"],"max_channels":2},"subtitles":{"mode":"keep_all"}}`)
+	if err != nil {
+		t.Fatalf("CreateProfile: %v", err)
+	}
+	lib, err := store.CreateLibrary("Movies", []string{mediaDir}, prof.ID, true, false)
+	if err != nil {
+		t.Fatalf("CreateLibrary: %v", err)
+	}
+
+	// Simulate an interrupted scan: file was probed and saved as pending, but not yet queued.
+	probeJSON := `{"format":{"format_name":"matroska,webm","duration":"10.0"},"streams":[{"index":0,"codec_type":"video","codec_name":"h264","width":1920,"height":1080}]}`
+	if err := store.UpsertMediaFile(&db.MediaFile{
+		LibraryID:   lib.ID,
+		Path:        mediaFile,
+		SizeBytes:   info.Size(),
+		MtimeNS:     info.ModTime().UnixNano(),
+		FFprobeJSON: probeJSON,
+		Status:      db.FileStatusPending,
+	}); err != nil {
+		t.Fatalf("UpsertMediaFile: %v", err)
+	}
+
+	logStore, _ := logs.NewStore(cfg.LogsDir)
+	sched := scheduler.New(store, logStore, cfg, compiler.CPUProvider{}, "ffmpeg", "ffprobe")
+	srv := New(cfg, store, logStore, sched, compiler.CPUProvider{})
+
+	srv.StartStartupScans(context.Background())
+
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		jobs, jErr := store.ListJobsByStatus(db.JobStatusQueued, 10)
+		srv.scanMu.RLock()
+		done := srv.scanState.Done
+		queuedCount := srv.scanState.Queued
+		srv.scanMu.RUnlock()
+		if jErr == nil && len(jobs) == 1 && done && queuedCount == 1 {
+			return
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	jobs, _ := store.ListJobsByStatus(db.JobStatusQueued, 10)
+	srv.scanMu.RLock()
+	state := srv.scanState
+	srv.scanMu.RUnlock()
+	t.Fatalf("expected startup scan to resume pending file into queue; jobs=%d scanState=%+v", len(jobs), state)
+}
