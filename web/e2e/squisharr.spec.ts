@@ -438,4 +438,47 @@ test.describe('Squisharr Web UI', () => {
 
     expect(errors).toEqual([]);
   });
+
+  test('Active Jobs header shows Intelligent hardware queuing switch with tooltip and toggles state', async ({ page }) => {
+    const errors = trackErrors(page);
+    let iqEnabled = true;
+
+    await page.route('**/api/workers', async (route) => {
+      if (route.request().method() === 'GET') {
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({ gpu: 1, cpu: 1, io: 1, paused: false, intelligent_queuing: iqEnabled }),
+        });
+        return;
+      }
+      await route.continue();
+    });
+
+    await page.route('**/api/workers/intelligent-queuing', async (route) => {
+      const payload = route.request().postDataJSON() as { enabled: boolean };
+      iqEnabled = payload.enabled;
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ gpu: 1, cpu: 1, io: 1, paused: false, intelligent_queuing: iqEnabled }),
+      });
+    });
+
+    await page.goto('/');
+    const iqSwitch = page.getByRole('switch', { name: 'Intelligent hardware queuing' });
+    await expect(iqSwitch).toBeVisible();
+    await expect(iqSwitch).toHaveAttribute('aria-checked', 'true');
+
+    const labelWithTooltip = iqSwitch.locator('xpath=ancestor::label');
+    await expect(labelWithTooltip).toHaveAttribute(
+      'title',
+      'Intelligent hardware queuing assesses which types of workers (CPU, GPU, or IO) can handle more work and assigns jobs to make use of all your hardware, churning through your library faster than traditional queuing.',
+    );
+
+    await iqSwitch.click();
+    await expect(iqSwitch).toHaveAttribute('aria-checked', 'false');
+
+    expect(errors).toEqual([]);
+  });
 });

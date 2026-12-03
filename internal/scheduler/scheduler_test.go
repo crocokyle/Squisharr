@@ -489,3 +489,61 @@ func TestBuildBottleneckContextFromTracker(t *testing.T) {
 		t.Fatalf("expected remote-2 BottleneckContext to be empty, got %+v", remoteCtx)
 	}
 }
+
+func TestAssessHardwareLimits(t *testing.T) {
+	base := WorkerCounts{GPU: 1, CPU: 1, IO: 1}
+
+	// Headroom available across GPU/CPU/I/O: each scales up by 1 within caps.
+	hrIdle := NodeHeadroom{
+		CPUPercent:     25,
+		GPUPercent:     30,
+		EncoderPercent: 20,
+		IOWaitPercent:  5,
+		HasNVENC:       true,
+	}
+	scaled := AssessHardwareLimits(base, hrIdle, BottleneckContext{})
+	if scaled.GPU != 2 || scaled.CPU != 2 || scaled.IO != 2 {
+		t.Fatalf("expected scaled limits {2,2,2}, got %+v", scaled)
+	}
+
+	// When I/O-bound, neither GPU nor I/O should scale up, while idle CPU can still scale.
+	scaledIO := AssessHardwareLimits(base, hrIdle, BottleneckContext{HasIOBound: true})
+	if scaledIO.GPU != 1 || scaledIO.IO != 1 || scaledIO.CPU != 2 {
+		t.Fatalf("expected IO-bound limits {1,2,1}, got %+v", scaledIO)
+	}
+
+	// High utilization blocks scaling.
+	hrBusy := NodeHeadroom{
+		CPUPercent:     85,
+		GPUPercent:     90,
+		EncoderPercent: 80,
+		IOWaitPercent:  35,
+		HasNVENC:       true,
+	}
+	unscaled := AssessHardwareLimits(base, hrBusy, BottleneckContext{})
+	if unscaled != base {
+		t.Fatalf("expected unscaled base %+v under high utilization, got %+v", base, unscaled)
+	}
+}
+
+func TestIntelligentQueuingToggle(t *testing.T) {
+	cfg := config.Config{ConfigDir: t.TempDir(), CacheDir: t.TempDir()}
+	store, err := db.Open(filepath.Join(cfg.ConfigDir, "test.db"))
+	if err != nil {
+		t.Fatalf("db.Open: %v", err)
+	}
+	defer store.Close()
+
+	sched := New(store, nil, cfg, compiler.CPUProvider{}, "ffmpeg", "ffprobe")
+	if !sched.GetIntelligentQueuing() {
+		t.Fatal("expected intelligent queuing enabled by default")
+	}
+	sched.SetIntelligentQueuing(false)
+	if sched.GetIntelligentQueuing() {
+		t.Fatal("expected intelligent queuing disabled after SetIntelligentQueuing(false)")
+	}
+	sched.SetIntelligentQueuing(true)
+	if !sched.GetIntelligentQueuing() {
+		t.Fatal("expected intelligent queuing re-enabled after SetIntelligentQueuing(true)")
+	}
+}

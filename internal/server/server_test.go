@@ -559,3 +559,61 @@ func TestLibraryChangesTriggerWatcherSyncCallback(t *testing.T) {
 		t.Fatalf("expected 200 and syncCount=3, got code=%d syncCount=%d", recDel.Code, syncCount)
 	}
 }
+
+func TestIntelligentQueuingAPI(t *testing.T) {
+	cfg := config.Config{
+		Port:        8484,
+		ConfigDir:   t.TempDir(),
+		CacheDir:    t.TempDir(),
+		LogsDir:     t.TempDir(),
+		AuthEnabled: false,
+	}
+	store, err := db.Open(filepath.Join(cfg.ConfigDir, "test.db"))
+	if err != nil {
+		t.Fatalf("db.Open: %v", err)
+	}
+	defer store.Close()
+
+	logStore, _ := logs.NewStore(cfg.LogsDir)
+	sched := scheduler.New(store, logStore, cfg, compiler.CPUProvider{}, "ffmpeg", "ffprobe")
+	srv := New(cfg, store, logStore, sched, compiler.CPUProvider{})
+	handler := srv.Handler()
+
+	// Default should be enabled.
+	recGet := httptest.NewRecorder()
+	handler.ServeHTTP(recGet, httptest.NewRequest(http.MethodGet, "/api/workers", nil))
+	if recGet.Code != http.StatusOK {
+		t.Fatalf("GET /api/workers status=%d", recGet.Code)
+	}
+	var got struct {
+		IntelligentQueuing bool `json:"intelligent_queuing"`
+	}
+	if err := json.Unmarshal(recGet.Body.Bytes(), &got); err != nil {
+		t.Fatalf("decode GET /api/workers: %v", err)
+	}
+	if !got.IntelligentQueuing {
+		t.Fatal("expected intelligent_queuing=true by default")
+	}
+
+	// Disable via POST /api/workers/intelligent-queuing and verify persistence in app_settings.
+	body, _ := json.Marshal(map[string]bool{"enabled": false})
+	recPost := httptest.NewRecorder()
+	handler.ServeHTTP(recPost, httptest.NewRequest(http.MethodPost, "/api/workers/intelligent-queuing", bytes.NewReader(body)))
+	if recPost.Code != http.StatusOK {
+		t.Fatalf("POST /api/workers/intelligent-queuing status=%d", recPost.Code)
+	}
+	_ = json.Unmarshal(recPost.Body.Bytes(), &got)
+	if got.IntelligentQueuing || sched.GetIntelligentQueuing() {
+		t.Fatal("expected intelligent_queuing=false after toggle")
+	}
+	if val, err := store.GetAppSetting("intelligent_queuing"); err != nil || val != "false" {
+		t.Fatalf("expected persisted app_setting 'false', got %q (err=%v)", val, err)
+	}
+
+	// New server instance should restore persisted false state.
+	sched2 := scheduler.New(store, logStore, cfg, compiler.CPUProvider{}, "ffmpeg", "ffprobe")
+	_ = New(cfg, store, logStore, sched2, compiler.CPUProvider{})
+	if sched2.GetIntelligentQueuing() {
+		t.Fatal("expected new Server to load persisted intelligent_queuing=false")
+	}
+}

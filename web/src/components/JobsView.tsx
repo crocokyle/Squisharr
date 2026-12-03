@@ -644,11 +644,21 @@ export function ActiveJobsCard({
 }) {
   const [nodes, setNodes] = useState<RemoteNode[]>([]);
   const [selectedNode, setSelectedNode] = useState<string>('all');
+  const [intelligentQueuing, setIntelligentQueuing] = useState<boolean>(true);
+  const [togglingIQ, setTogglingIQ] = useState<boolean>(false);
 
   useEffect(() => {
     if (mode === 'test') return;
     const loadNodes = () => api.listNodes().then(setNodes).catch(() => {});
     loadNodes();
+    api
+      .getWorkers('live')
+      .then((w) => {
+        if (typeof w.intelligent_queuing === 'boolean') {
+          setIntelligentQueuing(w.intelligent_queuing);
+        }
+      })
+      .catch(() => {});
     const t = setInterval(loadNodes, 5000);
     return () => clearInterval(t);
   }, [mode]);
@@ -667,9 +677,52 @@ export function ActiveJobsCard({
   return (
     <div className="rounded-xl border border-neutral-800/80 bg-neutral-950 overflow-hidden">
       <div className="grid grid-cols-1 items-center gap-3 border-b border-neutral-800/80 px-5 py-3.5 sm:grid-cols-3">
-        <h2 className="text-sm font-semibold uppercase tracking-wider text-neutral-300">
-          {mode === 'test' ? 'Active Test Jobs' : 'Active Jobs'}
-        </h2>
+        <div className="flex flex-wrap items-center gap-3">
+          <h2 className="text-sm font-semibold uppercase tracking-wider text-neutral-300">
+            {mode === 'test' ? 'Active Test Jobs' : 'Active Jobs'}
+          </h2>
+          {mode === 'live' && (
+            <label
+              className="inline-flex cursor-pointer items-center gap-2 text-xs text-neutral-300 select-none"
+              title="Intelligent hardware queuing assesses which types of workers (CPU, GPU, or IO) can handle more work and assigns jobs to make use of all your hardware, churning through your library faster than traditional queuing."
+            >
+              <button
+                type="button"
+                role="switch"
+                aria-checked={intelligentQueuing}
+                aria-label="Intelligent hardware queuing"
+                disabled={togglingIQ}
+                onClick={async () => {
+                  const next = !intelligentQueuing;
+                  setIntelligentQueuing(next);
+                  setTogglingIQ(true);
+                  try {
+                    const res = await api.setIntelligentQueuing(next);
+                    if (typeof res.intelligent_queuing === 'boolean') {
+                      setIntelligentQueuing(res.intelligent_queuing);
+                    }
+                  } catch {
+                    setIntelligentQueuing(!next);
+                  } finally {
+                    setTogglingIQ(false);
+                  }
+                }}
+                className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors ${
+                  intelligentQueuing
+                    ? 'border-emerald-500/60 bg-emerald-600'
+                    : 'border-neutral-700 bg-neutral-800'
+                } disabled:opacity-50`}
+              >
+                <span
+                  className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white transition-transform ${
+                    intelligentQueuing ? 'translate-x-4' : 'translate-x-0.5'
+                  }`}
+                />
+              </button>
+              <span className="text-neutral-400">Intelligent hardware queuing</span>
+            </label>
+          )}
+        </div>
         <div className="flex justify-center">
           <div className="inline-flex rounded-lg border border-neutral-800 bg-black p-0.5 text-xs">
             {nodeTabs.map((t) => (

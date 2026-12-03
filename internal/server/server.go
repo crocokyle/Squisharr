@@ -113,6 +113,9 @@ func New(cfg config.Config, store *db.DB, logStore *logs.Store, sched *scheduler
 			if ci, err := store.GetAppSetting("local_cache_input"); err == nil && ci == "true" {
 				sched.SetCacheInput(true)
 			}
+			if iq, err := store.GetAppSetting("intelligent_queuing"); err == nil && iq == "false" {
+				sched.SetIntelligentQueuing(false)
+			}
 		}
 	}
 	srv := &Server{
@@ -160,6 +163,7 @@ func (s *Server) Handler() http.Handler {
 	api.HandleFunc("GET /api/workers", s.handleGetWorkers)
 	api.HandleFunc("PUT /api/workers", s.handleSetWorkers)
 	api.HandleFunc("POST /api/workers/paused", s.handleSetWorkersPaused)
+	api.HandleFunc("POST /api/workers/intelligent-queuing", s.handleSetIntelligentQueuing)
 	api.HandleFunc("GET /api/dashboard/stats", s.handleDashboardStatsForMode(false))
 
 	api.HandleFunc("GET /api/jobs/queue", s.handleJobsByStatus(db.JobStatusQueued, false))
@@ -502,10 +506,11 @@ func (s *Server) handleGetWorkers(w http.ResponseWriter, r *http.Request) {
 		paused = false
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"gpu":    c.GPU,
-		"cpu":    c.CPU,
-		"io":     c.IO,
-		"paused": paused,
+		"gpu":                 c.GPU,
+		"cpu":                 c.CPU,
+		"io":                  c.IO,
+		"paused":              paused,
+		"intelligent_queuing": s.sched.GetIntelligentQueuing(),
 	})
 }
 
@@ -530,6 +535,25 @@ func (s *Server) handleSetWorkersPaused(w http.ResponseWriter, r *http.Request) 
 	s.sched.SetPaused(req.Paused)
 	if s.hub != nil {
 		s.hub.SetAllNodesPaused(req.Paused)
+	}
+	s.handleGetWorkers(w, r)
+}
+
+func (s *Server) handleSetIntelligentQueuing(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Enabled bool `json:"enabled"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json"})
+		return
+	}
+	s.sched.SetIntelligentQueuing(req.Enabled)
+	if s.store != nil {
+		val := "false"
+		if req.Enabled {
+			val = "true"
+		}
+		_ = s.store.SetAppSetting("intelligent_queuing", val)
 	}
 	s.handleGetWorkers(w, r)
 }

@@ -42,12 +42,14 @@ type Scheduler struct {
 	ffmpegPath  string
 	ffprobePath string
 
-	mu            sync.RWMutex
-	counts        WorkerCounts
-	paused        bool
-	localCacheDir string
-	cacheInput    bool
-	cancelMu      sync.Mutex
+	mu                 sync.RWMutex
+	counts             WorkerCounts
+	paused             bool
+	localCacheDir      string
+	cacheInput         bool
+	intelligentQueuing bool
+	cpuSampler         metrics.CPUSampler
+	cancelMu           sync.Mutex
 	activeCancels map[string]context.CancelFunc
 	claimMu       sync.Mutex
 	liveLogMu     sync.RWMutex
@@ -72,18 +74,19 @@ func New(store *db.DB, logStore *logs.Store, cfg config.Config, encoder compiler
 		}
 	}
 	return &Scheduler{
-		store:         store,
-		logStore:      logStore,
-		cfg:           cfg,
-		encoder:       encoder,
-		Tracker:       progress.NewTracker(),
-		ffmpegPath:    ffmpegPath,
-		ffprobePath:   ffprobePath,
-		counts:        counts,
-		paused:        true,
-		localCacheDir: cfg.CacheDir,
-		activeCancels: make(map[string]context.CancelFunc),
-		liveLogs:      make(map[string]string),
+		store:              store,
+		logStore:           logStore,
+		cfg:                cfg,
+		encoder:            encoder,
+		Tracker:            progress.NewTracker(),
+		ffmpegPath:         ffmpegPath,
+		ffprobePath:        ffprobePath,
+		counts:             counts,
+		paused:             true,
+		localCacheDir:      cfg.CacheDir,
+		intelligentQueuing: true,
+		activeCancels:      make(map[string]context.CancelFunc),
+		liveLogs:           make(map[string]string),
 	}
 }
 
@@ -198,6 +201,51 @@ func (s *Scheduler) SetCacheInput(enabled bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.cacheInput = enabled
+}
+
+// GetIntelligentQueuing returns whether intelligent hardware-aware queuing is enabled.
+func (s *Scheduler) GetIntelligentQueuing() bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.intelligentQueuing
+}
+
+// SetIntelligentQueuing enables or disables intelligent hardware-aware queuing.
+func (s *Scheduler) SetIntelligentQueuing(enabled bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.intelligentQueuing = enabled
+}
+
+// NodeHeadroom captures live hardware utilization percentages on a node.
+type NodeHeadroom struct {
+	CPUPercent     float64
+	EncoderPercent float64
+	GPUPercent     float64
+	IOWaitPercent  float64
+	HasNVENC       bool
+}
+
+// AssessHardwareLimits dynamically scales worker concurrency up within safe bounds
+// when intelligent hardware queuing detects idle CPU, GPU/Encoder, or I/O headroom.
+func AssessHardwareLimits(base WorkerCounts, hr NodeHeadroom, bn BottleneckContext) WorkerCounts {
+	out := base
+	if hr.HasNVENC && base.GPU > 0 && hr.EncoderPercent < 65 && hr.GPUPercent < 75 && !bn.HasGPUBound && !bn.HasIOBound {
+		if out.GPU < 3 {
+			out.GPU = min(3, base.GPU+1)
+		}
+	}
+	if base.CPU > 0 && hr.CPUPercent < 65 && !bn.HasCPUBound {
+		if out.CPU < 4 {
+			out.CPU = min(4, base.CPU+1)
+		}
+	}
+	if base.IO > 0 && hr.IOWaitPercent < 20 && !bn.HasIOBound {
+		if out.IO < 4 {
+			out.IO = min(4, base.IO+1)
+		}
+	}
+	return out
 }
 
 // RecoverOnStartup marks interrupted running jobs as failed and purges orphaned cache temp files.
@@ -606,9 +654,24 @@ func (s *Scheduler) Start(ctx context.Context) {
 			if err != nil || len(queued) == 0 {
 				continue
 			}
-			bnCtx := s.buildBottleneckContext("local")
-			queued = prioritizeQueuedJobs(queued, bnCtx)
+			smart := s.GetIntelligentQueuing()
 			limits := s.GetWorkerCounts()
+			var bnCtx BottleneckContext
+			var localHR NodeHeadroom
+			if smart {
+				bnCtx = s.buildBottleneckContext("local")
+				queued = prioritizeQueuedJobs(queued, bnCtx)
+				cpuPct, ioWaitPct := s.cpuSampler.SampleBreakdown()
+				gpu := metrics.SampleGPU()
+				localHR = NodeHeadroom{
+					CPUPercent:     cpuPct,
+					EncoderPercent: gpu.Encoder,
+					GPUPercent:     gpu.GPU,
+					IOWaitPercent:  ioWaitPct,
+					HasNVENC:       s.encoder != nil && s.encoder.Name() == "nvenc",
+				}
+				limits = AssessHardwareLimits(limits, localHR, bnCtx)
+			}
 
 			tryDispatch := func(j db.Job, slotType db.WorkerType, forceCPU bool) bool {
 				if !pool.tryAcquire(j.ID, slotType, limits) {
@@ -669,7 +732,15 @@ func (s *Scheduler) Start(ctx context.Context) {
 				}
 				j := queued[i]
 				schedSpec := s.loadProfileScheduling(j.LibraryID)
-				if slot, forceCPU, ok := PickOverflowSlot(j.WorkerType, schedSpec, hasNativeQueued[db.WorkerCPU], hasNativeQueued[db.WorkerGPU]); ok && allowOverflowForBottleneck(slot, bnCtx) {
+				if smart {
+					if localHR.CPUPercent < 65 && !bnCtx.HasCPUBound {
+						schedSpec.AllowCPUForGPU = true
+					}
+					if localHR.HasNVENC && localHR.EncoderPercent < 65 && !bnCtx.HasGPUBound {
+						schedSpec.AllowGPUForCPU = true
+					}
+				}
+				if slot, forceCPU, ok := PickOverflowSlot(j.WorkerType, schedSpec, hasNativeQueued[db.WorkerCPU], hasNativeQueued[db.WorkerGPU]); ok && (!smart || allowOverflowForBottleneck(slot, bnCtx)) {
 					tryDispatch(j, slot, forceCPU)
 				}
 			}
@@ -873,8 +944,12 @@ func (s *Scheduler) ClaimRemoteJob(_ context.Context, req *nodegrpc.ClaimJobRequ
 	if err != nil || len(queued) == 0 {
 		return &nodegrpc.ClaimJobResponse{HasJob: false}, nil
 	}
-	bnCtx := s.buildBottleneckContext(req.NodeID)
-	queued = prioritizeQueuedJobs(queued, bnCtx)
+	smart := s.GetIntelligentQueuing()
+	var bnCtx BottleneckContext
+	if smart {
+		bnCtx = s.buildBottleneckContext(req.NodeID)
+		queued = prioritizeQueuedJobs(queued, bnCtx)
+	}
 
 	slotAvailable := func(slot db.WorkerType) bool {
 		if slot == db.WorkerGPU && !req.HasNVENC {
@@ -934,7 +1009,15 @@ func (s *Scheduler) ClaimRemoteJob(_ context.Context, req *nodegrpc.ClaimJobRequ
 	// Pass 2: Lookahead overflow backfill so idle remote CPU/GPU slots stay saturated.
 	for i := range queued {
 		schedSpec := s.loadProfileScheduling(queued[i].LibraryID)
-		if slot, forceCPU, ok := PickOverflowSlot(queued[i].WorkerType, schedSpec, hasNativeQueued[db.WorkerCPU], hasNativeQueued[db.WorkerGPU]); ok && allowOverflowForBottleneck(slot, bnCtx) {
+		if smart {
+			if !bnCtx.HasCPUBound {
+				schedSpec.AllowCPUForGPU = true
+			}
+			if req.HasNVENC && !bnCtx.HasGPUBound {
+				schedSpec.AllowGPUForCPU = true
+			}
+		}
+		if slot, forceCPU, ok := PickOverflowSlot(queued[i].WorkerType, schedSpec, hasNativeQueued[db.WorkerCPU], hasNativeQueued[db.WorkerGPU]); ok && (!smart || allowOverflowForBottleneck(slot, bnCtx)) {
 			if resp, claimed := claimWithSlot(queued[i], slot, forceCPU); claimed {
 				return resp, nil
 			}

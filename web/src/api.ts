@@ -9,6 +9,7 @@ export interface WorkerCounts {
   cpu: number;
   io: number;
   paused?: boolean;
+  intelligent_queuing?: boolean;
 }
 
 export interface Job {
@@ -136,6 +137,11 @@ export const api = {
     req<WorkerCounts>(mode === 'test' ? '/api/test-mode/workers/paused' : '/api/workers/paused', {
       method: 'POST',
       body: JSON.stringify({ paused }),
+    }),
+  setIntelligentQueuing: (enabled: boolean) =>
+    req<WorkerCounts>('/api/workers/intelligent-queuing', {
+      method: 'POST',
+      body: JSON.stringify({ enabled }),
     }),
   jobsByTab: (tab: 'queue' | 'active' | 'success' | 'failures', mode: 'live' | 'test' = 'live') =>
     req<EnrichedJob[]>(mode === 'test' ? `/api/test-mode/jobs/${tab}` : `/api/jobs/${tab}`),
