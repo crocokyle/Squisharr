@@ -101,17 +101,11 @@ export default function App() {
               onClick={() => setPaused(false)}
               className={`inline-flex items-center gap-2 rounded-lg px-4 py-2 text-sm font-semibold transition-all ${
                 !workersPaused
-                  ? 'bg-emerald-500 text-black'
+                  ? 'animate-pulse bg-emerald-500 text-black'
                   : 'text-neutral-400 hover:bg-neutral-900 hover:text-neutral-200'
               }`}
             >
-              {!workersPaused && (
-                <span className="relative flex h-2 w-2">
-                  <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-black/60 opacity-75" />
-                  <span className="relative inline-flex h-2 w-2 rounded-full bg-black" />
-                </span>
-              )}
-              <Play className="h-4 w-4 fill-current" /> Running
+              <Play className="h-4 w-4 fill-current" /> Run
             </button>
             <button
               onClick={() => setPaused(true)}
@@ -121,7 +115,7 @@ export default function App() {
                   : 'text-neutral-400 hover:bg-neutral-900 hover:text-neutral-200'
               }`}
             >
-              <Pause className="h-4 w-4 fill-current" /> Paused
+              <Pause className="h-4 w-4 fill-current" /> Pause
             </button>
           </div>
 
