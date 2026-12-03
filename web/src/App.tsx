@@ -1,13 +1,13 @@
 import { useEffect, useState } from 'react';
-import { Activity, CheckCircle2, AlertCircle, Clock, Sliders, LogOut, Lock, FlaskConical } from 'lucide-react';
+import { Activity, Sliders, LogOut, Lock, FlaskConical } from 'lucide-react';
 import { api, AuthStatus } from './api';
 import { Dashboard } from './components/Dashboard';
-import { JobsView } from './components/JobsView';
+import { ActiveJobsCard, JobTabsCard } from './components/JobsView';
 import { SetupWizard } from './components/SetupWizard';
 import { TestMode } from './components/TestMode';
 import { HistoryDrawer } from './components/HistoryDrawer';
 
-type NavTab = 'dashboard' | 'queue' | 'active' | 'success' | 'failures' | 'setup' | 'test';
+type NavTab = 'dashboard' | 'setup' | 'test';
 
 export default function App() {
   const [auth, setAuth] = useState<AuthStatus | null>(null);
@@ -69,13 +69,11 @@ export default function App() {
 
   const navItems: { id: NavTab; label: string; icon: typeof Activity }[] = [
     { id: 'dashboard', label: 'Dashboard', icon: Activity },
-    { id: 'queue', label: 'Queue', icon: Clock },
-    { id: 'active', label: 'Active', icon: Activity },
-    { id: 'success', label: 'Success', icon: CheckCircle2 },
-    { id: 'failures', label: 'Failures', icon: AlertCircle },
     { id: 'setup', label: 'Libraries & Profiles', icon: Sliders },
     { id: 'test', label: 'Test Mode', icon: FlaskConical },
   ];
+
+  const openHistory = (id: number, path: string) => setHistoryTarget({ id, path });
 
   return (
     <div className="min-h-screen bg-black text-neutral-100">
@@ -87,7 +85,7 @@ export default function App() {
             </div>
             <div>
               <h1 className="text-base font-bold tracking-tight text-white">Squisharr</h1>
-              <p className="text-[11px] text-slate-400">Declarative Media Transcoder</p>
+              <p className="text-[11px] text-neutral-400">Declarative Media Transcoder</p>
             </div>
           </div>
 
@@ -109,7 +107,7 @@ export default function App() {
             {auth?.enabled && (
               <button
                 onClick={() => api.logout().then(checkAuth)}
-                className="ml-2 inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs text-slate-400 hover:bg-slate-800 hover:text-white"
+                className="ml-2 inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs text-neutral-400 hover:bg-neutral-900 hover:text-white"
               >
                 <LogOut className="h-3.5 w-3.5" /> Logout
               </button>
@@ -119,12 +117,12 @@ export default function App() {
       </header>
 
       <main className="mx-auto max-w-7xl px-6 py-6">
-        {tab === 'dashboard' && <Dashboard />}
-        {(tab === 'queue' || tab === 'active' || tab === 'success' || tab === 'failures') && (
-          <JobsView
-            tab={tab}
-            onOpenHistory={(id, path) => setHistoryTarget({ id, path })}
-          />
+        {tab === 'dashboard' && (
+          <div className="space-y-6">
+            <Dashboard />
+            <ActiveJobsCard onOpenHistory={openHistory} />
+            <JobTabsCard onOpenHistory={openHistory} />
+          </div>
         )}
         {tab === 'setup' && <SetupWizard />}
         {tab === 'test' && <TestMode />}
