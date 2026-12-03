@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/crocokyle/Squisharr/internal/compiler"
+	"github.com/crocokyle/Squisharr/internal/metrics"
 	"github.com/crocokyle/Squisharr/internal/nodegrpc"
 	"github.com/crocokyle/Squisharr/internal/progress"
 	"google.golang.org/grpc"
@@ -89,6 +90,9 @@ func main() {
 	}
 	log.Printf("Squisharr node %q registered with %s (cpu=%d, nvenc=%v)", nodeID, serverAddr, runtime.NumCPU(), hasNVENC)
 
+	var cpuSampler metrics.CPUSampler
+	cpuSampler.Sample()
+
 	var activeMu sync.Mutex
 	activeJobIDs := map[string]string{}
 	activeByType := map[string]int{}
@@ -121,6 +125,8 @@ func main() {
 			if err := conn.Invoke(ctx, "/"+nodegrpc.ServiceName+"/Heartbeat", &nodegrpc.HeartbeatRequest{
 				NodeID:       nodeID,
 				ActiveJobIDs: ids,
+				CPUPercent:   cpuSampler.Sample(),
+				GPUPercent:   metrics.GPUPercent(),
 			}, &hbResp); err != nil {
 				log.Printf("heartbeat warning: %v", err)
 				if status.Code(err) == codes.NotFound {

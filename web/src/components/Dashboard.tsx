@@ -9,8 +9,10 @@ import {
   CartesianGrid,
 } from 'recharts';
 import { Cpu, HardDrive, Zap, Minus, Plus, Clock, Database, Server } from 'lucide-react';
-import { api, DashboardStats, formatBytes, formatDurationSec, RemoteNode, WorkerCounts } from '../api';
+import { api, DashboardStats, formatBytes, formatDurationSec, NodeUtilizationResponse, RemoteNode, WorkerCounts } from '../api';
 import { RunPauseControl } from './RunPauseControl';
+
+const NODE_COLORS = ['#38bdf8', '#34d399', '#fbbf24', '#f472b6', '#a78bfa', '#fb7185'];
 
 interface DashboardProps {
   mode?: 'live' | 'test';
@@ -25,6 +27,7 @@ export function Dashboard({ mode = 'live', refreshKey = 0, onStats, onNodesChang
   const [stats, setStats] = useState<DashboardStats | null>(null);
   const [nodes, setNodes] = useState<RemoteNode[]>([]);
   const [cacheDrafts, setCacheDrafts] = useState<Record<string, string>>({});
+  const [util, setUtil] = useState<NodeUtilizationResponse>({ nodes: [], series: [] });
 
   const load = () => {
     api.dashboardStats(granularity, mode)
@@ -38,6 +41,7 @@ export function Dashboard({ mode = 'live', refreshKey = 0, onStats, onNodesChang
         setNodes(list);
         onNodesChange?.(list);
       }).catch(() => {});
+      api.nodesUtilization().then(setUtil).catch(() => {});
     }
   };
 
@@ -206,57 +210,120 @@ export function Dashboard({ mode = 'live', refreshKey = 0, onStats, onNodesChang
         </div>
       )}
 
-      <div className="rounded-xl border border-neutral-800/80 bg-neutral-950 p-5">
-        <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h2 className="text-base font-semibold text-white">Transcode Throughput</h2>
-            <p className="text-xs text-neutral-400">Completed files and storage space saved over time</p>
-          </div>
-          <div className="flex items-center gap-3">
-            <label htmlFor={`overlay-saved-${mode}`} className="flex items-center gap-2 text-xs text-neutral-300">
-              <input
-                id={`overlay-saved-${mode}`}
-                name={`overlay-saved-${mode}`}
-                type="checkbox"
-                checked={showSavedGB}
-                onChange={(e) => setShowSavedGB(e.target.checked)}
-                className="rounded border-neutral-700 bg-black"
-              />
-              Overlay Space Saved (GB)
-            </label>
-            <div className="inline-flex rounded-lg border border-neutral-800 bg-black p-0.5 text-xs">
-              {(['minute', 'hourly', 'daily', 'weekly'] as const).map((g) => (
-                <button
-                  key={g}
-                  onClick={() => setGranularity(g)}
-                  className={`rounded-md px-2.5 py-1 capitalize ${
-                    granularity === g ? 'bg-sky-500/20 text-sky-300' : 'text-slate-400 hover:text-slate-200'
-                  }`}
-                >
-                  {g}
-                </button>
-              ))}
+      <div className={mode === 'live' ? 'grid gap-4 lg:grid-cols-2' : ''}>
+        <div className="rounded-xl border border-neutral-800/80 bg-neutral-950 p-5">
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="text-base font-semibold text-white">Transcode Throughput</h2>
+              <p className="text-xs text-neutral-400">Completed files and storage space saved over time</p>
             </div>
+            <div className="flex items-center gap-3">
+              <label htmlFor={`overlay-saved-${mode}`} className="flex items-center gap-2 text-xs text-neutral-300">
+                <input
+                  id={`overlay-saved-${mode}`}
+                  name={`overlay-saved-${mode}`}
+                  type="checkbox"
+                  checked={showSavedGB}
+                  onChange={(e) => setShowSavedGB(e.target.checked)}
+                  className="rounded border-neutral-700 bg-black"
+                />
+                Overlay Space Saved (GB)
+              </label>
+              <div className="inline-flex rounded-lg border border-neutral-800 bg-black p-0.5 text-xs">
+                {(['minute', 'hourly', 'daily', 'weekly'] as const).map((g) => (
+                  <button
+                    key={g}
+                    onClick={() => setGranularity(g)}
+                    className={`rounded-md px-2.5 py-1 capitalize ${
+                      granularity === g ? 'bg-sky-500/20 text-sky-300' : 'text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    {g}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+
+          <div className="h-64 w-full">
+            <ResponsiveContainer width="100%" height="100%">
+              <LineChart data={stats?.throughput ?? []}>
+                <CartesianGrid strokeDasharray="3 3" stroke="#171717" />
+                <XAxis dataKey="bucket" stroke="#737373" fontSize={12} />
+                <YAxis yAxisId="left" stroke="#38bdf8" fontSize={12} />
+                {showSavedGB && <YAxis yAxisId="right" orientation="right" stroke="#34d399" fontSize={12} />}
+                <Tooltip
+                  contentStyle={{ backgroundColor: '#000000', borderColor: '#262626', fontSize: '12px' }}
+                />
+                <Line yAxisId="left" type="monotone" dataKey="count" name="Transcodes" stroke="#38bdf8" strokeWidth={2} dot={false} />
+                {showSavedGB && (
+                  <Line yAxisId="right" type="monotone" dataKey="saved_gb" name="Saved (GB)" stroke="#34d399" strokeWidth={2} dot={false} />
+                )}
+              </LineChart>
+            </ResponsiveContainer>
           </div>
         </div>
 
-        <div className="h-64 w-full">
-          <ResponsiveContainer width="100%" height="100%">
-            <LineChart data={stats?.throughput ?? []}>
-              <CartesianGrid strokeDasharray="3 3" stroke="#171717" />
-              <XAxis dataKey="bucket" stroke="#737373" fontSize={12} />
-              <YAxis yAxisId="left" stroke="#38bdf8" fontSize={12} />
-              {showSavedGB && <YAxis yAxisId="right" orientation="right" stroke="#34d399" fontSize={12} />}
-              <Tooltip
-                contentStyle={{ backgroundColor: '#000000', borderColor: '#262626', fontSize: '12px' }}
-              />
-              <Line yAxisId="left" type="monotone" dataKey="count" name="Transcodes" stroke="#38bdf8" strokeWidth={2} dot={false} />
-              {showSavedGB && (
-                <Line yAxisId="right" type="monotone" dataKey="saved_gb" name="Saved (GB)" stroke="#34d399" strokeWidth={2} dot={false} />
-              )}
-            </LineChart>
-          </ResponsiveContainer>
-        </div>
+        {mode === 'live' && (
+          <div className="rounded-xl border border-neutral-800/80 bg-neutral-950 p-5">
+            <div className="mb-4 flex flex-wrap items-start justify-between gap-3">
+              <div>
+                <h2 className="text-base font-semibold text-white">Node CPU &amp; GPU Utilization</h2>
+                <p className="text-xs text-neutral-400">Solid = CPU % · Dashed = GPU %</p>
+              </div>
+              <div className="flex flex-wrap items-center gap-3 text-xs">
+                {util.nodes.map((n, idx) => {
+                  const color = NODE_COLORS[idx % NODE_COLORS.length];
+                  return (
+                    <span key={n.node_id} className="inline-flex items-center gap-1.5 text-neutral-300">
+                      <span className="h-2.5 w-2.5 rounded-full" style={{ backgroundColor: color }} />
+                      {n.label}
+                    </span>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="h-64 w-full">
+              <ResponsiveContainer width="100%" height="100%">
+                <LineChart data={util.series}>
+                  <CartesianGrid strokeDasharray="3 3" stroke="#171717" />
+                  <XAxis dataKey="bucket" stroke="#737373" fontSize={12} />
+                  <YAxis domain={[0, 100]} stroke="#737373" fontSize={12} unit="%" />
+                  <Tooltip
+                    contentStyle={{ backgroundColor: '#000000', borderColor: '#262626', fontSize: '12px' }}
+                  />
+                  {util.nodes.flatMap((n, idx) => {
+                    const color = NODE_COLORS[idx % NODE_COLORS.length];
+                    return [
+                      <Line
+                        key={`${n.node_id}_cpu`}
+                        type="monotone"
+                        dataKey={`${n.node_id}_cpu`}
+                        name={`${n.label} CPU %`}
+                        stroke={color}
+                        strokeWidth={2}
+                        dot={false}
+                        isAnimationActive={false}
+                      />,
+                      <Line
+                        key={`${n.node_id}_gpu`}
+                        type="monotone"
+                        dataKey={`${n.node_id}_gpu`}
+                        name={`${n.label} GPU %`}
+                        stroke={color}
+                        strokeWidth={2}
+                        strokeDasharray="4 4"
+                        dot={false}
+                        isAnimationActive={false}
+                      />,
+                    ];
+                  })}
+                </LineChart>
+              </ResponsiveContainer>
+            </div>
+          </div>
+        )}
       </div>
     </div>
   );

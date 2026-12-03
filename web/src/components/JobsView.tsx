@@ -132,7 +132,7 @@ function getWorkerCriteriaBadges(job: EnrichedJob): { label: string; title: stri
   return badges;
 }
 
-type SortKey = 'file' | 'video' | 'tasks' | 'progress' | 'eta' | 'status' | 'original' | 'output' | 'ratio' | 'time';
+type SortKey = 'file' | 'video' | 'tasks' | 'fps' | 'progress' | 'eta' | 'status' | 'original' | 'output' | 'ratio' | 'time';
 
 function JobTable({ tab, mode = 'live', refreshKey = 0, nodeFilter = 'all', onOpenHistory }: TableProps) {
   const [jobs, setJobs] = useState<EnrichedJob[]>([]);
@@ -175,6 +175,8 @@ function JobTable({ tab, mode = 'live', refreshKey = 0, nodeFilter = 'all', onOp
           const tb = getWorkerCriteriaBadges(b).map((x) => x.label).join(',');
           return dir * ta.localeCompare(tb);
         }
+        case 'fps':
+          return dir * ((a.fps ?? 0) - (b.fps ?? 0));
         case 'progress':
           return dir * ((a.progress_percent ?? 0) - (b.progress_percent ?? 0));
         case 'eta': {
@@ -292,6 +294,7 @@ function JobTable({ tab, mode = 'live', refreshKey = 0, nodeFilter = 'all', onOp
             {renderSortHeader('video', 'Video')}
             {renderSortHeader('tasks', 'Tasks')}
             {tab === 'active' && renderSortHeader('status', 'Status')}
+            {tab === 'active' && renderSortHeader('fps', 'FPS')}
             {tab === 'active' && renderSortHeader('progress', 'Progress')}
             {tab === 'active' && renderSortHeader('eta', 'ETA')}
             {tab === 'failures' && renderSortHeader('status', 'Status')}
@@ -326,7 +329,7 @@ function JobTable({ tab, mode = 'live', refreshKey = 0, nodeFilter = 'all', onOp
               onClick={() => onOpenHistory(job.file_id, job.file_path)}
               className={`cursor-pointer transition-colors ${workerRowClass}`}
             >
-              <td className="max-w-xs px-4 py-3 font-medium text-neutral-200" title={job.file_path}>
+              <td className={`max-w-xs px-4 ${tab === 'active' ? 'py-1.5' : 'py-3'} font-medium text-neutral-200`} title={job.file_path}>
                 <div className="flex items-center gap-2 min-w-0">
                   {getBackfillType(job) === 'cpu' && (
                     <span title="CPU Backfill: GPU task running on an idle CPU worker" className="shrink-0 text-amber-400">
@@ -343,12 +346,12 @@ function JobTable({ tab, mode = 'live', refreshKey = 0, nodeFilter = 'all', onOp
                   </span>
                 </div>
               </td>
-              <td className="px-4 py-3 font-mono text-xs text-neutral-300 whitespace-nowrap">
+              <td className={`px-4 ${tab === 'active' ? 'py-1.5' : 'py-3'} font-mono text-xs text-neutral-300 whitespace-nowrap`}>
                 {job.video_codec || job.resolution
                   ? `${(job.video_codec || '?').toUpperCase()}${job.resolution ? ` · ${job.resolution}` : ''}`
                   : '—'}
               </td>
-              <td className="min-w-[160px] px-4 py-3 text-xs">
+              <td className={`min-w-[160px] px-4 ${tab === 'active' ? 'py-1.5' : 'py-3'} text-xs`}>
                 <div className="flex flex-wrap items-center gap-1.5">
                   {getWorkerCriteriaBadges(job).map((badge, idx) => {
                     const toneClass =
@@ -373,28 +376,30 @@ function JobTable({ tab, mode = 'live', refreshKey = 0, nodeFilter = 'all', onOp
                 </div>
               </td>
               {tab === 'active' && (
-                <td className="px-4 py-3 text-xs text-neutral-300 whitespace-nowrap">
+                <td className="px-4 py-1.5 text-xs text-neutral-300 whitespace-nowrap">
                   {job.stage || 'Running'}
                 </td>
               )}
               {tab === 'active' && (
-                <td className="min-w-[180px] px-4 py-3">
-                  <div className="mb-1 flex items-center justify-center text-[11px] font-mono text-neutral-400 min-h-[16px]">
-                    {job.fps ? `${job.fps.toFixed(0)} fps` : ''}{job.speed ? ` · ${job.speed}` : ''}
-                  </div>
-                  <div className="h-2 w-full overflow-hidden rounded-full bg-neutral-800">
+                <td className="px-4 py-1.5 font-mono text-xs text-neutral-300 whitespace-nowrap">
+                  {job.fps && job.fps > 0 ? Math.round(job.fps) : '—'}
+                </td>
+              )}
+              {tab === 'active' && (
+                <td className="min-w-[160px] px-4 py-1.5">
+                  <div className="relative h-5 w-full overflow-hidden rounded-full bg-neutral-800">
                     <div
                       className={`h-full rounded-full transition-all duration-300 ${progressBarClass}`}
-                      style={{ width: `${Math.min(100, Math.max(2, job.progress_percent ?? 0))}%` }}
+                      style={{ width: `${Math.min(100, Math.max(0, job.progress_percent ?? 0))}%` }}
                     />
-                  </div>
-                  <div className="mt-1 text-center text-[11px] font-mono text-neutral-300">
-                    {(job.progress_percent ?? 0).toFixed(1)}%
+                    <span className="absolute inset-0 flex items-center justify-center font-mono text-[11px] font-semibold text-white drop-shadow">
+                      {(job.progress_percent ?? 0).toFixed(1)}%
+                    </span>
                   </div>
                 </td>
               )}
               {tab === 'active' && (
-                <td className="px-4 py-3 font-mono text-xs text-neutral-300 whitespace-nowrap">
+                <td className="px-4 py-1.5 font-mono text-xs text-neutral-300 whitespace-nowrap">
                   {job.eta_sec && job.eta_sec > 0 ? formatDurationSec(job.eta_sec) : '—'}
                 </td>
               )}
@@ -431,7 +436,7 @@ function JobTable({ tab, mode = 'live', refreshKey = 0, nodeFilter = 'all', onOp
                   {new Date(job.finished_at || job.queued_at).toLocaleString()}
                 </td>
               )}
-              <td className="px-4 py-3 text-right">
+              <td className={`px-4 ${tab === 'active' ? 'py-1.5' : 'py-3'} text-right`}>
                 <div className="inline-flex items-center gap-2">
                   {tab === 'failures' && (
                     <>

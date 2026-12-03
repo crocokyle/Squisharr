@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"math"
 	"net/http"
 	"os"
 	"os/exec"
@@ -24,6 +25,7 @@ import (
 	"github.com/crocokyle/Squisharr/internal/config"
 	"github.com/crocokyle/Squisharr/internal/db"
 	"github.com/crocokyle/Squisharr/internal/logs"
+	"github.com/crocokyle/Squisharr/internal/metrics"
 	"github.com/crocokyle/Squisharr/internal/nodegrpc"
 	"github.com/crocokyle/Squisharr/internal/profile"
 	"github.com/crocokyle/Squisharr/internal/profiler"
@@ -58,6 +60,10 @@ type Server struct {
 	testRunning    bool
 	testCancel     context.CancelFunc
 	testJobCancels map[string]context.CancelFunc
+
+	utilMu      sync.RWMutex
+	utilHistory []map[string]any
+	cpuSampler  metrics.CPUSampler
 }
 
 // New constructs a Server with all API routes and embedded SPA handler.
@@ -74,20 +80,23 @@ func New(cfg config.Config, store *db.DB, logStore *logs.Store, sched *scheduler
 			testWorkers = scheduler.WorkerCounts{GPU: g, CPU: c, IO: i}
 		}
 	}
-	return &Server{
-		cfg:          cfg,
-		store:        store,
-		logStore:     logStore,
-		sched:        sched,
-		encoder:      encoder,
-		hub:          h,
-		authEnabled:  cfg.AuthEnabled,
-		authUsername: cfg.AuthUsername,
-		authPassword: cfg.AuthPassword,
+	srv := &Server{
+		cfg:            cfg,
+		store:          store,
+		logStore:       logStore,
+		sched:          sched,
+		encoder:        encoder,
+		hub:            h,
+		authEnabled:    cfg.AuthEnabled,
+		authUsername:   cfg.AuthUsername,
+		authPassword:   cfg.AuthPassword,
 		sessionKey:     key,
 		testWorkers:    testWorkers,
 		testJobCancels: make(map[string]context.CancelFunc),
 	}
+	srv.cpuSampler.Sample()
+	go srv.sampleUtilizationLoop()
+	return srv
 }
 
 // Handler returns the root http.Handler with auth middleware.
@@ -145,6 +154,7 @@ func (s *Server) Handler() http.Handler {
 	api.HandleFunc("GET /api/test-mode/jobs/success", s.handleJobsByStatus(db.JobStatusSuccess, true))
 	api.HandleFunc("GET /api/test-mode/jobs/failures", s.handleJobsByStatus(db.JobStatusFailed, true))
 	api.HandleFunc("GET /api/nodes", s.handleListNodes)
+	api.HandleFunc("GET /api/nodes/utilization", s.handleNodesUtilization)
 	api.HandleFunc("PUT /api/nodes/{id}/workers", s.handleSetNodeWorkers)
 	api.HandleFunc("POST /api/nodes/{id}/paused", s.handleSetNodePaused)
 	api.HandleFunc("PUT /api/nodes/{id}/cache-dir", s.handleSetNodeCacheDir)
@@ -1237,6 +1247,59 @@ func (s *Server) handleListNodes(w http.ResponseWriter, r *http.Request) {
 		nodes = append(nodes, s.hub.ListNodes()...)
 	}
 	writeJSON(w, http.StatusOK, nodes)
+}
+
+func (s *Server) sampleUtilizationLoop() {
+	record := func() {
+		point := map[string]any{
+			"bucket":    time.Now().Format("15:04:05"),
+			"local_cpu": math.Round(s.cpuSampler.Sample()*10) / 10,
+			"local_gpu": math.Round(metrics.GPUPercent()*10) / 10,
+		}
+		if s.hub != nil {
+			for _, n := range s.hub.ListNodes() {
+				if n.Online {
+					point[n.NodeID+"_cpu"] = math.Round(n.CPUPercent*10) / 10
+					point[n.NodeID+"_gpu"] = math.Round(n.GPUPercent*10) / 10
+				}
+			}
+		}
+		s.utilMu.Lock()
+		s.utilHistory = append(s.utilHistory, point)
+		if len(s.utilHistory) > 60 {
+			s.utilHistory = s.utilHistory[len(s.utilHistory)-60:]
+		}
+		s.utilMu.Unlock()
+	}
+
+	record()
+	t := time.NewTicker(5 * time.Second)
+	defer t.Stop()
+	for range t.C {
+		record()
+	}
+}
+
+func (s *Server) handleNodesUtilization(w http.ResponseWriter, r *http.Request) {
+	type nodeMeta struct {
+		NodeID string `json:"node_id"`
+		Label  string `json:"label"`
+	}
+	nodes := []nodeMeta{{NodeID: "local", Label: "Host (local)"}}
+	if s.hub != nil {
+		for _, n := range s.hub.ListNodes() {
+			nodes = append(nodes, nodeMeta{NodeID: n.NodeID, Label: n.NodeID})
+		}
+	}
+	s.utilMu.RLock()
+	series := make([]map[string]any, len(s.utilHistory))
+	copy(series, s.utilHistory)
+	s.utilMu.RUnlock()
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"nodes":  nodes,
+		"series": series,
+	})
 }
 
 func (s *Server) handleSetNodeWorkers(w http.ResponseWriter, r *http.Request) {

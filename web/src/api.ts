@@ -198,6 +198,7 @@ export const api = {
       method: 'PUT',
       body: JSON.stringify({ cache_dir }),
     }),
+  nodesUtilization: () => req<NodeUtilizationResponse>('/api/nodes/utilization'),
   createPairingToken: () => req<{ token: string; expires_in_sec: number }>('/api/nodes/pairing-token', { method: 'POST' }),
   listDownloads: () => req<DownloadsResponse>('/api/downloads'),
 };
@@ -231,6 +232,11 @@ export interface DownloadBinary {
 export interface DownloadsResponse {
   grpc_port: number;
   binaries: DownloadBinary[];
+}
+
+export interface NodeUtilizationResponse {
+  nodes: { node_id: string; label: string }[];
+  series: Record<string, string | number>[];
 }
 
 export interface TestSampleResult {

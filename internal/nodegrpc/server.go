@@ -36,6 +36,8 @@ type RemoteNode struct {
 	NVENCCodecs    []string    `json:"nvenc_codecs,omitempty"`
 	CacheDir       string      `json:"cache_dir"`
 	CacheFreeBytes int64       `json:"cache_free_bytes"`
+	CPUPercent     float64     `json:"cpu_percent"`
+	GPUPercent     float64     `json:"gpu_percent"`
 	Online         bool        `json:"online"`
 	Paused         bool        `json:"paused"`
 	Workers        NodeWorkers `json:"workers"`
@@ -91,10 +93,11 @@ func (h *Hub) SetStore(store *db.DB) {
 				NVENCCodecs:   r.NVENCCodecs,
 				CacheDir:      r.CacheDir,
 				Online:        false,
-				Paused:        r.Paused,
+				Paused:        true,
 				Workers:       NodeWorkers{GPU: r.GPUWorkers, CPU: r.CPUWorkers, IO: r.IOWorkers},
 				LastHeartbeat: r.LastHeartbeat,
 			}
+			_ = store.UpdateRemoteNodeSettings(r.NodeID, true, r.GPUWorkers, r.CPUWorkers, r.IOWorkers, r.CacheDir)
 		}
 	}
 	h.mu.Unlock()
@@ -260,7 +263,7 @@ func (h *Hub) RegisterNode(_ context.Context, req *RegisterRequest) (*RegisterRe
 		})
 	}
 	wCopy := node.Workers
-	return &RegisterResponse{Accepted: true, HeartbeatIntervalSec: 15, Workers: &wCopy}, nil
+	return &RegisterResponse{Accepted: true, HeartbeatIntervalSec: 5, Workers: &wCopy}, nil
 }
 
 // SetNodePaused pauses or resumes a remote node.
@@ -372,6 +375,8 @@ func (h *Hub) Heartbeat(_ context.Context, req *HeartbeatRequest) (*HeartbeatRes
 		n.Online = true
 		n.LastHeartbeat = time.Now()
 		n.CacheFreeBytes = req.CacheFreeBytes
+		n.CPUPercent = req.CPUPercent
+		n.GPUPercent = req.GPUPercent
 		cacheDir = n.CacheDir
 		wCopy = n.Workers
 	}

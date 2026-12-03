@@ -34,6 +34,7 @@ export default function App() {
   const [tab, setTab] = useState<NavTab>(() => tabFromPath(window.location.pathname));
   const [historyTarget, setHistoryTarget] = useState<{ id: number; path: string; mode: 'live' | 'test' } | null>(null);
   const [workersPaused, setWorkersPaused] = useState<boolean>(true);
+  const [nodesRefreshKey, setNodesRefreshKey] = useState<number>(0);
   const [liveJobCounts, setLiveJobCounts] = useState<JobStatusCounts | undefined>();
 
   const navigate = (next: NavTab) => {
@@ -66,6 +67,7 @@ export default function App() {
   const setPaused = async (paused: boolean) => {
     const res = await api.setWorkersPaused(paused);
     setWorkersPaused(Boolean(res.paused));
+    setNodesRefreshKey((k) => k + 1);
   };
 
   const handleLogin = async (e: React.FormEvent) => {
@@ -192,6 +194,7 @@ export default function App() {
         {tab === 'dashboard' && (
           <div className="space-y-6">
             <Dashboard
+              refreshKey={nodesRefreshKey}
               onStats={(s) => { if (s.job_counts) setLiveJobCounts(s.job_counts); }}
               onNodesChange={(list) => setWorkersPaused(!list.some((n) => n.online && !n.paused))}
             />

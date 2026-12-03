@@ -51,6 +51,8 @@ type HeartbeatRequest struct {
 	NodeID         string   `json:"node_id"`
 	ActiveJobIDs   []string `json:"active_job_ids,omitempty"`
 	CacheFreeBytes int64    `json:"cache_free_bytes"`
+	CPUPercent     float64  `json:"cpu_percent"`
+	GPUPercent     float64  `json:"gpu_percent"`
 }
 
 // HeartbeatResponse is returned by the central server.
