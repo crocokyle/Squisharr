@@ -148,3 +148,33 @@ func TestThroughputStatsDecreasesWhenFileGrows(t *testing.T) {
 		t.Fatalf("expected negative SavedGB, got %v", pts[0].SavedGB)
 	}
 }
+
+func TestMarkJobStartedWithWorker(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "squisharr.db")
+	store, err := Open(dbPath)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer store.Close()
+
+	prof, _ := store.CreateProfile("P", `{}`)
+	lib, _ := store.CreateLibrary("L", []string{"/media"}, prof.ID, true, false)
+	mf := &MediaFile{LibraryID: lib.ID, Path: "/media/clip.mkv", SizeBytes: 1000, MtimeNS: 1, Status: FileStatusPending}
+	_ = store.UpsertMediaFile(mf)
+
+	now := time.Now().UTC()
+	_ = store.CreateJob(&Job{
+		ID: "j-backfill", FileID: mf.ID, LibraryID: lib.ID, IsTest: true, WorkerType: WorkerGPU,
+		ProfileVersion: 1, Status: JobStatusQueued, OriginalSizeBytes: 1000, QueuedAt: now,
+	})
+	if err := store.MarkJobStartedWithWorker("j-backfill", now, WorkerCPU); err != nil {
+		t.Fatalf("MarkJobStartedWithWorker: %v", err)
+	}
+	running, err := store.ListEnrichedJobsByStatus(JobStatusRunning, true, 10)
+	if err != nil {
+		t.Fatalf("ListEnrichedJobsByStatus: %v", err)
+	}
+	if len(running) != 1 || running[0].WorkerType != WorkerCPU {
+		t.Fatalf("expected running job with WorkerType=cpu, got %+v", running)
+	}
+}

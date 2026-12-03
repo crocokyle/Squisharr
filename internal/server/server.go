@@ -771,6 +771,7 @@ func (s *Server) handleTestModeRun(w http.ResponseWriter, r *http.Request) {
 	type queuedSample struct {
 		cand     testmode.Candidate
 		job      *db.Job
+		diff     profile.DiffResult
 		outPath  string
 		compiled compiler.CompiledCommand
 		skip     bool
@@ -830,7 +831,7 @@ func (s *Server) handleTestModeRun(w http.ResponseWriter, r *http.Request) {
 			QueuedAt:          time.Now().UTC(),
 		}
 		if err := s.store.CreateJob(j); err == nil {
-			batch = append(batch, queuedSample{cand: c, job: j, outPath: outPath, compiled: compiled})
+			batch = append(batch, queuedSample{cand: c, job: j, diff: diff, outPath: outPath, compiled: compiled})
 		}
 	}
 
@@ -877,48 +878,40 @@ func (s *Server) handleTestModeRun(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 
-			dispatched := false
-			remaining := make([]queuedSample, 0, len(pending))
-			for _, item := range pending {
-				if testCtx.Err() != nil {
-					break
-				}
-				limit := limits.IO
-				switch item.job.WorkerType {
+			limitFor := func(wt db.WorkerType) int {
+				switch wt {
 				case db.WorkerGPU:
-					limit = limits.GPU
+					return limits.GPU
 				case db.WorkerCPU:
-					limit = limits.CPU
+					return limits.CPU
+				default:
+					return limits.IO
 				}
-				activeMu.Lock()
-				canRun := activeCounts[item.job.WorkerType] < limit
-				if canRun {
-					activeCounts[item.job.WorkerType]++
-				}
-				activeMu.Unlock()
+			}
 
-				if !canRun {
-					remaining = append(remaining, item)
-					continue
-				}
-
-				dispatched = true
+			launchItem := func(it queuedSample, slot db.WorkerType, forceCPU bool) {
 				wg.Add(1)
-				go func(it queuedSample) {
+				go func(it queuedSample, slot db.WorkerType, forceCPU bool) {
 					defer wg.Done()
 					defer func() {
 						activeMu.Lock()
-						activeCounts[it.job.WorkerType]--
+						activeCounts[slot]--
 						activeMu.Unlock()
 					}()
+
+					if forceCPU {
+						it.compiled = compiler.Compile(it.diff, spec, &it.cand.Probe, compiler.CPUProvider{}, it.cand.File.Path, it.outPath)
+						it.job.FFmpegCommand = "ffmpeg " + strings.Join(it.compiled.Args, " ")
+					}
+					it.job.WorkerType = slot
 
 					start := time.Now().UTC()
 					it.job.Status = db.JobStatusRunning
 					it.job.StartedAt = &start
-					_ = s.store.MarkJobStarted(it.job.ID, start)
+					_ = s.store.MarkJobStartedWithWorker(it.job.ID, start, slot)
 
 					var logBuf strings.Builder
-					fmt.Fprintf(&logBuf, "[test-mode] job_id=%s signature=%s pipeline=%s\n", it.job.ID, it.cand.Signature.Key(), it.compiled.PipelineMode)
+					fmt.Fprintf(&logBuf, "[test-mode] job_id=%s signature=%s worker=%s pipeline=%s\n", it.job.ID, it.cand.Signature.Key(), slot, it.compiled.PipelineMode)
 					fmt.Fprintf(&logBuf, "[test-mode] command=%s\n", it.job.FFmpegCommand)
 
 					jobCtx, jobCancel := context.WithCancel(testCtx)
@@ -981,7 +974,52 @@ func (s *Server) handleTestModeRun(w http.ResponseWriter, r *http.Request) {
 						}
 					}
 					_ = s.store.UpdateJobCompletion(it.job)
-				}(item)
+				}(it, slot, forceCPU)
+			}
+
+			tryClaim := func(slot db.WorkerType) bool {
+				activeMu.Lock()
+				defer activeMu.Unlock()
+				if activeCounts[slot] >= limitFor(slot) {
+					return false
+				}
+				activeCounts[slot]++
+				return true
+			}
+
+			dispatched := false
+			afterPass1 := make([]queuedSample, 0, len(pending))
+			// Pass 1: Dispatch native jobs to their matching worker type.
+			for _, item := range pending {
+				if testCtx.Err() != nil {
+					break
+				}
+				if tryClaim(item.job.WorkerType) {
+					dispatched = true
+					launchItem(item, item.job.WorkerType, false)
+					continue
+				}
+				afterPass1 = append(afterPass1, item)
+			}
+
+			// Pass 2: Overflow fill-in only when a worker type has no native jobs remaining.
+			hasNativeQueued := map[db.WorkerType]bool{}
+			for _, item := range afterPass1 {
+				hasNativeQueued[item.job.WorkerType] = true
+			}
+			remaining := make([]queuedSample, 0, len(afterPass1))
+			for _, item := range afterPass1 {
+				if testCtx.Err() != nil {
+					break
+				}
+				if slot, forceCPU, ok := scheduler.PickOverflowSlot(item.job.WorkerType, spec.Scheduling, hasNativeQueued[db.WorkerCPU], hasNativeQueued[db.WorkerGPU]); ok {
+					if tryClaim(slot) {
+						dispatched = true
+						launchItem(item, slot, forceCPU)
+						continue
+					}
+				}
+				remaining = append(remaining, item)
 			}
 			pending = remaining
 			if !dispatched && len(pending) > 0 {

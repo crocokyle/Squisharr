@@ -202,7 +202,7 @@ func (s *Scheduler) ExecuteJob(ctx context.Context, job *db.Job, mf db.MediaFile
 	start := time.Now().UTC()
 	job.Status = db.JobStatusRunning
 	job.StartedAt = &start
-	_ = s.store.MarkJobStarted(job.ID, start)
+	_ = s.store.MarkJobStartedWithWorker(job.ID, start, job.WorkerType)
 	_ = s.store.UpdateMediaFileStatus(mf.ID, db.FileStatusRunning, "")
 
 	var logBuf strings.Builder
@@ -325,17 +325,6 @@ func (s *Scheduler) Start(ctx context.Context) {
 			}
 			limits := s.GetWorkerCounts()
 
-			// Track whether native jobs exist for each worker type before allowing overflow fill-in.
-			hasNativeQueued := map[db.WorkerType]bool{}
-			for i := range queued {
-				activeMu.Lock()
-				alreadyRunning := inFlight[queued[i].ID]
-				activeMu.Unlock()
-				if !alreadyRunning {
-					hasNativeQueued[queued[i].WorkerType] = true
-				}
-			}
-
 			tryDispatch := func(j db.Job, slotType db.WorkerType, forceCPU bool) bool {
 				activeMu.Lock()
 				if inFlight[j.ID] {
@@ -357,6 +346,7 @@ func (s *Scheduler) Start(ctx context.Context) {
 				inFlight[j.ID] = true
 				activeMu.Unlock()
 
+				j.WorkerType = slotType
 				go func(job db.Job, slot db.WorkerType, useCPU bool) {
 					defer func() {
 						activeMu.Lock()
@@ -374,14 +364,28 @@ func (s *Scheduler) Start(ctx context.Context) {
 				tryDispatch(queued[i], queued[i].WorkerType, false)
 			}
 
+			// Track whether native jobs remain queued for each worker type after Pass 1.
+			hasNativeQueued := map[db.WorkerType]bool{}
+			activeMu.Lock()
+			for i := range queued {
+				if !inFlight[queued[i].ID] {
+					hasNativeQueued[queued[i].WorkerType] = true
+				}
+			}
+			activeMu.Unlock()
+
 			// Pass 2: Overflow fill-in only when a worker type has no native jobs queued.
 			for i := range queued {
+				activeMu.Lock()
+				alreadyRunning := inFlight[queued[i].ID]
+				activeMu.Unlock()
+				if alreadyRunning {
+					continue
+				}
 				j := queued[i]
 				schedSpec := s.loadProfileScheduling(j.LibraryID)
-				if j.WorkerType == db.WorkerGPU && schedSpec.AllowCPUForGPU && !hasNativeQueued[db.WorkerCPU] {
-					tryDispatch(j, db.WorkerCPU, true)
-				} else if j.WorkerType == db.WorkerCPU && schedSpec.AllowGPUForCPU && !hasNativeQueued[db.WorkerGPU] {
-					tryDispatch(j, db.WorkerGPU, false)
+				if slot, forceCPU, ok := PickOverflowSlot(j.WorkerType, schedSpec, hasNativeQueued[db.WorkerCPU], hasNativeQueued[db.WorkerGPU]); ok {
+					tryDispatch(j, slot, forceCPU)
 				}
 			}
 		}

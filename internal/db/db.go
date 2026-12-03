@@ -422,6 +422,15 @@ func (d *DB) MarkJobStarted(jobID string, startedAt time.Time) error {
 	return err
 }
 
+// MarkJobStartedWithWorker marks a job as 'running' and updates its active worker_type (e.g. on overflow backfill).
+func (d *DB) MarkJobStartedWithWorker(jobID string, startedAt time.Time, workerType WorkerType) error {
+	_, err := d.sql.Exec(
+		`UPDATE jobs SET status = ?, started_at = ?, worker_type = ? WHERE id = ?`,
+		string(JobStatusRunning), startedAt, string(workerType), jobID,
+	)
+	return err
+}
+
 // UpdateJobCompletion updates a job's execution outcome, verification, and log metadata.
 func (d *DB) UpdateJobCompletion(j *Job) error {
 	_, err := d.sql.Exec(
