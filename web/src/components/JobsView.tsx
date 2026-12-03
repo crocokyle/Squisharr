@@ -196,7 +196,7 @@ function JobTable({ tab, mode = 'live', refreshKey = 0, onOpenHistory }: TablePr
         <thead className="border-b border-neutral-800/80 bg-black text-xs uppercase text-neutral-400">
           <tr>
             <th className="px-4 py-3">File</th>
-            <th className="px-4 py-3">Criteria</th>
+            <th className="px-4 py-3">Tasks</th>
             {tab === 'active' && <th className="px-4 py-3">Progress</th>}
             {tab === 'failures' && <th className="px-4 py-3">Status</th>}
             <th className="px-4 py-3">Original</th>
