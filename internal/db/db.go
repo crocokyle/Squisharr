@@ -84,6 +84,7 @@ CREATE TABLE IF NOT EXISTS media_files (
 	path TEXT NOT NULL UNIQUE,
 	size_bytes INTEGER NOT NULL,
 	mtime_ns INTEGER NOT NULL,
+	content_hash TEXT NOT NULL DEFAULT '',
 	ffprobe_json TEXT NOT NULL DEFAULT '',
 	status TEXT NOT NULL DEFAULT 'pending',
 	ignored_profile_version INTEGER NOT NULL DEFAULT 0,
@@ -135,6 +136,8 @@ CREATE TABLE IF NOT EXISTS app_settings (
 	_, _ = d.sql.Exec(`ALTER TABLE jobs ADD COLUMN is_test INTEGER NOT NULL DEFAULT 0;`)
 	_, _ = d.sql.Exec(`ALTER TABLE libraries ADD COLUMN output_dir TEXT NOT NULL DEFAULT '';`)
 	_, _ = d.sql.Exec(`ALTER TABLE libraries ADD COLUMN cache_dir TEXT NOT NULL DEFAULT '';`)
+	_, _ = d.sql.Exec(`ALTER TABLE media_files ADD COLUMN content_hash TEXT NOT NULL DEFAULT '';`)
+	_, _ = d.sql.Exec(`CREATE INDEX IF NOT EXISTS idx_media_files_content_hash ON media_files(library_id, content_hash);`)
 	return nil
 }
 
@@ -298,7 +301,7 @@ func (d *DB) DeleteLibrary(id int64) error {
 // GetMediaFileByPath returns a MediaFile by its path, or sql.ErrNoRows if not found.
 func (d *DB) GetMediaFileByPath(path string) (*MediaFile, error) {
 	row := d.sql.QueryRow(
-		`SELECT id, library_id, path, size_bytes, mtime_ns, ffprobe_json, status,
+		`SELECT id, library_id, path, size_bytes, mtime_ns, content_hash, ffprobe_json, status,
 			ignored_profile_version, ignored_size_bytes, ignored_mtime_ns,
 			last_checked_at, created_at, updated_at
 		FROM media_files WHERE path = ?`, path,
@@ -306,10 +309,25 @@ func (d *DB) GetMediaFileByPath(path string) (*MediaFile, error) {
 	return scanMediaFileRow(row)
 }
 
+// FindMediaFileByContentHash returns the most recently updated MediaFile matching libraryID and contentHash.
+func (d *DB) FindMediaFileByContentHash(libraryID int64, contentHash string) (*MediaFile, error) {
+	if contentHash == "" {
+		return nil, sql.ErrNoRows
+	}
+	row := d.sql.QueryRow(
+		`SELECT id, library_id, path, size_bytes, mtime_ns, content_hash, ffprobe_json, status,
+			ignored_profile_version, ignored_size_bytes, ignored_mtime_ns,
+			last_checked_at, created_at, updated_at
+		FROM media_files WHERE library_id = ? AND content_hash = ? ORDER BY updated_at DESC LIMIT 1`,
+		libraryID, contentHash,
+	)
+	return scanMediaFileRow(row)
+}
+
 // ListMediaFilesByLibrary returns all MediaFiles belonging to a library.
 func (d *DB) ListMediaFilesByLibrary(libraryID int64) ([]MediaFile, error) {
 	rows, err := d.sql.Query(
-		`SELECT id, library_id, path, size_bytes, mtime_ns, ffprobe_json, status,
+		`SELECT id, library_id, path, size_bytes, mtime_ns, content_hash, ffprobe_json, status,
 			ignored_profile_version, ignored_size_bytes, ignored_mtime_ns,
 			last_checked_at, created_at, updated_at
 		FROM media_files WHERE library_id = ? ORDER BY path ASC`, libraryID,
@@ -353,7 +371,7 @@ func scanMediaFileRow(row rowScanner) (*MediaFile, error) {
 	var status string
 	var lastChecked sql.NullTime
 	if err := row.Scan(
-		&mf.ID, &mf.LibraryID, &mf.Path, &mf.SizeBytes, &mf.MtimeNS, &mf.FFprobeJSON, &status,
+		&mf.ID, &mf.LibraryID, &mf.Path, &mf.SizeBytes, &mf.MtimeNS, &mf.ContentHash, &mf.FFprobeJSON, &status,
 		&mf.IgnoredProfileVersion, &mf.IgnoredSizeBytes, &mf.IgnoredMtimeNS,
 		&lastChecked, &mf.CreatedAt, &mf.UpdatedAt,
 	); err != nil {
@@ -374,17 +392,21 @@ func (d *DB) UpsertMediaFile(f *MediaFile) error {
 		f.Status = FileStatusPending
 	}
 	res, err := d.sql.Exec(
-		`INSERT INTO media_files (library_id, path, size_bytes, mtime_ns, ffprobe_json, status, last_checked_at, created_at, updated_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+		`INSERT INTO media_files (library_id, path, size_bytes, mtime_ns, content_hash, ffprobe_json, status, ignored_profile_version, ignored_size_bytes, ignored_mtime_ns, last_checked_at, created_at, updated_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		 ON CONFLICT(path) DO UPDATE SET
 		   library_id=excluded.library_id,
 		   size_bytes=excluded.size_bytes,
 		   mtime_ns=excluded.mtime_ns,
+		   content_hash=CASE WHEN excluded.content_hash != '' THEN excluded.content_hash ELSE media_files.content_hash END,
 		   ffprobe_json=CASE WHEN excluded.ffprobe_json != '' THEN excluded.ffprobe_json ELSE media_files.ffprobe_json END,
 		   status=excluded.status,
+		   ignored_profile_version=CASE WHEN excluded.ignored_profile_version > 0 THEN excluded.ignored_profile_version ELSE media_files.ignored_profile_version END,
+		   ignored_size_bytes=CASE WHEN excluded.ignored_size_bytes > 0 THEN excluded.ignored_size_bytes ELSE media_files.ignored_size_bytes END,
+		   ignored_mtime_ns=CASE WHEN excluded.ignored_mtime_ns > 0 THEN excluded.ignored_mtime_ns ELSE media_files.ignored_mtime_ns END,
 		   last_checked_at=excluded.last_checked_at,
 		   updated_at=excluded.updated_at`,
-		f.LibraryID, f.Path, f.SizeBytes, f.MtimeNS, f.FFprobeJSON, string(f.Status), f.LastCheckedAt, now, now,
+		f.LibraryID, f.Path, f.SizeBytes, f.MtimeNS, f.ContentHash, f.FFprobeJSON, string(f.Status), f.IgnoredProfileVersion, f.IgnoredSizeBytes, f.IgnoredMtimeNS, f.LastCheckedAt, now, now,
 	)
 	if err != nil {
 		return err

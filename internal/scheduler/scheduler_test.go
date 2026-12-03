@@ -187,3 +187,24 @@ func TestSchedulerStartsPausedByDefault(t *testing.T) {
 		t.Fatalf("expected new scheduler to start paused by default")
 	}
 }
+
+func TestCopyFileVerifiedChecksum(t *testing.T) {
+	dir := t.TempDir()
+	src := filepath.Join(dir, "src.bin")
+	dst := filepath.Join(dir, "cache", "dst.bin")
+	payload := []byte("verified-cache-copy-payload-0123456789")
+	if err := os.WriteFile(src, payload, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	hash, err := copyFileVerified(src, dst)
+	if err != nil {
+		t.Fatalf("copyFileVerified: %v", err)
+	}
+	if hash == "" {
+		t.Fatalf("expected non-empty SHA-256 hash")
+	}
+	got, err := os.ReadFile(dst)
+	if err != nil || string(got) != string(payload) {
+		t.Fatalf("copied payload mismatch: got=%q err=%v", string(got), err)
+	}
+}

@@ -37,10 +37,11 @@ func IsMediaFile(path string) bool {
 
 // ScanStats summarizes a library scan pass.
 type ScanStats struct {
-	Scanned int
-	Probed  int
-	Cached  int
-	Errors  int
+	Scanned    int
+	Probed     int
+	Cached     int
+	Duplicates int
+	Errors     int
 }
 
 // ScanLibrary walks all root paths of lib, probes new or modified media files, and caches metadata in SQLite.
@@ -81,8 +82,31 @@ func ScanLibrary(ctx context.Context, store *db.DB, lib db.Library, ffprobePath 
 				return nil
 			}
 			if existing != nil && existing.SizeBytes == size && existing.MtimeNS == mtimeNS && existing.FFprobeJSON != "" {
+				if existing.ContentHash == "" {
+					if fp, ferr := FastFingerprint(path); ferr == nil && fp != "" {
+						existing.ContentHash = fp
+						_ = store.UpsertMediaFile(existing)
+					}
+				}
 				stats.Cached++
 				return nil
+			}
+
+			fp, _ := FastFingerprint(path)
+			status := db.FileStatusPending
+			var ignoredVer int
+			var ignoredSize, ignoredMtime int64
+			if existing == nil && fp != "" {
+				if prev, ferr := store.FindMediaFileByContentHash(lib.ID, fp); ferr == nil && prev != nil {
+					if _, serr := os.Stat(prev.Path); serr == nil {
+						stats.Duplicates++
+					} else if prev.Status == db.FileStatusIgnored || prev.Status == db.FileStatusCompliant || prev.Status == db.FileStatusSuccess {
+						status = prev.Status
+						ignoredVer = prev.IgnoredProfileVersion
+						ignoredSize = prev.IgnoredSizeBytes
+						ignoredMtime = prev.IgnoredMtimeNS
+					}
+				}
 			}
 
 			_, rawJSON, err := Probe(ctx, ffprobePath, path)
@@ -93,13 +117,17 @@ func ScanLibrary(ctx context.Context, store *db.DB, lib db.Library, ffprobePath 
 
 			now := time.Now().UTC()
 			mf := &db.MediaFile{
-				LibraryID:     lib.ID,
-				Path:          path,
-				SizeBytes:     size,
-				MtimeNS:       mtimeNS,
-				FFprobeJSON:   rawJSON,
-				Status:        db.FileStatusPending,
-				LastCheckedAt: &now,
+				LibraryID:             lib.ID,
+				Path:                  path,
+				SizeBytes:             size,
+				MtimeNS:               mtimeNS,
+				ContentHash:           fp,
+				FFprobeJSON:           rawJSON,
+				Status:                status,
+				IgnoredProfileVersion: ignoredVer,
+				IgnoredSizeBytes:      ignoredSize,
+				IgnoredMtimeNS:        ignoredMtime,
+				LastCheckedAt:         &now,
 			}
 			if err := store.UpsertMediaFile(mf); err != nil {
 				stats.Errors++

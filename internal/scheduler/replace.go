@@ -2,6 +2,8 @@ package scheduler
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"io"
 	"math"
@@ -153,53 +155,66 @@ func VerifyAndDeliver(
 	return finalPath, ver, nil
 }
 
-// CopyFile copies src to dst without removing src (used for cache staging).
+// CopyFile copies src to dst without removing src (used for cache staging),
+// verifying the destination matches the inline SHA-256 checksum of the source stream.
 func CopyFile(src, dst string) error {
+	_, err := copyFileVerified(src, dst)
+	return err
+}
+
+func copyFileVerified(src, dst string) (string, error) {
 	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
-		return err
+		return "", err
 	}
 	in, err := os.Open(src)
 	if err != nil {
-		return err
+		return "", err
 	}
 	defer in.Close()
 
 	out, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
 	if err != nil {
-		return err
+		return "", err
 	}
-	if _, err := io.Copy(out, in); err != nil {
+	srcHasher := sha256.New()
+	if _, err := io.Copy(out, io.TeeReader(in, srcHasher)); err != nil {
 		_ = out.Close()
 		_ = os.Remove(dst)
-		return err
+		return "", err
 	}
-	return out.Close()
+	if err := out.Close(); err != nil {
+		_ = os.Remove(dst)
+		return "", err
+	}
+
+	expected := hex.EncodeToString(srcHasher.Sum(nil))
+	verifyF, err := os.Open(dst)
+	if err != nil {
+		_ = os.Remove(dst)
+		return "", fmt.Errorf("verify copied file %q: %w", dst, err)
+	}
+	dstHasher := sha256.New()
+	_, copyErr := io.Copy(dstHasher, verifyF)
+	_ = verifyF.Close()
+	if copyErr != nil {
+		_ = os.Remove(dst)
+		return "", fmt.Errorf("verify copied file %q: %w", dst, copyErr)
+	}
+	actual := hex.EncodeToString(dstHasher.Sum(nil))
+	if actual != expected {
+		_ = os.Remove(dst)
+		return "", fmt.Errorf("copy checksum mismatch for %q: expected %s got %s", dst, expected, actual)
+	}
+	return expected, nil
 }
 
 func moveFile(src, dst string) error {
 	if err := os.Rename(src, dst); err == nil {
 		return nil
 	}
-	// Cross-device fallback (e.g., /cache -> /media).
-	in, err := os.Open(src)
-	if err != nil {
+	// Cross-device fallback (e.g., /cache -> /media) with SHA-256 verification.
+	if _, err := copyFileVerified(src, dst); err != nil {
 		return err
 	}
-	defer in.Close()
-
-	out, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
-	if err != nil {
-		return err
-	}
-	if _, err := io.Copy(out, in); err != nil {
-		_ = out.Close()
-		_ = os.Remove(dst)
-		return err
-	}
-	if err := out.Close(); err != nil {
-		_ = os.Remove(dst)
-		return err
-	}
-	_ = in.Close()
 	return os.Remove(src)
 }

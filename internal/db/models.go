@@ -66,6 +66,7 @@ type MediaFile struct {
 	Path                  string     `json:"path"`
 	SizeBytes             int64      `json:"size_bytes"`
 	MtimeNS               int64      `json:"mtime_ns"`
+	ContentHash           string     `json:"content_hash,omitempty"`
 	FFprobeJSON           string     `json:"ffprobe_json,omitempty"`
 	Status                FileStatus `json:"status"`
 	IgnoredProfileVersion int        `json:"ignored_profile_version"`
