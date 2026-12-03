@@ -10,15 +10,41 @@ import { RunPauseControl } from './components/RunPauseControl';
 
 type NavTab = 'dashboard' | 'setup' | 'test';
 
+function tabFromPath(pathname: string): NavTab {
+  if (pathname.startsWith('/libraries')) return 'setup';
+  if (pathname.startsWith('/test-mode')) return 'test';
+  return 'dashboard';
+}
+
+function pathForTab(tab: NavTab): string {
+  if (tab === 'setup') return '/libraries';
+  if (tab === 'test') return '/test-mode';
+  return '/';
+}
+
 export default function App() {
   const [auth, setAuth] = useState<AuthStatus | null>(null);
   const [username, setUsername] = useState('admin');
   const [password, setPassword] = useState('');
   const [authErr, setAuthErr] = useState('');
 
-  const [tab, setTab] = useState<NavTab>('dashboard');
+  const [tab, setTab] = useState<NavTab>(() => tabFromPath(window.location.pathname));
   const [historyTarget, setHistoryTarget] = useState<{ id: number; path: string } | null>(null);
   const [workersPaused, setWorkersPaused] = useState<boolean>(false);
+
+  const navigate = (next: NavTab) => {
+    setTab(next);
+    const targetPath = pathForTab(next);
+    if (window.location.pathname !== targetPath) {
+      window.history.pushState({}, '', targetPath);
+    }
+  };
+
+  useEffect(() => {
+    const onPopState = () => setTab(tabFromPath(window.location.pathname));
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
 
   const checkAuth = () => {
     api.authStatus().then(setAuth).catch(() => {});
@@ -101,9 +127,13 @@ export default function App() {
 
           <nav className="flex flex-wrap items-center gap-1">
             {navItems.map(({ id, label, icon: Icon }) => (
-              <button
+              <a
                 key={id}
-                onClick={() => setTab(id)}
+                href={pathForTab(id)}
+                onClick={(e) => {
+                  e.preventDefault();
+                  navigate(id);
+                }}
                 className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition-colors ${
                   tab === id
                     ? 'bg-sky-500/20 text-sky-300'
@@ -112,7 +142,7 @@ export default function App() {
               >
                 <Icon className="h-3.5 w-3.5" />
                 {label}
-              </button>
+              </a>
             ))}
             {auth?.enabled && (
               <button
