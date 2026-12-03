@@ -200,6 +200,7 @@ func runRemoteJob(ctx context.Context, conn *grpc.ClientConn, nodeID, cacheDir, 
 
 	inputPath := job.InputPath
 	stagedInput := ""
+	var netRate float64
 	if !nodegrpc.DirectMountAccessible(job.InputPath, job.InputSizeBytes) {
 		stagedInput = filepath.Join(cacheDir, fmt.Sprintf("%s.src%s", job.JobID, filepath.Ext(job.InputPath)))
 		defer os.Remove(stagedInput)
@@ -211,8 +212,28 @@ func runRemoteJob(ctx context.Context, conn *grpc.ClientConn, nodeID, cacheDir, 
 			LogText: logBuf.String(),
 		}, &progResp)
 		fmt.Fprintf(&logBuf, "[orchestration] streaming source via gRPC to %s\n", stagedInput)
-		if err := receiveFileFromServer(ctx, conn, job.JobID, job.InputPath, stagedInput); err != nil {
-			reportCompletion(ctx, conn, nodeID, job.JobID, -1, fmt.Sprintf("gRPC download failed: %v", err), logBuf.String(), time.Since(start))
+		var dlErr error
+		netRate, dlErr = receiveFileFromServer(ctx, conn, job.JobID, job.InputPath, stagedInput, job.InputSizeBytes, func(copied, total int64, rate float64) {
+			if total <= 0 {
+				return
+			}
+			pct := float64(copied) / float64(total) * 100
+			var eta float64
+			if rate > 0 {
+				eta = float64(total-copied)/rate + (float64(total)*0.5)/rate + 2.0
+			}
+			var r nodegrpc.JobProgressResponse
+			_ = conn.Invoke(ctx, "/"+nodegrpc.ServiceName+"/ReportJobProgress", &nodegrpc.JobProgressRequest{
+				JobID:   job.JobID,
+				NodeID:  nodeID,
+				Percent: pct,
+				ETASec:  eta,
+				Stage:   "Sending to node",
+				LogText: logBuf.String(),
+			}, &r)
+		})
+		if dlErr != nil {
+			reportCompletion(ctx, conn, nodeID, job.JobID, -1, fmt.Sprintf("gRPC download failed: %v", dlErr), logBuf.String(), time.Since(start))
 			return
 		}
 		inputPath = stagedInput
@@ -243,6 +264,11 @@ func runRemoteJob(ctx context.Context, conn *grpc.ClientConn, nodeID, cacheDir, 
 	cmd := exec.CommandContext(ctx, ffmpegPath, args...)
 	var stdout, stderr syncBuffer
 	tracker := progress.NewTracker()
+	if netRate > 0 && job.InputSizeBytes > 0 {
+		tracker.SetExtraETA(job.JobID, (float64(job.InputSizeBytes)*0.5)/netRate+2.0)
+	} else {
+		tracker.SetExtraETA(job.JobID, 2.0)
+	}
 	cmd.Stdout = &stdout
 	cmd.Stderr = progress.NewStderrWriter(tracker, job.JobID, job.DurationSec, nil)
 	stderrWriter := io.MultiWriter(&stderr, cmd.Stderr)
@@ -299,7 +325,25 @@ func runRemoteJob(ctx context.Context, conn *grpc.ClientConn, nodeID, cacheDir, 
 		LogText: logBuf.String(),
 	}, &upProgResp)
 	fmt.Fprintf(&logBuf, "[orchestration] streaming output via gRPC back to server\n")
-	if err := sendFileToServer(ctx, conn, job.JobID, tempOut); err != nil {
+	if err := sendFileToServer(ctx, conn, job.JobID, tempOut, func(sent, total int64, rate float64) {
+		if total <= 0 {
+			return
+		}
+		pct := float64(sent) / float64(total) * 100
+		var eta float64 = 1.5
+		if rate > 0 {
+			eta += float64(total-sent) / rate
+		}
+		var r nodegrpc.JobProgressResponse
+		_ = conn.Invoke(ctx, "/"+nodegrpc.ServiceName+"/ReportJobProgress", &nodegrpc.JobProgressRequest{
+			JobID:   job.JobID,
+			NodeID:  nodeID,
+			Percent: pct,
+			ETASec:  eta,
+			Stage:   "Sending to server",
+			LogText: logBuf.String(),
+		}, &r)
+	}); err != nil {
 		log.Printf("Job %s upload failed: %v", job.JobID, err)
 		reportCompletion(ctx, conn, nodeID, job.JobID, -1, fmt.Sprintf("gRPC upload failed: %v", err), logBuf.String(), time.Since(start))
 		return
@@ -322,51 +366,72 @@ func reportCompletion(ctx context.Context, conn *grpc.ClientConn, nodeID, jobID 
 	}
 }
 
-func receiveFileFromServer(ctx context.Context, conn *grpc.ClientConn, jobID, remotePath, localDst string) error {
+func receiveFileFromServer(ctx context.Context, conn *grpc.ClientConn, jobID, remotePath, localDst string, expectedTotal int64, onProgress func(copied, total int64, rate float64)) (float64, error) {
 	stream, err := conn.NewStream(ctx, &grpc.StreamDesc{
 		StreamName:    "StreamFile",
 		ServerStreams: true,
 		ClientStreams: true,
 	}, "/"+nodegrpc.ServiceName+"/StreamFile")
 	if err != nil {
-		return err
+		return 0, err
 	}
 	if err := stream.SendMsg(&nodegrpc.FileChunk{
 		JobID:     jobID,
 		Direction: "to_node",
 		FilePath:  remotePath,
 	}); err != nil {
-		return err
+		return 0, err
 	}
 	_ = stream.CloseSend()
 
 	f, err := os.OpenFile(localDst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	defer f.Close()
 
+	dlStart := time.Now()
+	lastReport := dlStart
+	var received int64
 	for {
 		chunk := new(nodegrpc.FileChunk)
 		err := stream.RecvMsg(chunk)
 		if err == io.EOF {
-			return nil
+			elapsed := time.Since(dlStart).Seconds()
+			if elapsed > 0 {
+				return float64(received) / elapsed, nil
+			}
+			return 0, nil
 		}
 		if err != nil {
-			return err
+			return 0, err
 		}
 		if len(chunk.Data) > 0 {
 			if _, werr := f.Write(chunk.Data); werr != nil {
-				return werr
+				return 0, werr
+			}
+			received += int64(len(chunk.Data))
+			if onProgress != nil && time.Since(lastReport) >= 500*time.Millisecond {
+				elapsed := time.Since(dlStart).Seconds()
+				var rate float64
+				if elapsed > 0 {
+					rate = float64(received) / elapsed
+				}
+				onProgress(received, expectedTotal, rate)
+				lastReport = time.Now()
 			}
 		}
 		if chunk.EOF {
-			return nil
+			elapsed := time.Since(dlStart).Seconds()
+			if elapsed > 0 {
+				return float64(received) / elapsed, nil
+			}
+			return 0, nil
 		}
 	}
 }
 
-func sendFileToServer(ctx context.Context, conn *grpc.ClientConn, jobID, localSrc string) error {
+func sendFileToServer(ctx context.Context, conn *grpc.ClientConn, jobID, localSrc string, onProgress func(sent, total int64, rate float64)) error {
 	stream, err := conn.NewStream(ctx, &grpc.StreamDesc{
 		StreamName:    "StreamFile",
 		ServerStreams: true,
@@ -381,6 +446,13 @@ func sendFileToServer(ctx context.Context, conn *grpc.ClientConn, jobID, localSr
 	}
 	defer f.Close()
 
+	var totalSize int64
+	if info, serr := f.Stat(); serr == nil {
+		totalSize = info.Size()
+	}
+
+	ulStart := time.Now()
+	lastReport := ulStart
 	buf := make([]byte, 256*1024)
 	var offset int64
 	for {
@@ -396,6 +468,15 @@ func sendFileToServer(ctx context.Context, conn *grpc.ClientConn, jobID, localSr
 				return err
 			}
 			offset += int64(n)
+			if onProgress != nil && (time.Since(lastReport) >= 500*time.Millisecond || offset >= totalSize) {
+				elapsed := time.Since(ulStart).Seconds()
+				var rate float64
+				if elapsed > 0 {
+					rate = float64(offset) / elapsed
+				}
+				onProgress(offset, totalSize, rate)
+				lastReport = time.Now()
+			}
 		}
 		if readErr == io.EOF {
 			if n == 0 {

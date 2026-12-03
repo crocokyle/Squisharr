@@ -277,13 +277,27 @@ func (s *Scheduler) ExecuteJob(ctx context.Context, job *db.Job, mf db.MediaFile
 		}
 	}
 	var stagedInput string
+	var copyRate float64
 	if inputPath != "" && inputPath != mf.Path {
 		stagedInput = inputPath
 		if s.Tracker != nil {
 			s.Tracker.SetStage(job.ID, "Copying to cache (SHA-256)")
 		}
 		fmt.Fprintf(&logBuf, "[orchestration] staging_input=%s -> %s\n", mf.Path, stagedInput)
-		if copyErr := CopyFile(mf.Path, stagedInput); copyErr != nil {
+		var copyErr error
+		copyRate, copyErr = CopyFileWithProgress(mf.Path, stagedInput, func(copied, total int64, rate float64) {
+			if s.Tracker == nil || total <= 0 {
+				return
+			}
+			pct := float64(copied) / float64(total) * 100
+			var stageETA float64
+			if rate > 0 {
+				copyBackEst := float64(total) * 0.5 / rate
+				stageETA = float64(total-copied)/rate + copyBackEst + 1.0
+			}
+			s.Tracker.SetStageProgress(job.ID, "Copying to cache (SHA-256)", pct, stageETA)
+		})
+		if copyErr != nil {
 			_ = os.Remove(stagedInput)
 			job.Status = db.JobStatusFailed
 			job.ErrorSummary = fmt.Sprintf("stage input to cache failed: %v", copyErr)
@@ -324,6 +338,11 @@ func (s *Scheduler) ExecuteJob(ctx context.Context, job *db.Job, mf db.MediaFile
 
 	if s.Tracker != nil {
 		s.Tracker.SetStage(job.ID, "Transcoding")
+		if copyRate > 0 && mf.SizeBytes > 0 {
+			s.Tracker.SetExtraETA(job.ID, (float64(mf.SizeBytes)*0.5)/copyRate+1.0)
+		} else {
+			s.Tracker.SetExtraETA(job.ID, 1.5)
+		}
 	}
 	runErr := cmd.Run()
 	if s.Tracker != nil {
@@ -361,13 +380,34 @@ func (s *Scheduler) ExecuteJob(ctx context.Context, job *db.Job, mf db.MediaFile
 		}
 	} else {
 		var stageFn func(string)
+		var copyBackFn func(int64, int64, float64)
 		if s.Tracker != nil {
-			stageFn = func(st string) { s.Tracker.SetStage(job.ID, st) }
+			stageFn = func(st string) {
+				var eta float64
+				if st == "Verifying output (ffprobe)" {
+					eta = 1.0
+					if copyRate > 0 && mf.SizeBytes > 0 {
+						eta += (float64(mf.SizeBytes) * 0.5) / copyRate
+					}
+				}
+				s.Tracker.SetStageProgress(job.ID, st, 99, eta)
+			}
+			copyBackFn = func(copied, total int64, rate float64) {
+				if total <= 0 {
+					return
+				}
+				pct := float64(copied) / float64(total) * 100
+				var eta float64
+				if rate > 0 {
+					eta = float64(total-copied) / rate
+				}
+				s.Tracker.SetStageProgress(job.ID, "Copying back (SHA-256)", pct, eta)
+			}
 		}
-		finalPath, ver, verErr := VerifyAndDeliverWithStage(
+		finalPath, ver, verErr := VerifyAndDeliverWithCallbacks(
 			ctx, s.ffprobePath, mf.Path, tempOutPath,
 			compiled.OutputExt, spec.Guardrail.RequireSmaller, spec.Guardrail.MaxSizeRatio,
-			lib.OutputDir, lib.Paths, stageFn,
+			lib.OutputDir, lib.Paths, stageFn, copyBackFn,
 		)
 		verBytes, _ := json.Marshal(ver)
 		job.VerificationJSON = string(verBytes)
@@ -667,8 +707,20 @@ func (s *Scheduler) CompleteRemoteJob(ctx context.Context, req *nodegrpc.Complet
 	remoteOut := filepath.Join(s.GetCacheDir(), fmt.Sprintf("%s.remote.out", job.ID))
 	defer os.Remove(remoteOut)
 	var stageFn func(string)
+	var copyBackFn func(int64, int64, float64)
 	if s.Tracker != nil {
-		stageFn = func(st string) { s.Tracker.SetStage(job.ID, st) }
+		stageFn = func(st string) { s.Tracker.SetStageProgress(job.ID, st, 99, 1.0) }
+		copyBackFn = func(copied, total int64, rate float64) {
+			if total <= 0 {
+				return
+			}
+			pct := float64(copied) / float64(total) * 100
+			var eta float64
+			if rate > 0 {
+				eta = float64(total-copied) / rate
+			}
+			s.Tracker.SetStageProgress(job.ID, "Copying back (SHA-256)", pct, eta)
+		}
 		defer s.Tracker.Delete(job.ID)
 	}
 	s.liveLogMu.Lock()
@@ -686,9 +738,9 @@ func (s *Scheduler) CompleteRemoteJob(ctx context.Context, req *nodegrpc.Complet
 		return &nodegrpc.CompleteJobResponse{OK: true}, nil
 	}
 
-	finalPath, ver, err := VerifyAndDeliverWithStage(
+	finalPath, ver, err := VerifyAndDeliverWithCallbacks(
 		ctx, s.ffprobePath, mf.Path, remoteOut, diff.TargetContainer,
-		spec.Guardrail.RequireSmaller, spec.Guardrail.MaxSizeRatio, lib.OutputDir, lib.Paths, stageFn,
+		spec.Guardrail.RequireSmaller, spec.Guardrail.MaxSizeRatio, lib.OutputDir, lib.Paths, stageFn, copyBackFn,
 	)
 	verBytes, _ := json.Marshal(ver)
 	job.VerificationJSON = string(verBytes)

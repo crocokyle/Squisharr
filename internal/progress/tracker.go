@@ -14,9 +14,10 @@ type Info struct {
 	Percent    float64 `json:"progress_percent"`
 	FPS        float64 `json:"fps"`
 	Speed      string  `json:"speed"`
-	OutTimeSec float64 `json:"out_time_sec"`
-	ETASec     float64 `json:"eta_sec"`
-	Stage      string  `json:"stage,omitempty"`
+	OutTimeSec  float64 `json:"out_time_sec"`
+	ETASec      float64 `json:"eta_sec"`
+	ExtraETASec float64 `json:"-"`
+	Stage       string  `json:"stage,omitempty"`
 }
 
 // Tracker stores thread-safe live progress for currently running jobs.
@@ -30,14 +31,29 @@ func NewTracker() *Tracker {
 	return &Tracker{jobs: make(map[string]Info)}
 }
 
-// Set updates live progress for jobID, preserving Stage if info.Stage is empty.
+// Set updates live progress for jobID, preserving Stage and ExtraETASec when omitted.
 func (t *Tracker) Set(jobID string, info Info) {
 	t.mu.Lock()
-	if info.Stage == "" {
-		if prev, ok := t.jobs[jobID]; ok {
+	if prev, ok := t.jobs[jobID]; ok {
+		if info.Stage == "" {
 			info.Stage = prev.Stage
 		}
+		if info.ExtraETASec == 0 {
+			info.ExtraETASec = prev.ExtraETASec
+		}
 	}
+	if info.ExtraETASec > 0 && info.ETASec > 0 {
+		info.ETASec += info.ExtraETASec
+	}
+	t.jobs[jobID] = info
+	t.mu.Unlock()
+}
+
+// SetExtraETA sets the post-transcode ETA (in seconds) added to transcode ETAs.
+func (t *Tracker) SetExtraETA(jobID string, extraETASec float64) {
+	t.mu.Lock()
+	info := t.jobs[jobID]
+	info.ExtraETASec = extraETASec
 	t.jobs[jobID] = info
 	t.mu.Unlock()
 }
@@ -47,6 +63,17 @@ func (t *Tracker) SetStage(jobID, stage string) {
 	t.mu.Lock()
 	info := t.jobs[jobID]
 	info.Stage = stage
+	t.jobs[jobID] = info
+	t.mu.Unlock()
+}
+
+// SetStageProgress updates the active stage label, percent, and total ETA for jobID.
+func (t *Tracker) SetStageProgress(jobID, stage string, percent, etaSec float64) {
+	t.mu.Lock()
+	info := t.jobs[jobID]
+	info.Stage = stage
+	info.Percent = percent
+	info.ETASec = etaSec
 	t.jobs[jobID] = info
 	t.mu.Unlock()
 }

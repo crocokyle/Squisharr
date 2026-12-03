@@ -196,7 +196,7 @@ func TestCopyFileVerifiedChecksum(t *testing.T) {
 	if err := os.WriteFile(src, payload, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	hash, err := copyFileVerified(src, dst)
+	hash, _, err := copyFileVerified(src, dst, nil)
 	if err != nil {
 		t.Fatalf("copyFileVerified: %v", err)
 	}

@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/crocokyle/Squisharr/internal/scanner"
 )
@@ -68,6 +69,23 @@ func VerifyAndDeliverWithStage(
 	outputDir string,
 	libRoots []string,
 	onStage func(string),
+) (string, VerificationResult, error) {
+	return VerifyAndDeliverWithCallbacks(ctx, ffprobePath, origPath, tempOutPath, targetExt, requireSmaller, maxSizeRatio, outputDir, libRoots, onStage, nil)
+}
+
+// VerifyAndDeliverWithCallbacks behaves like VerifyAndDeliver while reporting stage transitions and copy-back byte progress.
+func VerifyAndDeliverWithCallbacks(
+	ctx context.Context,
+	ffprobePath string,
+	origPath string,
+	tempOutPath string,
+	targetExt string,
+	requireSmaller bool,
+	maxSizeRatio float64,
+	outputDir string,
+	libRoots []string,
+	onStage func(string),
+	onCopyProgress func(copiedBytes, totalBytes int64, rateBytesPerSec float64),
 ) (string, VerificationResult, error) {
 	if onStage != nil {
 		onStage("Verifying output (ffprobe)")
@@ -161,7 +179,7 @@ func VerifyAndDeliverWithStage(
 	if onStage != nil {
 		onStage("Copying back (SHA-256)")
 	}
-	if err := moveFile(tempOutPath, swapPath); err != nil {
+	if err := moveFileWithProgress(tempOutPath, swapPath, onCopyProgress); err != nil {
 		_ = os.Remove(swapPath)
 		return "", ver, fmt.Errorf("stage swap in target dir: %w", err)
 	}
@@ -177,65 +195,122 @@ func VerifyAndDeliverWithStage(
 	return finalPath, ver, nil
 }
 
+// CopyProgressFunc receives periodic byte progress and throughput during file copies.
+type CopyProgressFunc func(copiedBytes, totalBytes int64, rateBytesPerSec float64)
+
 // CopyFile copies src to dst without removing src (used for cache staging),
 // verifying the destination matches the inline SHA-256 checksum of the source stream.
 func CopyFile(src, dst string) error {
-	_, err := copyFileVerified(src, dst)
+	_, _, err := copyFileVerified(src, dst, nil)
 	return err
 }
 
-func copyFileVerified(src, dst string) (string, error) {
+// CopyFileWithProgress copies src to dst with SHA-256 verification, reporting transfer progress
+// and returning the average transfer rate in bytes/sec.
+func CopyFileWithProgress(src, dst string, onProgress CopyProgressFunc) (float64, error) {
+	_, rate, err := copyFileVerified(src, dst, onProgress)
+	return rate, err
+}
+
+type progressReader struct {
+	r          io.Reader
+	total      int64
+	copied     int64
+	start      time.Time
+	lastReport time.Time
+	onProgress CopyProgressFunc
+}
+
+func (pr *progressReader) Read(p []byte) (int, error) {
+	n, err := pr.r.Read(p)
+	if n > 0 {
+		pr.copied += int64(n)
+		now := time.Now()
+		if pr.onProgress != nil && (now.Sub(pr.lastReport) >= 400*time.Millisecond || pr.copied >= pr.total) {
+			elapsed := now.Sub(pr.start).Seconds()
+			var rate float64
+			if elapsed > 0 {
+				rate = float64(pr.copied) / elapsed
+			}
+			pr.onProgress(pr.copied, pr.total, rate)
+			pr.lastReport = now
+		}
+	}
+	return n, err
+}
+
+func copyFileVerified(src, dst string, onProgress CopyProgressFunc) (string, float64, error) {
 	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
-		return "", err
+		return "", 0, err
 	}
 	in, err := os.Open(src)
 	if err != nil {
-		return "", err
+		return "", 0, err
 	}
 	defer in.Close()
 
+	var totalBytes int64
+	if info, statErr := in.Stat(); statErr == nil {
+		totalBytes = info.Size()
+	}
+
 	out, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
 	if err != nil {
-		return "", err
+		return "", 0, err
 	}
+	start := time.Now()
 	srcHasher := sha256.New()
-	if _, err := io.Copy(out, io.TeeReader(in, srcHasher)); err != nil {
+	var reader io.Reader = io.TeeReader(in, srcHasher)
+	if onProgress != nil {
+		reader = &progressReader{r: reader, total: totalBytes, start: start, lastReport: start, onProgress: onProgress}
+	}
+	written, err := io.Copy(out, reader)
+	if err != nil {
 		_ = out.Close()
 		_ = os.Remove(dst)
-		return "", err
+		return "", 0, err
 	}
 	if err := out.Close(); err != nil {
 		_ = os.Remove(dst)
-		return "", err
+		return "", 0, err
+	}
+	elapsed := time.Since(start).Seconds()
+	var rate float64
+	if elapsed > 0 {
+		rate = float64(written) / elapsed
 	}
 
 	expected := hex.EncodeToString(srcHasher.Sum(nil))
 	verifyF, err := os.Open(dst)
 	if err != nil {
 		_ = os.Remove(dst)
-		return "", fmt.Errorf("verify copied file %q: %w", dst, err)
+		return "", 0, fmt.Errorf("verify copied file %q: %w", dst, err)
 	}
 	dstHasher := sha256.New()
 	_, copyErr := io.Copy(dstHasher, verifyF)
 	_ = verifyF.Close()
 	if copyErr != nil {
 		_ = os.Remove(dst)
-		return "", fmt.Errorf("verify copied file %q: %w", dst, copyErr)
+		return "", 0, fmt.Errorf("verify copied file %q: %w", dst, copyErr)
 	}
 	actual := hex.EncodeToString(dstHasher.Sum(nil))
 	if actual != expected {
 		_ = os.Remove(dst)
-		return "", fmt.Errorf("copy checksum mismatch for %q: expected %s got %s", dst, expected, actual)
+		return "", 0, fmt.Errorf("copy checksum mismatch for %q: expected %s got %s", dst, expected, actual)
 	}
-	return expected, nil
+	return expected, rate, nil
 }
 
 func moveFile(src, dst string) error {
+	return moveFileWithProgress(src, dst, nil)
+}
+
+func moveFileWithProgress(src, dst string, onProgress CopyProgressFunc) error {
 	if err := os.Rename(src, dst); err == nil {
 		return nil
 	}
 	// Cross-device fallback (e.g., /cache -> /media) with SHA-256 verification.
-	if _, err := copyFileVerified(src, dst); err != nil {
+	if _, _, err := copyFileVerified(src, dst, onProgress); err != nil {
 		return err
 	}
 	return os.Remove(src)
