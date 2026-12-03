@@ -42,8 +42,14 @@ export function HistoryDrawer({ fileId, filePath, mode = 'live', onClose }: Prop
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex justify-end bg-black/80 backdrop-blur-xs">
-      <div className="flex h-full w-full max-w-2xl flex-col border-l border-neutral-800 bg-black shadow-2xl">
+    <div
+      onClick={onClose}
+      className="fixed inset-0 z-50 flex justify-end bg-black/80 backdrop-blur-xs"
+    >
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className="flex h-full w-full max-w-2xl flex-col border-l border-neutral-800 bg-black shadow-2xl"
+      >
         <div className="flex items-center justify-between border-b border-neutral-800 px-6 py-4">
           <div className="min-w-0">
             <h2 className="text-lg font-semibold text-white">
