@@ -46,8 +46,8 @@ Users configure **multiple Libraries**, each with one or more root paths, an ena
 
 Before running a profile against a live library, users can click **"Test Profile"**:
 
-> * **Inputs:** Number of sample files (N, default 5\) and a **custom output directory** (never touches or overwrites originals).  
-> * **Maximum-Diversity Sampling Algorithm:** Instead of pure random selection, the engine computes a **feature signature** for every file in the library: \\text{Signature} \= (\\text{Container}, \\text{VideoCodec}, \\text{HeightBucket}, \\text{HDR/SDR}, \\text{AudioCodec}, \\text{SubType}) It groups files by signature and uses **stratified farthest-point sampling** to pick N files from the most distinct clusters (e.g., one 4K HDR MKV with TrueHD \+ PGS, one 1080p H.264 MP4 with AAC, one 720p AVI, etc.).  
+> * **Inputs:** A **custom output directory** (never touches or overwrites originals).  
+> * **Maximum-Diversity Sampling Algorithm:** Instead of pure random selection or a fixed sample count, the engine computes a **feature signature** for every file in the library: \\text{Signature} \= (\\text{Container}, \\text{VideoCodec}, \\text{HeightBucket}, \\text{HDR/SDR}, \\text{AudioCodec}, \\text{SubType}) It groups files by unique signature and automatically selects **one file for each unique signature** (ordered by farthest-point diversity) so every media variant in the library is covered.  
 > * **Re-roll:** Clicking "Re-roll" picks new random files from the same diverse clusters so users can test multiple batches without repeats.  
 > * **Review:** Displays a side-by-side comparison table (Original vs. Output size, duration, generated FFmpeg command, and stream diff) with a link to inspect the files in the custom output folder.
 

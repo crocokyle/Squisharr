@@ -102,13 +102,9 @@ type Candidate struct {
 	Signature FeatureSignature
 }
 
-// SelectDiverseSamples picks up to n files using stratified farthest-point sampling
-// across feature-signature clusters, skipping any file ID in excludeIDs.
-func SelectDiverseSamples(files []db.MediaFile, n int, excludeIDs []int64) []Candidate {
-	if n <= 0 {
-		n = 5
-	}
-
+// SelectOnePerSignature groups files by unique FeatureSignature and picks one file
+// for each unique signature (ordered by farthest-point diversity), skipping any file ID in excludeIDs.
+func SelectOnePerSignature(files []db.MediaFile, excludeIDs []int64) []Candidate {
 	clusters := make(map[string][]Candidate)
 	var clusterKeys []string
 
@@ -133,25 +129,19 @@ func SelectDiverseSamples(files []db.MediaFile, n int, excludeIDs []int64) []Can
 	}
 	slices.Sort(clusterKeys)
 
-	// Stratified farthest-point selection across clusters.
-	selected := make([]Candidate, 0, n)
-	usedClusters := make(map[string]bool)
+	// Pick one representative from every unique signature cluster, ordered by farthest-point diversity.
+	selected := make([]Candidate, 0, len(clusterKeys))
+	usedClusters := make(map[string]bool, len(clusterKeys))
 
-	// Seed with the first cluster.
 	firstKey := clusterKeys[0]
 	selected = append(selected, clusters[firstKey][0])
-	clusters[firstKey] = clusters[firstKey][1:]
 	usedClusters[firstKey] = true
 
-	for len(selected) < n {
-		// Find the unused cluster farthest from already-selected signatures.
+	for len(selected) < len(clusterKeys) {
 		bestKey := ""
 		bestDist := -1
 		for _, k := range clusterKeys {
-			if len(clusters[k]) == 0 {
-				continue
-			}
-			if len(usedClusters) < len(clusterKeys) && usedClusters[k] {
+			if usedClusters[k] {
 				continue
 			}
 			candSig := clusters[k][0].Signature
@@ -170,7 +160,6 @@ func SelectDiverseSamples(files []db.MediaFile, n int, excludeIDs []int64) []Can
 			break
 		}
 		selected = append(selected, clusters[bestKey][0])
-		clusters[bestKey] = clusters[bestKey][1:]
 		usedClusters[bestKey] = true
 	}
 

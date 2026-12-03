@@ -521,7 +521,6 @@ func (s *Server) handleTestModeRun(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		LibraryID      int64   `json:"library_id"`
 		ProfileID      int64   `json:"profile_id"`
-		SampleCount    int     `json:"sample_count"`
 		OutputDir      string  `json:"output_dir"`
 		ExcludeFileIDs []int64 `json:"exclude_file_ids"`
 	}
@@ -553,7 +552,7 @@ func (s *Server) handleTestModeRun(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
 	}
-	candidates := testmode.SelectDiverseSamples(files, req.SampleCount, req.ExcludeFileIDs)
+	candidates := testmode.SelectOnePerSignature(files, req.ExcludeFileIDs)
 	if len(candidates) == 0 {
 		writeJSON(w, http.StatusOK, map[string]any{"samples": []any{}, "selected_file_ids": []int64{}})
 		return

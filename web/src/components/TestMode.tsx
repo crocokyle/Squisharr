@@ -7,7 +7,6 @@ export function TestMode() {
   const [profiles, setProfiles] = useState<TargetProfile[]>([]);
   const [libraryId, setLibraryId] = useState<number>(0);
   const [profileId, setProfileId] = useState<number>(0);
-  const [sampleCount, setSampleCount] = useState<number>(5);
   const [outputDir, setOutputDir] = useState<string>('/cache/test-output');
   const [seenIds, setSeenIds] = useState<number[]>([]);
   const [samples, setSamples] = useState<TestSampleResult[]>([]);
@@ -31,7 +30,6 @@ export function TestMode() {
       const res = await api.runTestMode({
         library_id: libraryId,
         profile_id: profileId,
-        sample_count: sampleCount,
         output_dir: outputDir,
         exclude_file_ids: excludeIds,
       });
@@ -49,10 +47,10 @@ export function TestMode() {
       <div className="rounded-xl border border-neutral-800/80 bg-neutral-950 p-5">
         <h2 className="text-base font-semibold text-white">Smart Diverse Sampling (Test Mode)</h2>
         <p className="mt-1 text-xs text-neutral-400">
-          Selects maximally diverse files across container, codec, resolution, HDR, audio, and subtitle clusters and writes outputs to a custom folder without touching originals.
+          Scans the selected library for unique feature signatures (container, codec, resolution, HDR, audio, subtitle) and automatically tests one file per unique signature into a custom folder without touching originals.
         </p>
 
-        <div className="mt-4 grid gap-3 sm:grid-cols-4">
+        <div className="mt-4 grid gap-3 sm:grid-cols-3">
           <label className="text-xs text-neutral-300">
             Library
             <select value={libraryId} onChange={(e) => { setLibraryId(Number(e.target.value)); setSeenIds([]); }} className="mt-1 w-full rounded-lg border border-neutral-800 bg-black px-3 py-2 text-sm text-white">
@@ -64,10 +62,6 @@ export function TestMode() {
             <select value={profileId} onChange={(e) => setProfileId(Number(e.target.value))} className="mt-1 w-full rounded-lg border border-neutral-800 bg-black px-3 py-2 text-sm text-white">
               {profiles.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
             </select>
-          </label>
-          <label className="text-xs text-neutral-300">
-            Sample Count (N)
-            <input type="number" min={1} max={20} value={sampleCount} onChange={(e) => setSampleCount(Number(e.target.value))} className="mt-1 w-full rounded-lg border border-neutral-800 bg-black px-3 py-2 text-sm text-white" />
           </label>
           <label className="text-xs text-neutral-300">
             Custom Output Folder

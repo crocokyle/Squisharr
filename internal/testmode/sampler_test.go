@@ -27,10 +27,10 @@ func TestSelectDiverseSamplesAndReroll(t *testing.T) {
 		{ID: 4, Path: "/m/c1.avi", FFprobeJSON: makeProbeJSON("mpeg4", 480, "mp3")},
 	}
 
-	// Asking for 3 samples should pick 1 from each of the 3 distinct clusters.
-	sel := SelectDiverseSamples(files, 3, nil)
+	// Should automatically pick 1 file from each of the 3 unique signature clusters.
+	sel := SelectOnePerSignature(files, nil)
 	if len(sel) != 3 {
-		t.Fatalf("expected 3 diverse samples, got %d", len(sel))
+		t.Fatalf("expected 3 samples (one per unique signature), got %d", len(sel))
 	}
 	seenKeys := make(map[string]bool)
 	for _, s := range sel {
@@ -41,7 +41,7 @@ func TestSelectDiverseSamplesAndReroll(t *testing.T) {
 	}
 
 	// Re-roll excluding [1, 3, 4] should pick file 2 without repeats.
-	reroll := SelectDiverseSamples(files, 3, []int64{1, 3, 4})
+	reroll := SelectOnePerSignature(files, []int64{1, 3, 4})
 	if len(reroll) != 1 || reroll[0].File.ID != 2 {
 		t.Fatalf("expected reroll to select remaining file 2, got %+v", reroll)
 	}

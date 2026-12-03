@@ -118,7 +118,6 @@ export const api = {
   runTestMode: (payload: {
     library_id: number;
     profile_id: number;
-    sample_count: number;
     output_dir: string;
     exclude_file_ids: number[];
   }) =>
