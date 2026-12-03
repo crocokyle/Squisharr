@@ -42,6 +42,7 @@ export interface EnrichedJob extends Job {
   speed?: string;
   eta_sec?: number;
   stage?: string;
+  bottleneck?: 'gpu' | 'cpu' | 'io' | '';
   video_codec?: string;
   resolution?: string;
   library_name?: string;

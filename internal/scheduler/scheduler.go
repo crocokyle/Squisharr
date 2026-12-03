@@ -16,6 +16,7 @@ import (
 	"github.com/crocokyle/Squisharr/internal/config"
 	"github.com/crocokyle/Squisharr/internal/db"
 	"github.com/crocokyle/Squisharr/internal/logs"
+	"github.com/crocokyle/Squisharr/internal/metrics"
 	"github.com/crocokyle/Squisharr/internal/nodegrpc"
 	"github.com/crocokyle/Squisharr/internal/profile"
 	"github.com/crocokyle/Squisharr/internal/progress"
@@ -148,6 +149,10 @@ func (s *Scheduler) GetLiveLog(jobID string) (string, bool) {
 // ReportRemoteProgress updates live progress and log buffer for an active remote job.
 func (s *Scheduler) ReportRemoteProgress(_ context.Context, req *nodegrpc.JobProgressRequest) (*nodegrpc.JobProgressResponse, error) {
 	if s.Tracker != nil {
+		bottleneck := ""
+		if req.Stage == "Transcoding" {
+			bottleneck = req.Bottleneck
+		}
 		s.Tracker.Set(req.JobID, progress.Info{
 			Percent:    req.Percent,
 			FPS:        req.FPS,
@@ -155,6 +160,7 @@ func (s *Scheduler) ReportRemoteProgress(_ context.Context, req *nodegrpc.JobPro
 			OutTimeSec: req.OutTimeSec,
 			ETASec:     req.ETASec,
 			Stage:      req.Stage,
+			Bottleneck: bottleneck,
 		})
 	}
 	if req.LogText != "" {
@@ -363,7 +369,36 @@ func (s *Scheduler) executeJob(ctx context.Context, job *db.Job, mf db.MediaFile
 			s.Tracker.SetExtraETA(job.ID, 1.5)
 		}
 	}
-	runErr := cmd.Run()
+	var runErr error
+	if startErr := cmd.Start(); startErr != nil {
+		runErr = startErr
+	} else {
+		bnDone := make(chan struct{})
+		if s.Tracker != nil && cmd.Process != nil {
+			pid := cmd.Process.Pid
+			go func() {
+				var procSampler metrics.ProcCPUSampler
+				procSampler.Sample(pid)
+				t := time.NewTicker(1500 * time.Millisecond)
+				defer t.Stop()
+				for {
+					select {
+					case <-bnDone:
+						return
+					case <-jobCtx.Done():
+						return
+					case <-t.C:
+						procCPU, inIOWait := procSampler.Sample(pid)
+						gpu := metrics.SampleGPU()
+						bn := metrics.ClassifyBottleneck("Transcoding", procCPU, inIOWait, gpu)
+						s.Tracker.SetBottleneck(job.ID, bn)
+					}
+				}
+			}()
+		}
+		runErr = cmd.Wait()
+		close(bnDone)
+	}
 	if s.Tracker != nil {
 		defer s.Tracker.Delete(job.ID)
 	}

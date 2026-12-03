@@ -21,3 +21,21 @@ func TestParseFFmpegLine(t *testing.T) {
 		t.Fatalf("expected positive ETASec, got %v", info.ETASec)
 	}
 }
+
+func TestTrackerBottleneckClearedOutsideTranscoding(t *testing.T) {
+	tr := NewTracker()
+	tr.SetStage("j1", "Transcoding")
+	tr.SetBottleneck("j1", "gpu")
+	tr.Set("j1", Info{Percent: 45, FPS: 120})
+
+	got, ok := tr.Get("j1")
+	if !ok || got.Bottleneck != "gpu" {
+		t.Fatalf("expected bottleneck 'gpu' preserved during Transcoding, got %+v", got)
+	}
+
+	tr.SetStage("j1", "Copy to library")
+	got2, _ := tr.Get("j1")
+	if got2.Bottleneck != "" {
+		t.Fatalf("expected bottleneck cleared when leaving Transcoding, got %q", got2.Bottleneck)
+	}
+}

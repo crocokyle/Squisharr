@@ -12,7 +12,13 @@ import { Cpu, HardDrive, Zap, Minus, Plus, Clock, Database, Server, Settings, Tr
 import { api, DashboardStats, formatBytes, formatDurationSec, NodeUtilizationResponse, RemoteNode, WorkerCounts } from '../api';
 import { RunPauseControl } from './RunPauseControl';
 
-const NODE_COLORS = ['#a855f7', '#f97316', '#ec4899', '#eab308', '#6366f1', '#14b8a6'];
+const UTIL_METRICS = [
+  { suffix: 'cpu', label: 'CPU', color: '#f59e0b' },
+  { suffix: 'enc', label: 'ENC', color: '#10b981' },
+  { suffix: 'gpu', label: 'GPU', color: '#a855f7' },
+  { suffix: 'dec', label: 'DEC', color: '#06b6d4' },
+  { suffix: 'iowait', label: 'I/O', color: '#38bdf8' },
+] as const;
 
 interface DashboardProps {
   mode?: 'live' | 'test';
@@ -382,63 +388,49 @@ export function Dashboard({ mode = 'live', refreshKey = 0, onStats, onNodesChang
         </div>
 
         {mode === 'live' && (
-          <div className="rounded-xl border border-neutral-800/80 bg-neutral-950 p-5">
-            <div className="mb-4 flex flex-wrap items-start justify-between gap-3">
-              <div>
-                <h2 className="text-base font-semibold text-white">Node CPU &amp; GPU Utilization</h2>
-                <p className="text-xs text-neutral-400">Solid = CPU % · Dashed = GPU %</p>
-              </div>
-              <div className="flex flex-wrap items-center gap-3 text-xs">
-                {util.nodes.map((n, idx) => {
-                  const color = NODE_COLORS[idx % NODE_COLORS.length];
-                  return (
-                    <span key={n.node_id} className="inline-flex items-center gap-1.5 text-neutral-300">
-                      <span className="h-2.5 w-2.5 rounded-full" style={{ backgroundColor: color }} />
-                      {n.label}
-                    </span>
-                  );
-                })}
-              </div>
-            </div>
-
-            <div className="h-64 w-full">
-              <ResponsiveContainer width="100%" height="100%">
-                <LineChart data={util.series}>
-                  <CartesianGrid strokeDasharray="3 3" stroke="#171717" />
-                  <XAxis dataKey="bucket" stroke="#737373" fontSize={12} />
-                  <YAxis domain={[0, 100]} stroke="#737373" fontSize={12} unit="%" />
-                  <Tooltip
-                    contentStyle={{ backgroundColor: '#000000', borderColor: '#262626', fontSize: '12px' }}
-                  />
-                  {util.nodes.flatMap((n, idx) => {
-                    const color = NODE_COLORS[idx % NODE_COLORS.length];
-                    return [
-                      <Line
-                        key={`${n.node_id}_cpu`}
-                        type="monotone"
-                        dataKey={`${n.node_id}_cpu`}
-                        name={`${n.label} CPU %`}
-                        stroke={color}
-                        strokeWidth={2}
-                        dot={false}
-                        isAnimationActive={false}
-                      />,
-                      <Line
-                        key={`${n.node_id}_gpu`}
-                        type="monotone"
-                        dataKey={`${n.node_id}_gpu`}
-                        name={`${n.label} GPU %`}
-                        stroke={color}
-                        strokeWidth={2}
-                        strokeDasharray="4 4"
-                        dot={false}
-                        isAnimationActive={false}
-                      />,
-                    ];
-                  })}
-                </LineChart>
-              </ResponsiveContainer>
-            </div>
+          <div className={`grid gap-3 ${util.nodes.length >= 2 ? 'grid-cols-2' : 'grid-cols-1'}`}>
+            {util.nodes.map((n) => {
+              const chartHeight = util.nodes.length >= 3 ? 'h-28' : 'h-64';
+              return (
+                <div key={n.node_id} className="rounded-xl border border-neutral-800/80 bg-neutral-950 p-4">
+                  <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                    <h2 className="text-sm font-semibold text-white truncate">{n.label}</h2>
+                    <div className="flex flex-wrap items-center gap-2.5 text-[11px]">
+                      {UTIL_METRICS.map((m) => (
+                        <span key={m.suffix} className="inline-flex items-center gap-1 text-neutral-300">
+                          <span className="h-2 w-2 rounded-full" style={{ backgroundColor: m.color }} />
+                          {m.label}
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                  <div className={`${chartHeight} w-full`}>
+                    <ResponsiveContainer width="100%" height="100%">
+                      <LineChart data={util.series}>
+                        <CartesianGrid strokeDasharray="3 3" stroke="#171717" />
+                        <XAxis dataKey="bucket" stroke="#737373" fontSize={11} />
+                        <YAxis domain={[0, 100]} stroke="#737373" fontSize={11} unit="%" width={38} />
+                        <Tooltip
+                          contentStyle={{ backgroundColor: '#000000', borderColor: '#262626', fontSize: '12px' }}
+                        />
+                        {UTIL_METRICS.map((m) => (
+                          <Line
+                            key={`${n.node_id}_${m.suffix}`}
+                            type="monotone"
+                            dataKey={`${n.node_id}_${m.suffix}`}
+                            name={`${m.label} %`}
+                            stroke={m.color}
+                            strokeWidth={2}
+                            dot={false}
+                            isAnimationActive={false}
+                          />
+                        ))}
+                      </LineChart>
+                    </ResponsiveContainer>
+                  </div>
+                </div>
+              );
+            })}
           </div>
         )}
       </div>

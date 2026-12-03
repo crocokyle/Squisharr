@@ -663,6 +663,7 @@ type EnrichedJob struct {
 	Speed           string  `json:"speed,omitempty"`
 	ETASec          float64 `json:"eta_sec"`
 	Stage           string  `json:"stage,omitempty"`
+	Bottleneck      string  `json:"bottleneck,omitempty"`
 	VideoCodec      string  `json:"video_codec,omitempty"`
 	Resolution      string  `json:"resolution,omitempty"`
 	LibraryName     string  `json:"library_name,omitempty"`

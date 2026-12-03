@@ -18,6 +18,7 @@ type Info struct {
 	ETASec      float64 `json:"eta_sec"`
 	ExtraETASec float64 `json:"-"`
 	Stage       string  `json:"stage,omitempty"`
+	Bottleneck  string  `json:"bottleneck,omitempty"`
 }
 
 // Tracker stores thread-safe live progress for currently running jobs.
@@ -41,6 +42,9 @@ func (t *Tracker) Set(jobID string, info Info) {
 		if info.ExtraETASec == 0 {
 			info.ExtraETASec = prev.ExtraETASec
 		}
+		if info.Bottleneck == "" {
+			info.Bottleneck = prev.Bottleneck
+		}
 	}
 	if info.ExtraETASec > 0 && info.ETASec > 0 {
 		info.ETASec += info.ExtraETASec
@@ -63,6 +67,9 @@ func (t *Tracker) SetStage(jobID, stage string) {
 	t.mu.Lock()
 	info := t.jobs[jobID]
 	info.Stage = stage
+	if stage != "Transcoding" {
+		info.Bottleneck = ""
+	}
 	t.jobs[jobID] = info
 	t.mu.Unlock()
 }
@@ -74,6 +81,18 @@ func (t *Tracker) SetStageProgress(jobID, stage string, percent, etaSec float64)
 	info.Stage = stage
 	info.Percent = percent
 	info.ETASec = etaSec
+	if stage != "Transcoding" {
+		info.Bottleneck = ""
+	}
+	t.jobs[jobID] = info
+	t.mu.Unlock()
+}
+
+// SetBottleneck sets the live bottleneck ("gpu", "cpu", "io") for jobID.
+func (t *Tracker) SetBottleneck(jobID, bottleneck string) {
+	t.mu.Lock()
+	info := t.jobs[jobID]
+	info.Bottleneck = bottleneck
 	t.jobs[jobID] = info
 	t.mu.Unlock()
 }

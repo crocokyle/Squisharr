@@ -132,7 +132,7 @@ function getWorkerCriteriaBadges(job: EnrichedJob): { label: string; title: stri
   return badges;
 }
 
-type SortKey = 'file' | 'library' | 'codec' | 'resolution' | 'tasks' | 'fps' | 'progress' | 'eta' | 'status' | 'original' | 'output' | 'ratio' | 'time';
+type SortKey = 'file' | 'library' | 'codec' | 'resolution' | 'tasks' | 'fps' | 'progress' | 'eta' | 'status' | 'bottleneck' | 'original' | 'output' | 'ratio' | 'time';
 
 function JobTable({ tab, mode = 'live', refreshKey = 0, nodeFilter = 'all', onOpenHistory }: TableProps) {
   const [jobs, setJobs] = useState<EnrichedJob[]>([]);
@@ -192,6 +192,8 @@ function JobTable({ tab, mode = 'live', refreshKey = 0, nodeFilter = 'all', onOp
           const sb = tab === 'active' ? (b.stage || 'Running') : (b.failure_status || b.error_summary || 'Failed');
           return dir * sa.localeCompare(sb);
         }
+        case 'bottleneck':
+          return dir * (a.bottleneck || '').localeCompare(b.bottleneck || '');
         case 'original':
           return dir * (a.original_size_bytes - b.original_size_bytes);
         case 'output':
@@ -299,6 +301,7 @@ function JobTable({ tab, mode = 'live', refreshKey = 0, nodeFilter = 'all', onOp
             {tab !== 'active' && renderSortHeader('resolution', 'Resolution')}
             {renderSortHeader('tasks', 'Tasks')}
             {tab === 'active' && renderSortHeader('status', 'Status')}
+            {tab === 'active' && renderSortHeader('bottleneck', 'Bottleneck')}
             {tab === 'active' && renderSortHeader('fps', 'FPS')}
             {tab === 'active' && renderSortHeader('progress', 'Progress')}
             {tab === 'active' && renderSortHeader('eta', 'ETA')}
@@ -417,6 +420,25 @@ function JobTable({ tab, mode = 'live', refreshKey = 0, nodeFilter = 'all', onOp
               {tab === 'active' && (
                 <td className="px-4 py-1.5 text-xs text-neutral-300 whitespace-nowrap">
                   {job.stage || 'Running'}
+                </td>
+              )}
+              {tab === 'active' && (
+                <td className="px-4 py-1.5 text-center whitespace-nowrap">
+                  {job.bottleneck === 'gpu' ? (
+                    <span title="GPU / Encoder bottleneck" aria-label="GPU bottleneck" className="inline-flex text-emerald-400">
+                      <Zap className="h-4 w-4" />
+                    </span>
+                  ) : job.bottleneck === 'cpu' ? (
+                    <span title="CPU bottleneck" aria-label="CPU bottleneck" className="inline-flex text-amber-400">
+                      <Cpu className="h-4 w-4" />
+                    </span>
+                  ) : job.bottleneck === 'io' ? (
+                    <span title="I/O bottleneck" aria-label="I/O bottleneck" className="inline-flex text-sky-400">
+                      <HardDrive className="h-4 w-4" />
+                    </span>
+                  ) : (
+                    <span className="text-neutral-600">—</span>
+                  )}
                 </td>
               )}
               {tab === 'active' && (

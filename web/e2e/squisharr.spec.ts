@@ -325,4 +325,75 @@ test.describe('Squisharr Web UI', () => {
 
     expect(errors).toEqual([]);
   });
+
+  test('Dashboard renders per-node utilization charts and Active Jobs bottleneck icon column', async ({ page }) => {
+    const errors = trackErrors(page);
+
+    await page.route('**/api/nodes/utilization', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          nodes: [
+            { node_id: 'local', label: 'Host (local)' },
+            { node_id: 'anuhea', label: 'Anuhea' },
+          ],
+          series: [
+            {
+              bucket: '13:00:00',
+              local_cpu: 25,
+              local_enc: 85,
+              local_gpu: 40,
+              local_dec: 30,
+              local_iowait: 5,
+              anuhea_cpu: 72,
+              anuhea_enc: 20,
+              anuhea_gpu: 15,
+              anuhea_dec: 10,
+              anuhea_iowait: 3,
+            },
+          ],
+        }),
+      });
+    });
+
+    await page.route('**/api/jobs/active', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify([
+          {
+            id: 'bn-gpu-1',
+            file_id: 201,
+            library_id: 1,
+            is_test: false,
+            node_id: 'local',
+            worker_type: 'gpu',
+            profile_version: 1,
+            task_diff_json: '[{"type":"video_transcode","target_codec":"hevc"}]',
+            ffmpeg_command: '',
+            status: 'running',
+            stage: 'Transcoding',
+            bottleneck: 'gpu',
+            progress_percent: 55.0,
+            fps: 120,
+            original_size_bytes: 2048,
+            queued_at: new Date().toISOString(),
+            file_path: '/nas/ep01.mkv',
+          },
+        ]),
+      });
+    });
+
+    await page.goto('/');
+    await expect(page.getByRole('heading', { name: 'Host (local)' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Anuhea' })).toBeVisible();
+    await expect(page.getByText('ENC', { exact: true }).first()).toBeVisible();
+
+    const bnIcon = page.getByLabel('GPU bottleneck');
+    await expect(bnIcon).toBeVisible();
+    await expect(bnIcon).toHaveText('');
+
+    expect(errors).toEqual([]);
+  });
 });

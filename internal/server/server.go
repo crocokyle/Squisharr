@@ -633,6 +633,7 @@ func (s *Server) handleJobsByStatus(status db.JobStatus, isTest bool) http.Handl
 					jobs[i].Speed = info.Speed
 					jobs[i].ETASec = info.ETASec
 					jobs[i].Stage = info.Stage
+					jobs[i].Bottleneck = info.Bottleneck
 				}
 			}
 		}
@@ -1366,17 +1367,26 @@ func (s *Server) handleListNodes(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) sampleUtilizationLoop() {
+	round1 := func(v float64) float64 { return math.Round(v*10) / 10 }
 	record := func() {
+		cpuPct, ioWaitPct := s.cpuSampler.SampleBreakdown()
+		gpu := metrics.SampleGPU()
 		point := map[string]any{
-			"bucket":    time.Now().Format("15:04:05"),
-			"local_cpu": math.Round(s.cpuSampler.Sample()*10) / 10,
-			"local_gpu": math.Round(metrics.GPUPercent()*10) / 10,
+			"bucket":       time.Now().Format("15:04:05"),
+			"local_cpu":    round1(cpuPct),
+			"local_enc":    round1(gpu.Encoder),
+			"local_gpu":    round1(gpu.GPU),
+			"local_dec":    round1(gpu.Decoder),
+			"local_iowait": round1(ioWaitPct),
 		}
 		if s.hub != nil {
 			for _, n := range s.hub.ListNodes() {
 				if n.Online {
-					point[n.NodeID+"_cpu"] = math.Round(n.CPUPercent*10) / 10
-					point[n.NodeID+"_gpu"] = math.Round(n.GPUPercent*10) / 10
+					point[n.NodeID+"_cpu"] = round1(n.CPUPercent)
+					point[n.NodeID+"_enc"] = round1(n.EncoderPercent)
+					point[n.NodeID+"_gpu"] = round1(n.GPUPercent)
+					point[n.NodeID+"_dec"] = round1(n.DecoderPercent)
+					point[n.NodeID+"_iowait"] = round1(n.IOWaitPercent)
 				}
 			}
 		}

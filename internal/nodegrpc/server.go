@@ -39,6 +39,9 @@ type RemoteNode struct {
 	CacheFreeBytes int64       `json:"cache_free_bytes"`
 	CPUPercent     float64     `json:"cpu_percent"`
 	GPUPercent     float64     `json:"gpu_percent"`
+	EncoderPercent float64     `json:"encoder_percent"`
+	DecoderPercent float64     `json:"decoder_percent"`
+	IOWaitPercent  float64     `json:"iowait_percent"`
 	Online         bool        `json:"online"`
 	Paused         bool        `json:"paused"`
 	Workers        NodeWorkers `json:"workers"`
@@ -483,6 +486,9 @@ func (h *Hub) Heartbeat(_ context.Context, req *HeartbeatRequest) (*HeartbeatRes
 		n.CacheFreeBytes = req.CacheFreeBytes
 		n.CPUPercent = req.CPUPercent
 		n.GPUPercent = req.GPUPercent
+		n.EncoderPercent = req.EncoderPercent
+		n.DecoderPercent = req.DecoderPercent
+		n.IOWaitPercent = req.IOWaitPercent
 		cacheDir = n.CacheDir
 		wCopy = n.Workers
 	}

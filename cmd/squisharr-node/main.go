@@ -122,12 +122,17 @@ func main() {
 				ids = append(ids, id)
 			}
 			activeMu.Unlock()
+			cpuPct, ioWaitPct := cpuSampler.SampleBreakdown()
+			gpu := metrics.SampleGPU()
 			var hbResp nodegrpc.HeartbeatResponse
 			if err := conn.Invoke(ctx, "/"+nodegrpc.ServiceName+"/Heartbeat", &nodegrpc.HeartbeatRequest{
-				NodeID:       nodeID,
-				ActiveJobIDs: ids,
-				CPUPercent:   cpuSampler.Sample(),
-				GPUPercent:   metrics.GPUPercent(),
+				NodeID:         nodeID,
+				ActiveJobIDs:   ids,
+				CPUPercent:     cpuPct,
+				GPUPercent:     gpu.GPU,
+				EncoderPercent: gpu.Encoder,
+				DecoderPercent: gpu.Decoder,
+				IOWaitPercent:  ioWaitPct,
 			}, &hbResp); err != nil {
 				log.Printf("heartbeat warning: %v", err)
 				if status.Code(err) == codes.NotFound {
@@ -348,6 +353,13 @@ func runRemoteJob(ctx context.Context, conn *grpc.ClientConn, serverAddr, nodeID
 	stderrWriter := io.MultiWriter(&stderr, cmd.Stderr)
 	cmd.Stderr = stderrWriter
 
+	var procSampler metrics.ProcCPUSampler
+	var err error
+	if startErr := cmd.Start(); startErr != nil {
+		err = startErr
+	} else if cmd.Process != nil {
+		procSampler.Sample(cmd.Process.Pid)
+	}
 	progDone := make(chan struct{})
 	go func() {
 		t := time.NewTicker(1 * time.Second)
@@ -360,6 +372,11 @@ func runRemoteJob(ctx context.Context, conn *grpc.ClientConn, serverAddr, nodeID
 				return
 			case <-t.C:
 				info, _ := tracker.Get(job.JobID)
+				bn := ""
+				if cmd.Process != nil {
+					procCPU, inIOWait := procSampler.Sample(cmd.Process.Pid)
+					bn = metrics.ClassifyBottleneck("Transcoding", procCPU, inIOWait, metrics.SampleGPU())
+				}
 				var resp nodegrpc.JobProgressResponse
 				_ = conn.Invoke(ctx, "/"+nodegrpc.ServiceName+"/ReportJobProgress", &nodegrpc.JobProgressRequest{
 					JobID:      job.JobID,
@@ -370,13 +387,16 @@ func runRemoteJob(ctx context.Context, conn *grpc.ClientConn, serverAddr, nodeID
 					OutTimeSec: info.OutTimeSec,
 					ETASec:     info.ETASec,
 					Stage:      "Transcoding",
+					Bottleneck: bn,
 					LogText:    logBuf.String() + "\n--- FFMPEG STDERR (LIVE) ---\n" + stderr.String(),
 				}, &resp)
 			}
 		}
 	}()
 
-	err := cmd.Run()
+	if err == nil {
+		err = cmd.Wait()
+	}
 	close(progDone)
 	fmt.Fprintf(&logBuf, "--- FFMPEG STDOUT ---\n%s\n--- FFMPEG STDERR ---\n%s\n", stdout.String(), stderr.String())
 

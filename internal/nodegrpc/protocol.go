@@ -53,6 +53,9 @@ type HeartbeatRequest struct {
 	CacheFreeBytes int64    `json:"cache_free_bytes"`
 	CPUPercent     float64  `json:"cpu_percent"`
 	GPUPercent     float64  `json:"gpu_percent"`
+	EncoderPercent float64  `json:"encoder_percent"`
+	DecoderPercent float64  `json:"decoder_percent"`
+	IOWaitPercent  float64  `json:"iowait_percent"`
 }
 
 // HeartbeatResponse is returned by the central server.
@@ -110,6 +113,7 @@ type JobProgressRequest struct {
 	OutTimeSec float64 `json:"out_time_sec"`
 	ETASec     float64 `json:"eta_sec"`
 	Stage      string  `json:"stage,omitempty"`
+	Bottleneck string  `json:"bottleneck,omitempty"`
 	LogText    string  `json:"log_text,omitempty"`
 }
 

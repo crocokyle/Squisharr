@@ -31,6 +31,11 @@ type CPUSampler struct {
 	hasPrev    bool
 }
 
+// SampleBreakdown returns CPU utilization % and 0 for iowait on Windows.
+func (s *CPUSampler) SampleBreakdown() (float64, float64) {
+	return s.Sample(), 0
+}
+
 // Sample returns CPU utilization percentage (0-100) since the previous call.
 func (s *CPUSampler) Sample() float64 {
 	var idleFT, kernelFT, userFT filetime
