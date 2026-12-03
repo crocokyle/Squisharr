@@ -150,7 +150,7 @@ Runs automatically on first setup (and on-demand from Settings) using a small sy
    * **Queue:** Upcoming files awaiting dispatch, showing assigned worker bucket (GPU, CPU, I/O), estimated size, and planned tasks.  
    * **Active:** Real-time progress bars, current FPS, speed multiplier (e.g., 4.2x), and active FFmpeg command preview.  
    * **Success:** Completed files (replaced in-place automatically—no staging area), showing size saved, duration, and completion timestamp.  
-   * **Failures:** Dedicated list of failed files with human-readable error summaries and one-click **Retry** or **Ignore** actions. Includes an **Auto-Delete Failures** setting (**off by default**) guarded by a **bold safety warning and explicit confirmation dialog** before enabling.  
+   * **Failures:** Dedicated list of failed files featuring a **Status** column with a user-friendly reason for why the job failed (e.g., `"Rejected: output >= 98% of original"`, `"Duration mismatch (> 1%)"`, `"FFmpeg exited with code 1"`), plus one-click **Retry** or **Ignore** actions. Includes an **Auto-Delete Failures** setting (**off by default**) guarded by a **bold safety warning and explicit confirmation dialog** before enabling.  
    * **Per-File Job History Drawer:** Clicking any file across Queue, Success, or Failures opens its full **Job History** list, displaying every past attempt's orchestration/meta status info and expandable FFmpeg `stdout` / `stderr` logs.
 
 ## **9\. Phased Implementation Roadmap**
