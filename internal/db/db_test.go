@@ -102,3 +102,49 @@ func TestOpenWALAndJobHistory(t *testing.T) {
 		t.Fatalf("unexpected failed jobs: %+v", failed)
 	}
 }
+
+func TestThroughputStatsDecreasesWhenFileGrows(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "squisharr.db")
+	store, err := Open(dbPath)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer store.Close()
+
+	prof, _ := store.CreateProfile("P", `{}`)
+	lib, _ := store.CreateLibrary("L", []string{"/media"}, prof.ID, true, false)
+	mf1 := &MediaFile{LibraryID: lib.ID, Path: "/media/shrunk.mkv", SizeBytes: 1000, MtimeNS: 1, Status: FileStatusSuccess}
+	mf2 := &MediaFile{LibraryID: lib.ID, Path: "/media/grew.mkv", SizeBytes: 1000, MtimeNS: 1, Status: FileStatusSuccess}
+	_ = store.UpsertMediaFile(mf1)
+	_ = store.UpsertMediaFile(mf2)
+
+	now := time.Now().UTC()
+	outShrunk := int64(700) // saved +300
+	outGrew := int64(1500)  // grew by 500 -> -500
+
+	_ = store.CreateJob(&Job{
+		ID: "j-shrunk", FileID: mf1.ID, LibraryID: lib.ID, WorkerType: WorkerGPU,
+		ProfileVersion: 1, Status: JobStatusSuccess, OriginalSizeBytes: 1000,
+		OutputSizeBytes: &outShrunk, QueuedAt: now, FinishedAt: &now,
+	})
+	_ = store.CreateJob(&Job{
+		ID: "j-grew", FileID: mf2.ID, LibraryID: lib.ID, WorkerType: WorkerGPU,
+		ProfileVersion: 1, Status: JobStatusSuccess, OriginalSizeBytes: 1000,
+		OutputSizeBytes: &outGrew, QueuedAt: now, FinishedAt: &now,
+	})
+
+	pts, err := store.GetThroughputStats("daily")
+	if err != nil {
+		t.Fatalf("GetThroughputStats: %v", err)
+	}
+	if len(pts) != 1 {
+		t.Fatalf("expected 1 daily bucket, got %d", len(pts))
+	}
+	// Net saved = (1000 - 700) + (1000 - 1500) = -200 bytes.
+	if pts[0].SavedBytes != -200 {
+		t.Fatalf("expected net SavedBytes = -200 when a file grows, got %d", pts[0].SavedBytes)
+	}
+	if pts[0].SavedGB >= 0 {
+		t.Fatalf("expected negative SavedGB, got %v", pts[0].SavedGB)
+	}
+}

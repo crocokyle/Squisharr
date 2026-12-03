@@ -84,9 +84,13 @@ export function JobsView({ tab, onOpenHistory }: Props) {
                       {job.failure_status || job.error_summary || 'Failed'}
                     </td>
                   )}
-                  <td className="px-4 py-3 text-slate-300">{formatBytes(job.original_size_bytes)}</td>
+                  <td className="px-4 py-3 text-neutral-300">{formatBytes(job.original_size_bytes)}</td>
                   {tab === 'success' && (
-                    <td className="px-4 py-3 text-emerald-400">
+                    <td className={`px-4 py-3 ${
+                      job.output_size_bytes && job.output_size_bytes > job.original_size_bytes
+                        ? 'text-amber-400'
+                        : 'text-emerald-400'
+                    }`}>
                       {job.output_size_bytes ? formatBytes(job.output_size_bytes) : '—'}
                     </td>
                   )}

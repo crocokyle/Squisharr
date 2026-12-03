@@ -143,7 +143,7 @@ Runs automatically on first setup (and on-demand from Settings) using a small sy
 ## **8\. Dashboard & UI Design**
 
 > * **Authentication:** Optional single-admin login (disabled by default for trusted LANs; toggleable in Settings or via environment variables).  
-> 1. **Throughput Graph:** Interactive line chart showing **successful transcodes over time** (toggleable: Hourly / Daily / Weekly) with optional overlay for total space saved (GB).  
+> 1. **Throughput Graph:** Interactive line chart showing **successful transcodes over time** (toggleable: Hourly / Daily / Weekly) with optional overlay for net total space saved (GB)—files that grow after transcoding (when the size guardrail is disabled) decrease the space-saved metric.  
 > 2. **Global Queue ETA:** Dynamically calculated from rolling average throughput per worker type (GPU MB/s, CPU MB/s, I/O MB/s) applied to the remaining categorized backlog—far more accurate than a naive file-count ETA.  
 > 3. **Live Worker Controls:** Inline \+ / \- steppers per node and per worker type (GPU, CPU, I/O) that take effect immediately without restarting containers.  
 > 4. **Job Status Views (Queue, Active, Success, Failures):**  

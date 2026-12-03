@@ -679,7 +679,7 @@ func (d *DB) GetThroughputStats(granularity string) ([]ThroughputPoint, error) {
 		fmtStr = "%Y-W%W"
 	}
 	rows, err := d.sql.Query(
-		`SELECT strftime(?, finished_at) AS bucket,
+		`SELECT COALESCE(strftime(?, substr(finished_at, 1, 19)), substr(finished_at, 1, 10)) AS bucket,
 			COUNT(*) AS cnt,
 			COALESCE(SUM(original_size_bytes - COALESCE(output_size_bytes, original_size_bytes)), 0) AS saved
 		 FROM jobs
