@@ -162,11 +162,6 @@ export const api = {
     }),
   stopTestMode: () => req<{ stopped: boolean; stopped_jobs: number }>('/api/test-mode/stop', { method: 'POST' }),
   clearTestJobs: () => req('/api/test-mode/clear', { method: 'POST' }),
-  openTestOutput: (output_dir: string) =>
-    req<{ opened: boolean; host_path: string }>('/api/test-mode/open-output', {
-      method: 'POST',
-      body: JSON.stringify({ output_dir }),
-    }),
 };
 
 export interface TestSampleResult {
