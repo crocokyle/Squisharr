@@ -111,7 +111,11 @@ export default function App() {
               </>
             ) : (
               <>
-                <Play className="h-4 w-4 fill-current" /> Running
+                <span className="relative flex h-2.5 w-2.5">
+                  <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-black/60 opacity-75" />
+                  <span className="relative inline-flex h-2.5 w-2.5 rounded-full bg-black" />
+                </span>
+                <Play className="h-4 w-4 fill-current animate-pulse" /> Running
               </>
             )}
           </button>
