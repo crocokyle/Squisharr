@@ -673,6 +673,10 @@ func (d *DB) ListEnrichedJobsByStatus(status JobStatus, isTest bool, limit int) 
 	if limit <= 0 {
 		limit = 200
 	}
+	filterClause := `WHERE j.status = ? AND j.is_test = ?`
+	if !isTest && status == JobStatusQueued {
+		filterClause += ` AND l.enabled = 1`
+	}
 	rows, err := d.sql.Query(
 		`SELECT j.id, j.file_id, j.library_id, j.is_test, j.node_id, j.worker_type, j.profile_version,
 			j.task_diff_json, j.ffmpeg_command, j.status, j.exit_code, j.error_summary,
@@ -681,7 +685,7 @@ func (d *DB) ListEnrichedJobsByStatus(status JobStatus, isTest bool, limit int) 
 		FROM jobs j
 		JOIN media_files m ON m.id = j.file_id
 		LEFT JOIN libraries l ON l.id = j.library_id
-		WHERE j.status = ? AND j.is_test = ?
+		`+filterClause+`
 		ORDER BY COALESCE(j.finished_at, j.queued_at) DESC, j.rowid DESC
 		LIMIT ?`,
 		string(status), boolToInt(isTest), limit,
@@ -1002,8 +1006,12 @@ func (d *DB) GetJobStatusCounts(isTest bool) (map[string]int, error) {
 		"failures": 0,
 	}
 	rows, err := d.sql.Query(
-		`SELECT status, COUNT(*) FROM jobs WHERE is_test = ? GROUP BY status`,
-		boolToInt(isTest),
+		`SELECT j.status, COUNT(*)
+		 FROM jobs j
+		 LEFT JOIN libraries l ON l.id = j.library_id
+		 WHERE j.is_test = ? AND (? = 1 OR j.status != 'queued' OR l.enabled = 1)
+		 GROUP BY j.status`,
+		boolToInt(isTest), boolToInt(isTest),
 	)
 	if err != nil {
 		return counts, err
@@ -1115,8 +1123,11 @@ func (d *DB) GetQueueETA(isTest bool) ([]QueueBucketStats, float64, error) {
 		var qCount int
 		var qBytes int64
 		_ = d.sql.QueryRow(
-			`SELECT COUNT(*), COALESCE(SUM(original_size_bytes), 0) FROM jobs WHERE status = 'queued' AND is_test = ? AND worker_type = ?`,
-			boolToInt(isTest), string(wt),
+			`SELECT COUNT(*), COALESCE(SUM(j.original_size_bytes), 0)
+			 FROM jobs j
+			 LEFT JOIN libraries l ON l.id = j.library_id
+			 WHERE j.status = 'queued' AND j.is_test = ? AND j.worker_type = ? AND (? = 1 OR l.enabled = 1)`,
+			boolToInt(isTest), string(wt), boolToInt(isTest),
 		).Scan(&qCount, &qBytes)
 
 		var avgBps sql.NullFloat64

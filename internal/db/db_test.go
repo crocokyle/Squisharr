@@ -385,4 +385,31 @@ func TestListEnabledQueuedJobsFiltersDisabledLibraries(t *testing.T) {
 	if len(gotAfterEnable) != 1 || gotAfterEnable[0].ID != "q-disabled" {
 		t.Fatalf("expected only q-disabled after re-enabling, got %+v", gotAfterEnable)
 	}
+
+	// Verify UI queue listing, status counts, and queue ETA also exclude disabled libraries in live mode.
+	enrichedQ, err := store.ListEnrichedJobsByStatus(JobStatusQueued, false, 50)
+	if err != nil {
+		t.Fatalf("ListEnrichedJobsByStatus: %v", err)
+	}
+	if len(enrichedQ) != 1 || enrichedQ[0].ID != "q-disabled" {
+		t.Fatalf("expected only q-disabled in live queue UI, got %+v", enrichedQ)
+	}
+	counts, err := store.GetJobStatusCounts(false)
+	if err != nil {
+		t.Fatalf("GetJobStatusCounts: %v", err)
+	}
+	if counts["queue"] != 1 {
+		t.Fatalf("expected live queue count 1, got %d", counts["queue"])
+	}
+	buckets, _, err := store.GetQueueETA(false)
+	if err != nil {
+		t.Fatalf("GetQueueETA: %v", err)
+	}
+	totalBucketQ := 0
+	for _, b := range buckets {
+		totalBucketQ += b.QueuedCount
+	}
+	if totalBucketQ != 1 {
+		t.Fatalf("expected 1 queued job across ETA buckets, got %d", totalBucketQ)
+	}
 }
