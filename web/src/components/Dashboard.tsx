@@ -8,8 +8,8 @@ import {
   Tooltip,
   CartesianGrid,
 } from 'recharts';
-import { Cpu, HardDrive, Zap, Minus, Plus, Clock, Database } from 'lucide-react';
-import { api, DashboardStats, formatBytes, formatDurationSec, WorkerCounts } from '../api';
+import { Cpu, HardDrive, Zap, Minus, Plus, Clock, Database, Server, Play, Pause } from 'lucide-react';
+import { api, DashboardStats, formatBytes, formatDurationSec, RemoteNode, WorkerCounts } from '../api';
 
 interface DashboardProps {
   mode?: 'live' | 'test';
@@ -21,6 +21,7 @@ export function Dashboard({ mode = 'live', refreshKey = 0, onStats }: DashboardP
   const [granularity, setGranularity] = useState<'minute' | 'hourly' | 'daily' | 'weekly'>('minute');
   const [showSavedGB, setShowSavedGB] = useState(true);
   const [stats, setStats] = useState<DashboardStats | null>(null);
+  const [nodes, setNodes] = useState<RemoteNode[]>([]);
 
   const load = () => {
     api.dashboardStats(granularity, mode)
@@ -29,6 +30,9 @@ export function Dashboard({ mode = 'live', refreshKey = 0, onStats }: DashboardP
         onStats?.(s);
       })
       .catch(() => {});
+    if (mode === 'live') {
+      api.listNodes().then(setNodes).catch(() => {});
+    }
   };
 
   useEffect(() => {
@@ -37,14 +41,19 @@ export function Dashboard({ mode = 'live', refreshKey = 0, onStats }: DashboardP
     return () => clearInterval(timer);
   }, [granularity, mode, refreshKey]);
 
-  const adjustWorker = async (key: 'gpu' | 'cpu' | 'io', delta: number) => {
-    if (!stats) return;
+  const adjustNodeWorker = async (node: RemoteNode, key: 'gpu' | 'cpu' | 'io', delta: number) => {
     const next: WorkerCounts = {
-      ...stats.workers,
-      [key]: Math.max(0, stats.workers[key] + delta),
+      ...node.workers,
+      [key]: Math.max(0, (node.workers?.[key] ?? 0) + delta),
     };
-    const updated = await api.setWorkers(next, mode);
-    setStats({ ...stats, workers: updated });
+    await api.setNodeWorkers(node.node_id, next);
+    setNodes((prev) => prev.map((n) => (n.node_id === node.node_id ? { ...n, workers: next } : n)));
+  };
+
+  const toggleNodePaused = async (node: RemoteNode) => {
+    const nextPaused = !node.paused;
+    await api.setNodePaused(node.node_id, nextPaused);
+    setNodes((prev) => prev.map((n) => (n.node_id === node.node_id ? { ...n, paused: nextPaused } : n)));
   };
 
   const totalQueued = stats?.queue_buckets.reduce((acc, b) => acc + b.queued_count, 0) ?? 0;
@@ -56,7 +65,7 @@ export function Dashboard({ mode = 'live', refreshKey = 0, onStats }: DashboardP
 
   return (
     <div className="space-y-6">
-      <div className="grid gap-4 md:grid-cols-5">
+      <div className="grid gap-4 md:grid-cols-2">
         <div className="rounded-xl border border-neutral-800/80 bg-neutral-950 p-4">
           <div className="flex items-center gap-2 text-xs font-medium uppercase text-neutral-400">
             <Clock className="h-4 w-4 text-sky-400" /> Global Queue ETA
@@ -64,7 +73,14 @@ export function Dashboard({ mode = 'live', refreshKey = 0, onStats }: DashboardP
           <div className="mt-2 text-2xl font-bold text-white">
             {stats ? formatDurationSec(stats.estimated_eta_sec) : '—'}
           </div>
-          <div className="mt-1 text-xs text-neutral-500">{totalQueued} queued files</div>
+          <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-neutral-500">
+            <span>{totalQueued} queued files</span>
+            {stats?.queue_buckets.map((b) => (
+              <span key={b.worker_type} className="uppercase">
+                {b.worker_type}: {b.queued_count} ({formatBytes(b.queued_bytes)})
+              </span>
+            ))}
+          </div>
         </div>
 
         <div className="rounded-xl border border-neutral-800/80 bg-neutral-950 p-4">
@@ -80,48 +96,83 @@ export function Dashboard({ mode = 'live', refreshKey = 0, onStats }: DashboardP
             {stats?.total_completed_count ?? 0} completed transcodes
           </div>
         </div>
+      </div>
 
-        {([
-          { key: 'gpu', label: 'GPU Workers', icon: Zap, color: 'text-emerald-400' },
-          { key: 'cpu', label: 'CPU Workers', icon: Cpu, color: 'text-amber-400' },
-          { key: 'io', label: 'I/O Workers', icon: HardDrive, color: 'text-sky-400' },
-        ] as const).map(({ key, label, icon: Icon, color }) => {
-          const bucket = stats?.queue_buckets.find((b) => b.worker_type === key);
-          return (
-            <div key={key} className="rounded-xl border border-neutral-800/80 bg-neutral-950 p-4">
-              <div className="flex items-center justify-between gap-2">
-                <span className="flex items-center gap-2 whitespace-nowrap text-xs font-medium uppercase text-neutral-400">
-                  <Icon className={`h-4 w-4 shrink-0 ${color}`} /> {label}
-                </span>
-                <div className="flex items-center gap-1.5">
+      {mode === 'live' && (
+        <div className="rounded-xl border border-neutral-800/80 bg-neutral-950 overflow-hidden">
+          <div className="flex items-center justify-between border-b border-neutral-800/80 px-5 py-3">
+            <div className="flex items-center gap-2">
+              <Server className="h-4 w-4 text-sky-400" />
+              <h2 className="text-sm font-semibold text-white">Nodes & Workers</h2>
+            </div>
+            <span className="text-xs text-neutral-500">{nodes.length} {nodes.length === 1 ? 'node' : 'nodes'}</span>
+          </div>
+          <div className="divide-y divide-neutral-800/60">
+            {nodes.map((node) => (
+              <div key={node.node_id} className="flex flex-wrap items-center justify-between gap-4 px-5 py-3.5">
+                <div className="flex items-center gap-3 min-w-[220px]">
+                  <span className={`h-2 w-2 rounded-full ${node.online ? 'bg-emerald-400' : 'bg-rose-400'}`} />
+                  <div>
+                    <div className="flex items-center gap-2">
+                      <span className="text-sm font-semibold text-white">{node.hostname || node.node_id}</span>
+                      <span className="rounded bg-neutral-800 px-1.5 py-0.5 font-mono text-[10px] text-neutral-300">
+                        {node.is_local ? 'host' : node.node_id}
+                      </span>
+                    </div>
+                    <div className="mt-0.5 flex items-center gap-2 text-[11px] text-neutral-400">
+                      <span>{node.cpu_cores} CPU cores</span>
+                      {node.has_nvenc && <span className="text-emerald-400">NVENC</span>}
+                      <span>· {node.paused ? 'Paused' : 'Running'}</span>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-4">
+                  {([
+                    { key: 'gpu', label: 'GPU', icon: Zap, color: 'text-emerald-400' },
+                    { key: 'cpu', label: 'CPU', icon: Cpu, color: 'text-amber-400' },
+                    { key: 'io', label: 'I/O', icon: HardDrive, color: 'text-sky-400' },
+                  ] as const).map(({ key, label, icon: Icon, color }) => (
+                    <div key={key} className="flex items-center gap-1.5 rounded-lg border border-neutral-800 bg-black px-2.5 py-1">
+                      <Icon className={`h-3.5 w-3.5 ${color}`} />
+                      <span className="text-[11px] font-medium text-neutral-400 mr-1">{label}</span>
+                      <button
+                        onClick={() => adjustNodeWorker(node, key, -1)}
+                        aria-label={`Decrease ${node.node_id} ${label}`}
+                        className="rounded p-0.5 text-neutral-400 hover:bg-neutral-900 hover:text-white"
+                      >
+                        <Minus className="h-3 w-3" />
+                      </button>
+                      <span className="w-5 text-center font-mono text-xs font-semibold text-white">
+                        {node.workers?.[key] ?? 0}
+                      </span>
+                      <button
+                        onClick={() => adjustNodeWorker(node, key, 1)}
+                        aria-label={`Increase ${node.node_id} ${label}`}
+                        className="rounded p-0.5 text-neutral-400 hover:bg-neutral-900 hover:text-white"
+                      >
+                        <Plus className="h-3 w-3" />
+                      </button>
+                    </div>
+                  ))}
+
                   <button
-                    onClick={() => adjustWorker(key, -1)}
-                    aria-label={`Decrease ${label}`}
-                    title={`Decrease ${label}`}
-                    className="rounded-md border border-neutral-800 bg-black p-1 text-neutral-300 hover:bg-neutral-900"
+                    onClick={() => toggleNodePaused(node)}
+                    className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition-colors ${
+                      node.paused
+                        ? 'bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25'
+                        : 'bg-amber-500/15 text-amber-300 hover:bg-amber-500/25'
+                    }`}
                   >
-                    <Minus className="h-3.5 w-3.5" />
-                  </button>
-                  <span className="w-6 text-center font-mono text-sm font-semibold text-white">
-                    {stats?.workers[key] ?? 0}
-                  </span>
-                  <button
-                    onClick={() => adjustWorker(key, 1)}
-                    aria-label={`Increase ${label}`}
-                    title={`Increase ${label}`}
-                    className="rounded-md border border-neutral-800 bg-black p-1 text-neutral-300 hover:bg-neutral-900"
-                  >
-                    <Plus className="h-3.5 w-3.5" />
+                    {node.paused ? <Play className="h-3.5 w-3.5" /> : <Pause className="h-3.5 w-3.5" />}
+                    {node.paused ? 'Start' : 'Pause'}
                   </button>
                 </div>
               </div>
-              <div className="mt-2 text-xs text-neutral-400">
-                Backlog: {bucket?.queued_count ?? 0} ({formatBytes(bucket?.queued_bytes)})
-              </div>
-            </div>
-          );
-        })}
-      </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       <div className="rounded-xl border border-neutral-800/80 bg-neutral-950 p-5">
         <div className="mb-4 flex flex-wrap items-center justify-between gap-3">

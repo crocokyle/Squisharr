@@ -17,7 +17,7 @@ export function DownloadsView() {
       const [dl, n] = await Promise.all([api.listDownloads(), api.listNodes()]);
       setBinaries(dl.binaries || []);
       if (dl.grpc_port) setGrpcPort(dl.grpc_port);
-      setNodes(n || []);
+      setNodes((n || []).filter((item) => !item.is_local));
     } catch {
       // ignore transient errors
     }

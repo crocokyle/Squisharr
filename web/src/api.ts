@@ -180,6 +180,16 @@ export const api = {
   stopTestMode: () => req<{ stopped: boolean; stopped_jobs: number }>('/api/test-mode/stop', { method: 'POST' }),
   clearTestJobs: () => req('/api/test-mode/clear', { method: 'POST' }),
   listNodes: () => req<RemoteNode[]>('/api/nodes'),
+  setNodeWorkers: (id: string, counts: WorkerCounts) =>
+    req<WorkerCounts>(`/api/nodes/${encodeURIComponent(id)}/workers`, {
+      method: 'PUT',
+      body: JSON.stringify(counts),
+    }),
+  setNodePaused: (id: string, paused: boolean) =>
+    req<{ node_id: string; paused: boolean }>(`/api/nodes/${encodeURIComponent(id)}/paused`, {
+      method: 'POST',
+      body: JSON.stringify({ paused }),
+    }),
   createPairingToken: () => req<{ token: string; expires_in_sec: number }>('/api/nodes/pairing-token', { method: 'POST' }),
   listDownloads: () => req<DownloadsResponse>('/api/downloads'),
 };
@@ -187,11 +197,14 @@ export const api = {
 export interface RemoteNode {
   node_id: string;
   hostname: string;
+  is_local: boolean;
   cpu_cores: number;
   has_nvenc: boolean;
   nvenc_codecs?: string[];
   cache_free_bytes: number;
   online: boolean;
+  paused: boolean;
+  workers: WorkerCounts;
   last_heartbeat: string;
   network_mbps: number;
 }

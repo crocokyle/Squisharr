@@ -18,17 +18,27 @@ import (
 
 const ServiceName = "squisharr.NodeService"
 
-// RemoteNode represents a registered remote worker node.
+// NodeWorkers configures concurrent worker counts for a node.
+type NodeWorkers struct {
+	GPU int `json:"gpu"`
+	CPU int `json:"cpu"`
+	IO  int `json:"io"`
+}
+
+// RemoteNode represents a registered worker node (host or remote).
 type RemoteNode struct {
-	NodeID         string    `json:"node_id"`
-	Hostname       string    `json:"hostname"`
-	CPUCores       int       `json:"cpu_cores"`
-	HasNVENC       bool      `json:"has_nvenc"`
-	NVENCCodecs    []string  `json:"nvenc_codecs,omitempty"`
-	CacheFreeBytes int64     `json:"cache_free_bytes"`
-	Online         bool      `json:"online"`
-	LastHeartbeat  time.Time `json:"last_heartbeat"`
-	NetworkMBps    float64   `json:"network_mbps"`
+	NodeID         string      `json:"node_id"`
+	Hostname       string      `json:"hostname"`
+	IsLocal        bool        `json:"is_local"`
+	CPUCores       int         `json:"cpu_cores"`
+	HasNVENC       bool        `json:"has_nvenc"`
+	NVENCCodecs    []string    `json:"nvenc_codecs,omitempty"`
+	CacheFreeBytes int64       `json:"cache_free_bytes"`
+	Online         bool        `json:"online"`
+	Paused         bool        `json:"paused"`
+	Workers        NodeWorkers `json:"workers"`
+	LastHeartbeat  time.Time   `json:"last_heartbeat"`
+	NetworkMBps    float64     `json:"network_mbps"`
 }
 
 // NodeServiceServer defines the gRPC server methods for remote nodes.
@@ -156,6 +166,10 @@ func (h *Hub) RegisterNode(_ context.Context, req *RegisterRequest) (*RegisterRe
 	if req.NodeID == "" || !h.validateAndConsumeToken(req.Token) {
 		return &RegisterResponse{Accepted: false, Reason: "invalid pairing token"}, nil
 	}
+	gpuDefault := 0
+	if req.HasNVENC {
+		gpuDefault = 1
+	}
 	h.mu.Lock()
 	h.nodes[req.NodeID] = &RemoteNode{
 		NodeID:         req.NodeID,
@@ -165,10 +179,45 @@ func (h *Hub) RegisterNode(_ context.Context, req *RegisterRequest) (*RegisterRe
 		NVENCCodecs:    req.NVENCCodecs,
 		CacheFreeBytes: req.CacheFreeBytes,
 		Online:         true,
+		Paused:         true,
+		Workers:        NodeWorkers{GPU: gpuDefault, CPU: 1, IO: 1},
 		LastHeartbeat:  time.Now(),
 	}
 	h.mu.Unlock()
 	return &RegisterResponse{Accepted: true, HeartbeatIntervalSec: 15}, nil
+}
+
+// SetNodePaused pauses or resumes a remote node.
+func (h *Hub) SetNodePaused(nodeID string, paused bool) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	n, ok := h.nodes[nodeID]
+	if !ok {
+		return fmt.Errorf("node %q not found", nodeID)
+	}
+	n.Paused = paused
+	return nil
+}
+
+// SetNodeWorkers updates worker concurrency limits for a remote node.
+func (h *Hub) SetNodeWorkers(nodeID string, w NodeWorkers) error {
+	if w.GPU < 0 {
+		w.GPU = 0
+	}
+	if w.CPU < 0 {
+		w.CPU = 0
+	}
+	if w.IO < 0 {
+		w.IO = 0
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	n, ok := h.nodes[nodeID]
+	if !ok {
+		return fmt.Errorf("node %q not found", nodeID)
+	}
+	n.Workers = w
+	return nil
 }
 
 func (h *Hub) Heartbeat(_ context.Context, req *HeartbeatRequest) (*HeartbeatResponse, error) {
@@ -189,12 +238,13 @@ func (h *Hub) Heartbeat(_ context.Context, req *HeartbeatRequest) (*HeartbeatRes
 func (h *Hub) ClaimJob(ctx context.Context, req *ClaimJobRequest) (*ClaimJobResponse, error) {
 	h.mu.RLock()
 	cb := h.onClaimJob
-	_, registered := h.nodes[req.NodeID]
+	n, registered := h.nodes[req.NodeID]
+	paused := registered && n.Paused
 	h.mu.RUnlock()
 	if !registered {
 		return nil, status.Errorf(codes.NotFound, "node %q not registered", req.NodeID)
 	}
-	if cb == nil {
+	if paused || cb == nil {
 		return &ClaimJobResponse{HasJob: false}, nil
 	}
 	return cb(ctx, req)

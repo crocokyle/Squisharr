@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -144,6 +145,8 @@ func (s *Server) Handler() http.Handler {
 	api.HandleFunc("GET /api/test-mode/jobs/success", s.handleJobsByStatus(db.JobStatusSuccess, true))
 	api.HandleFunc("GET /api/test-mode/jobs/failures", s.handleJobsByStatus(db.JobStatusFailed, true))
 	api.HandleFunc("GET /api/nodes", s.handleListNodes)
+	api.HandleFunc("PUT /api/nodes/{id}/workers", s.handleSetNodeWorkers)
+	api.HandleFunc("POST /api/nodes/{id}/paused", s.handleSetNodePaused)
 	api.HandleFunc("POST /api/nodes/pairing-token", s.handlePairingToken)
 	api.HandleFunc("GET /api/downloads", s.handleListDownloads)
 	api.HandleFunc("GET /api/downloads/{filename}", s.handleDownloadBinary)
@@ -1193,11 +1196,79 @@ func (s *Server) handleTestModeClear(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleListNodes(w http.ResponseWriter, r *http.Request) {
-	if s.hub == nil {
-		writeJSON(w, http.StatusOK, []any{})
+	hostname, _ := os.Hostname()
+	if hostname == "" {
+		hostname = "Host (Server)"
+	}
+	counts := s.sched.GetWorkerCounts()
+	localNode := nodegrpc.RemoteNode{
+		NodeID:   "local",
+		Hostname: hostname + " (Server)",
+		IsLocal:  true,
+		CPUCores: runtime.NumCPU(),
+		HasNVENC: s.encoder != nil && s.encoder.Name() == "nvenc",
+		Online:   true,
+		Paused:   s.sched.IsPaused(),
+		Workers: nodegrpc.NodeWorkers{
+			GPU: counts.GPU,
+			CPU: counts.CPU,
+			IO:  counts.IO,
+		},
+		LastHeartbeat: time.Now().UTC(),
+	}
+	nodes := []nodegrpc.RemoteNode{localNode}
+	if s.hub != nil {
+		nodes = append(nodes, s.hub.ListNodes()...)
+	}
+	writeJSON(w, http.StatusOK, nodes)
+}
+
+func (s *Server) handleSetNodeWorkers(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	var req nodegrpc.NodeWorkers
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json"})
 		return
 	}
-	writeJSON(w, http.StatusOK, s.hub.ListNodes())
+	if id == "local" {
+		s.sched.SetWorkerCounts(scheduler.WorkerCounts{GPU: req.GPU, CPU: req.CPU, IO: req.IO})
+		writeJSON(w, http.StatusOK, s.sched.GetWorkerCounts())
+		return
+	}
+	if s.hub == nil {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "node hub unavailable"})
+		return
+	}
+	if err := s.hub.SetNodeWorkers(id, req); err != nil {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, req)
+}
+
+func (s *Server) handleSetNodePaused(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	var req struct {
+		Paused bool `json:"paused"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json"})
+		return
+	}
+	if id == "local" {
+		s.sched.SetPaused(req.Paused)
+		writeJSON(w, http.StatusOK, map[string]any{"node_id": "local", "paused": s.sched.IsPaused()})
+		return
+	}
+	if s.hub == nil {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "node hub unavailable"})
+		return
+	}
+	if err := s.hub.SetNodePaused(id, req.Paused); err != nil {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"node_id": id, "paused": req.Paused})
 }
 
 func (s *Server) handlePairingToken(w http.ResponseWriter, r *http.Request) {
