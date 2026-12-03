@@ -27,7 +27,6 @@ export function Dashboard({ mode = 'live', refreshKey = 0 }: DashboardProps) {
 
   useEffect(() => {
     load();
-    if (mode !== 'test') return;
     const timer = setInterval(load, 2000);
     return () => clearInterval(timer);
   }, [granularity, mode, refreshKey]);

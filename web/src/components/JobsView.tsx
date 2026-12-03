@@ -207,7 +207,6 @@ function JobTable({ tab, mode = 'live', refreshKey = 0, onOpenHistory }: TablePr
 
   useEffect(() => {
     load(true);
-    if (tab !== 'active' && mode !== 'test') return;
     const timer = setInterval(() => {
       load(false);
     }, 2000);
