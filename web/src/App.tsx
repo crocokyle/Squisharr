@@ -98,19 +98,20 @@ export default function App() {
 
           <button
             onClick={togglePauseAll}
+            title={workersPaused ? 'Click to resume all workers' : 'Click to pause all workers'}
             className={`inline-flex items-center gap-2 rounded-xl px-5 py-2.5 text-sm font-semibold shadow-lg transition-all ${
               workersPaused
-                ? 'border border-emerald-500/50 bg-emerald-500 text-black hover:bg-emerald-400'
-                : 'border border-amber-500/40 bg-amber-500/15 text-amber-300 hover:bg-amber-500/25'
+                ? 'border border-amber-500/60 bg-amber-500 text-black hover:bg-amber-400'
+                : 'border border-emerald-500/60 bg-emerald-500 text-black hover:bg-emerald-400'
             }`}
           >
             {workersPaused ? (
               <>
-                <Play className="h-4 w-4 fill-current" /> Resume All Workers
+                <Pause className="h-4 w-4 fill-current" /> Paused
               </>
             ) : (
               <>
-                <Pause className="h-4 w-4 fill-current" /> Pause All Workers
+                <Play className="h-4 w-4 fill-current" /> Running
               </>
             )}
           </button>
