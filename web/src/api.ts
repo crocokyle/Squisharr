@@ -44,6 +44,7 @@ export interface EnrichedJob extends Job {
   stage?: string;
   video_codec?: string;
   resolution?: string;
+  library_name?: string;
 }
 
 export interface Library {

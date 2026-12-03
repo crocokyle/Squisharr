@@ -132,7 +132,7 @@ function getWorkerCriteriaBadges(job: EnrichedJob): { label: string; title: stri
   return badges;
 }
 
-type SortKey = 'file' | 'video' | 'tasks' | 'fps' | 'progress' | 'eta' | 'status' | 'original' | 'output' | 'ratio' | 'time';
+type SortKey = 'file' | 'library' | 'codec' | 'resolution' | 'tasks' | 'fps' | 'progress' | 'eta' | 'status' | 'original' | 'output' | 'ratio' | 'time';
 
 function JobTable({ tab, mode = 'live', refreshKey = 0, nodeFilter = 'all', onOpenHistory }: TableProps) {
   const [jobs, setJobs] = useState<EnrichedJob[]>([]);
@@ -165,11 +165,12 @@ function JobTable({ tab, mode = 'live', refreshKey = 0, nodeFilter = 'all', onOp
       switch (sortKey) {
         case 'file':
           return dir * a.file_path.localeCompare(b.file_path);
-        case 'video': {
-          const va = `${a.video_codec || ''} ${a.resolution || ''}`;
-          const vb = `${b.video_codec || ''} ${b.resolution || ''}`;
-          return dir * va.localeCompare(vb);
-        }
+        case 'library':
+          return dir * (a.library_name || '').localeCompare(b.library_name || '');
+        case 'codec':
+          return dir * (a.video_codec || '').localeCompare(b.video_codec || '');
+        case 'resolution':
+          return dir * (a.resolution || '').localeCompare(b.resolution || '');
         case 'tasks': {
           const ta = getWorkerCriteriaBadges(a).map((x) => x.label).join(',');
           const tb = getWorkerCriteriaBadges(b).map((x) => x.label).join(',');
@@ -291,7 +292,10 @@ function JobTable({ tab, mode = 'live', refreshKey = 0, nodeFilter = 'all', onOp
         <thead className="border-b border-neutral-800/80 bg-black text-xs uppercase text-neutral-400">
           <tr>
             {renderSortHeader('file', 'File')}
-            {renderSortHeader('video', 'Video')}
+            {tab === 'queue' && renderSortHeader('library', 'Library')}
+            {tab === 'queue' && renderSortHeader('library', 'Library')}
+            {tab !== 'active' && renderSortHeader('codec', 'Codec')}
+            {tab !== 'active' && renderSortHeader('resolution', 'Resolution')}
             {renderSortHeader('tasks', 'Tasks')}
             {tab === 'active' && renderSortHeader('status', 'Status')}
             {tab === 'active' && renderSortHeader('fps', 'FPS')}
@@ -346,11 +350,26 @@ function JobTable({ tab, mode = 'live', refreshKey = 0, nodeFilter = 'all', onOp
                   </span>
                 </div>
               </td>
-              <td className={`px-4 ${tab === 'active' ? 'py-1.5' : 'py-3'} font-mono text-xs text-neutral-300 whitespace-nowrap`}>
-                {job.video_codec || job.resolution
-                  ? `${(job.video_codec || '?').toUpperCase()}${job.resolution ? ` · ${job.resolution}` : ''}`
-                  : '—'}
-              </td>
+              {tab === 'queue' && (
+                <td className="px-4 py-3 text-xs text-neutral-300 whitespace-nowrap">
+                  {job.library_name || '—'}
+                </td>
+              )}
+              {tab === 'queue' && (
+                <td className="px-4 py-3 text-xs text-neutral-300 whitespace-nowrap">
+                  {job.library_name || '—'}
+                </td>
+              )}
+              {tab !== 'active' && (
+                <>
+                  <td className="px-4 py-3 font-mono text-xs text-neutral-300 whitespace-nowrap">
+                    {job.video_codec ? job.video_codec.toUpperCase() : '—'}
+                  </td>
+                  <td className="px-4 py-3 font-mono text-xs text-neutral-300 whitespace-nowrap">
+                    {job.resolution || '—'}
+                  </td>
+                </>
+              )}
               <td className={`min-w-[160px] px-4 ${tab === 'active' ? 'py-1.5' : 'py-3'} text-xs`}>
                 <div className="flex flex-wrap items-center gap-1.5">
                   {getWorkerCriteriaBadges(job).map((badge, idx) => {

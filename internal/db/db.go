@@ -641,6 +641,7 @@ type EnrichedJob struct {
 	Stage           string  `json:"stage,omitempty"`
 	VideoCodec      string  `json:"video_codec,omitempty"`
 	Resolution      string  `json:"resolution,omitempty"`
+	LibraryName     string  `json:"library_name,omitempty"`
 }
 
 // ListEnrichedJobsByStatus returns jobs with file paths for Queue, Active, Success, and Failures UI lists,
@@ -653,9 +654,10 @@ func (d *DB) ListEnrichedJobsByStatus(status JobStatus, isTest bool, limit int) 
 		`SELECT j.id, j.file_id, j.library_id, j.is_test, j.node_id, j.worker_type, j.profile_version,
 			j.task_diff_json, j.ffmpeg_command, j.status, j.exit_code, j.error_summary,
 			j.original_size_bytes, j.output_size_bytes, j.verification_json, j.log_path, j.log_size_bytes,
-			j.queued_at, j.started_at, j.finished_at, j.duration_ms, m.path, m.ffprobe_json
+			j.queued_at, j.started_at, j.finished_at, j.duration_ms, m.path, m.ffprobe_json, COALESCE(l.name, '')
 		FROM jobs j
 		JOIN media_files m ON m.id = j.file_id
+		LEFT JOIN libraries l ON l.id = j.library_id
 		WHERE j.status = ? AND j.is_test = ?
 		ORDER BY COALESCE(j.finished_at, j.queued_at) DESC, j.rowid DESC
 		LIMIT ?`,
@@ -678,7 +680,7 @@ func (d *DB) ListEnrichedJobsByStatus(status JobStatus, isTest bool, limit int) 
 			&ej.ID, &ej.FileID, &ej.LibraryID, &isTestInt, &ej.NodeID, &workerType, &ej.ProfileVersion,
 			&ej.TaskDiffJSON, &ej.FFmpegCommand, &st, &exitCode, &ej.ErrorSummary,
 			&ej.OriginalSizeBytes, &outSize, &ej.VerificationJSON, &ej.LogPath, &ej.LogSizeBytes,
-			&ej.QueuedAt, &startedAt, &finishedAt, &ej.DurationMS, &ej.FilePath, &ffprobeJSON,
+			&ej.QueuedAt, &startedAt, &finishedAt, &ej.DurationMS, &ej.FilePath, &ffprobeJSON, &ej.LibraryName,
 		); err != nil {
 			return nil, err
 		}
