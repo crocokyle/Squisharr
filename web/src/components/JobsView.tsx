@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { RotateCcw, EyeOff, History, XCircle, Cpu, Zap, ArrowUp, ArrowDown, ArrowUpDown } from 'lucide-react';
+import { RotateCcw, EyeOff, History, XCircle, Cpu, Zap, HardDrive, ArrowUp, ArrowDown, ArrowUpDown } from 'lucide-react';
 import { api, EnrichedJob, formatBytes, formatDurationSec, JobStatusCounts, RemoteNode } from '../api';
 
 interface TableProps {
@@ -335,12 +335,27 @@ function JobTable({ tab, mode = 'live', refreshKey = 0, nodeFilter = 'all', onOp
             >
               <td className={`max-w-xs px-4 ${tab === 'active' ? 'py-1.5' : 'py-3'} font-medium text-neutral-200`} title={job.file_path}>
                 <div className="flex items-center gap-2 min-w-0">
-                  {getBackfillType(job) === 'cpu' && (
+                  {tab === 'queue' && job.worker_type === 'gpu' && (
+                    <span title="GPU job" className="shrink-0 text-emerald-400">
+                      <Zap className="h-3.5 w-3.5" />
+                    </span>
+                  )}
+                  {tab === 'queue' && job.worker_type === 'cpu' && (
+                    <span title="CPU job" className="shrink-0 text-amber-400">
+                      <Cpu className="h-3.5 w-3.5" />
+                    </span>
+                  )}
+                  {tab === 'queue' && job.worker_type === 'io' && (
+                    <span title="I/O job" className="shrink-0 text-sky-400">
+                      <HardDrive className="h-3.5 w-3.5" />
+                    </span>
+                  )}
+                  {tab !== 'queue' && getBackfillType(job) === 'cpu' && (
                     <span title="CPU Backfill: GPU task running on an idle CPU worker" className="shrink-0 text-amber-400">
                       <Cpu className="h-3.5 w-3.5" />
                     </span>
                   )}
-                  {getBackfillType(job) === 'gpu' && (
+                  {tab !== 'queue' && getBackfillType(job) === 'gpu' && (
                     <span title="GPU Backfill: CPU task running on an idle GPU worker" className="shrink-0 text-emerald-400">
                       <Zap className="h-3.5 w-3.5" />
                     </span>
@@ -350,11 +365,6 @@ function JobTable({ tab, mode = 'live', refreshKey = 0, nodeFilter = 'all', onOp
                   </span>
                 </div>
               </td>
-              {tab === 'queue' && (
-                <td className="px-4 py-3 text-xs text-neutral-300 whitespace-nowrap">
-                  {job.library_name || '—'}
-                </td>
-              )}
               {tab === 'queue' && (
                 <td className="px-4 py-3 text-xs text-neutral-300 whitespace-nowrap">
                   {job.library_name || '—'}
