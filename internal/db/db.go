@@ -150,6 +150,37 @@ func (d *DB) CreateProfile(name, configJSON string) (*TargetProfile, error) {
 	}, nil
 }
 
+// GetProfile returns a TargetProfile by ID.
+func (d *DB) GetProfile(id int64) (*TargetProfile, error) {
+	var p TargetProfile
+	err := d.sql.QueryRow(
+		`SELECT id, name, version, config_json, created_at, updated_at FROM target_profiles WHERE id = ?`,
+		id,
+	).Scan(&p.ID, &p.Name, &p.Version, &p.ConfigJSON, &p.CreatedAt, &p.UpdatedAt)
+	if err != nil {
+		return nil, err
+	}
+	return &p, nil
+}
+
+// ListProfiles returns all TargetProfiles.
+func (d *DB) ListProfiles() ([]TargetProfile, error) {
+	rows, err := d.sql.Query(`SELECT id, name, version, config_json, created_at, updated_at FROM target_profiles ORDER BY id ASC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []TargetProfile
+	for rows.Next() {
+		var p TargetProfile
+		if err := rows.Scan(&p.ID, &p.Name, &p.Version, &p.ConfigJSON, &p.CreatedAt, &p.UpdatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
 // CreateLibrary inserts a new Library.
 func (d *DB) CreateLibrary(name string, paths []string, profileID int64, enabled, autoDeleteFailures bool) (*Library, error) {
 	pathsBytes, err := json.Marshal(paths)
@@ -179,6 +210,142 @@ func (d *DB) CreateLibrary(name string, paths []string, profileID int64, enabled
 		CreatedAt:          now,
 		UpdatedAt:          now,
 	}, nil
+}
+
+// ListLibraries returns all configured libraries.
+func (d *DB) ListLibraries() ([]Library, error) {
+	rows, err := d.sql.Query(
+		`SELECT id, name, paths_json, enabled, profile_id, auto_delete_failures, created_at, updated_at
+		 FROM libraries ORDER BY id ASC`,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Library
+	for rows.Next() {
+		lib, err := scanLibrary(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, lib)
+	}
+	return out, rows.Err()
+}
+
+// GetLibrary returns a single Library by ID.
+func (d *DB) GetLibrary(id int64) (*Library, error) {
+	row := d.sql.QueryRow(
+		`SELECT id, name, paths_json, enabled, profile_id, auto_delete_failures, created_at, updated_at
+		 FROM libraries WHERE id = ?`, id,
+	)
+	var lib Library
+	var pathsJSON string
+	var enabledInt, autoDelInt int
+	if err := row.Scan(&lib.ID, &lib.Name, &pathsJSON, &enabledInt, &lib.ProfileID, &autoDelInt, &lib.CreatedAt, &lib.UpdatedAt); err != nil {
+		return nil, err
+	}
+	if err := json.Unmarshal([]byte(pathsJSON), &lib.Paths); err != nil {
+		return nil, err
+	}
+	lib.Enabled = enabledInt != 0
+	lib.AutoDeleteFailures = autoDelInt != 0
+	return &lib, nil
+}
+
+// UpdateLibrary updates a library's paths, enabled flag, profile, and auto-delete setting.
+func (d *DB) UpdateLibrary(lib *Library) error {
+	pathsBytes, err := json.Marshal(lib.Paths)
+	if err != nil {
+		return err
+	}
+	now := time.Now().UTC()
+	_, err = d.sql.Exec(
+		`UPDATE libraries SET name = ?, paths_json = ?, enabled = ?, profile_id = ?, auto_delete_failures = ?, updated_at = ? WHERE id = ?`,
+		lib.Name, string(pathsBytes), boolToInt(lib.Enabled), lib.ProfileID, boolToInt(lib.AutoDeleteFailures), now, lib.ID,
+	)
+	if err == nil {
+		lib.UpdatedAt = now
+	}
+	return err
+}
+
+// DeleteLibrary deletes a library by ID.
+func (d *DB) DeleteLibrary(id int64) error {
+	_, err := d.sql.Exec(`DELETE FROM libraries WHERE id = ?`, id)
+	return err
+}
+
+// GetMediaFileByPath returns a MediaFile by its path, or sql.ErrNoRows if not found.
+func (d *DB) GetMediaFileByPath(path string) (*MediaFile, error) {
+	row := d.sql.QueryRow(
+		`SELECT id, library_id, path, size_bytes, mtime_ns, ffprobe_json, status,
+			ignored_profile_version, ignored_size_bytes, ignored_mtime_ns,
+			last_checked_at, created_at, updated_at
+		FROM media_files WHERE path = ?`, path,
+	)
+	return scanMediaFileRow(row)
+}
+
+// ListMediaFilesByLibrary returns all MediaFiles belonging to a library.
+func (d *DB) ListMediaFilesByLibrary(libraryID int64) ([]MediaFile, error) {
+	rows, err := d.sql.Query(
+		`SELECT id, library_id, path, size_bytes, mtime_ns, ffprobe_json, status,
+			ignored_profile_version, ignored_size_bytes, ignored_mtime_ns,
+			last_checked_at, created_at, updated_at
+		FROM media_files WHERE library_id = ? ORDER BY path ASC`, libraryID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []MediaFile
+	for rows.Next() {
+		mf, err := scanMediaFileRow(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *mf)
+	}
+	return out, rows.Err()
+}
+
+func scanLibrary(rows *sql.Rows) (Library, error) {
+	var lib Library
+	var pathsJSON string
+	var enabledInt, autoDelInt int
+	if err := rows.Scan(&lib.ID, &lib.Name, &pathsJSON, &enabledInt, &lib.ProfileID, &autoDelInt, &lib.CreatedAt, &lib.UpdatedAt); err != nil {
+		return lib, err
+	}
+	if err := json.Unmarshal([]byte(pathsJSON), &lib.Paths); err != nil {
+		return lib, err
+	}
+	lib.Enabled = enabledInt != 0
+	lib.AutoDeleteFailures = autoDelInt != 0
+	return lib, nil
+}
+
+type rowScanner interface {
+	Scan(dest ...any) error
+}
+
+func scanMediaFileRow(row rowScanner) (*MediaFile, error) {
+	var mf MediaFile
+	var status string
+	var lastChecked sql.NullTime
+	if err := row.Scan(
+		&mf.ID, &mf.LibraryID, &mf.Path, &mf.SizeBytes, &mf.MtimeNS, &mf.FFprobeJSON, &status,
+		&mf.IgnoredProfileVersion, &mf.IgnoredSizeBytes, &mf.IgnoredMtimeNS,
+		&lastChecked, &mf.CreatedAt, &mf.UpdatedAt,
+	); err != nil {
+		return nil, err
+	}
+	mf.Status = FileStatus(status)
+	if lastChecked.Valid {
+		t := lastChecked.Time
+		mf.LastCheckedAt = &t
+	}
+	return &mf, nil
 }
 
 // UpsertMediaFile inserts or updates a MediaFile by its unique path.
@@ -298,6 +465,31 @@ func (d *DB) ListJobsByStatus(status JobStatus, limit int) ([]Job, error) {
 func (d *DB) ClearPrunedLogPath(relPath string) error {
 	_, err := d.sql.Exec(`UPDATE jobs SET log_path = '', log_size_bytes = 0 WHERE log_path = ?`, relPath)
 	return err
+}
+
+// UpdateMediaFileStatus updates a MediaFile's status and optional path (e.g., after container extension change).
+func (d *DB) UpdateMediaFileStatus(fileID int64, status FileStatus, newPath string) error {
+	now := time.Now().UTC()
+	if newPath != "" {
+		_, err := d.sql.Exec(`UPDATE media_files SET status = ?, path = ?, updated_at = ? WHERE id = ?`, string(status), newPath, now, fileID)
+		return err
+	}
+	_, err := d.sql.Exec(`UPDATE media_files SET status = ?, updated_at = ? WHERE id = ?`, string(status), now, fileID)
+	return err
+}
+
+// MarkRunningJobsInterrupted marks any jobs left in 'running' state (from a crash/restart) as 'failed'.
+func (d *DB) MarkRunningJobsInterrupted() (int64, error) {
+	now := time.Now().UTC()
+	res, err := d.sql.Exec(
+		`UPDATE jobs SET status = ?, error_summary = ?, finished_at = ? WHERE status = ?`,
+		string(JobStatusFailed), "interrupted by server restart", now, string(JobStatusRunning),
+	)
+	if err != nil {
+		return 0, err
+	}
+	_, _ = d.sql.Exec(`UPDATE media_files SET status = ?, updated_at = ? WHERE status = ?`, string(FileStatusFailed), now, string(FileStatusRunning))
+	return res.RowsAffected()
 }
 
 func scanJobs(rows *sql.Rows) ([]Job, error) {

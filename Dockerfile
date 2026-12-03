@@ -3,23 +3,13 @@
 FROM golang:1.26-bookworm AS builder
 WORKDIR /src
 
-COPY go.mod ./
-RUN go mod download || true
+COPY go.mod go.sum ./
+RUN go mod download
 
 COPY . .
 RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/squisharr ./cmd/squisharr
 
-FROM lscr.io/linuxserver/ffmpeg:latest AS ffmpeg-bin
-
-FROM debian:bookworm-slim
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    ca-certificates \
-    tzdata \
-    libgomp1 \
-    && rm -rf /var/lib/apt/lists/*
-
-COPY --from=ffmpeg-bin /usr/local/bin/ffmpeg /usr/local/bin/ffmpeg
-COPY --from=ffmpeg-bin /usr/local/bin/ffprobe /usr/local/bin/ffprobe
+FROM lscr.io/linuxserver/ffmpeg:latest
 COPY --from=builder /out/squisharr /usr/local/bin/squisharr
 
 ENV SQUISHARR_PORT=8484 \

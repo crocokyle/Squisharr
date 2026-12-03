@@ -1,0 +1,237 @@
+package scheduler
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/crocokyle/Squisharr/internal/compiler"
+	"github.com/crocokyle/Squisharr/internal/config"
+	"github.com/crocokyle/Squisharr/internal/db"
+	"github.com/crocokyle/Squisharr/internal/logs"
+	"github.com/crocokyle/Squisharr/internal/profile"
+	"github.com/crocokyle/Squisharr/internal/scanner"
+	"github.com/google/uuid"
+)
+
+// WorkerCounts configures concurrent worker limits per resource bucket.
+type WorkerCounts struct {
+	GPU int `json:"gpu"`
+	CPU int `json:"cpu"`
+	IO  int `json:"io"`
+}
+
+// Scheduler dispatches queued jobs across GPU, CPU, and I/O worker pools.
+type Scheduler struct {
+	store       *db.DB
+	logStore    *logs.Store
+	cfg         config.Config
+	encoder     compiler.EncoderProvider
+	ffmpegPath  string
+	ffprobePath string
+
+	mu     sync.RWMutex
+	counts WorkerCounts
+}
+
+// New creates a new Scheduler with default Easy Does It / Lookahead worker counts.
+func New(store *db.DB, logStore *logs.Store, cfg config.Config, encoder compiler.EncoderProvider, ffmpegPath, ffprobePath string) *Scheduler {
+	if ffmpegPath == "" {
+		ffmpegPath = "ffmpeg"
+	}
+	if ffprobePath == "" {
+		ffprobePath = "ffprobe"
+	}
+	if encoder == nil {
+		encoder = compiler.CPUProvider{}
+	}
+	return &Scheduler{
+		store:       store,
+		logStore:    logStore,
+		cfg:         cfg,
+		encoder:     encoder,
+		ffmpegPath:  ffmpegPath,
+		ffprobePath: ffprobePath,
+		counts:      WorkerCounts{GPU: 1, CPU: 1, IO: 1},
+	}
+}
+
+// SetWorkerCounts updates live worker concurrency limits.
+func (s *Scheduler) SetWorkerCounts(c WorkerCounts) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if c.GPU < 0 {
+		c.GPU = 0
+	}
+	if c.CPU < 0 {
+		c.CPU = 0
+	}
+	if c.IO < 0 {
+		c.IO = 0
+	}
+	s.counts = c
+}
+
+// GetWorkerCounts returns current worker concurrency limits.
+func (s *Scheduler) GetWorkerCounts() WorkerCounts {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.counts
+}
+
+// RecoverOnStartup marks interrupted running jobs as failed and purges orphaned cache temp files.
+func (s *Scheduler) RecoverOnStartup() (int64, error) {
+	affected, err := s.store.MarkRunningJobsInterrupted()
+	if err != nil {
+		return 0, err
+	}
+	entries, err := os.ReadDir(s.cfg.CacheDir)
+	if err == nil {
+		for _, e := range entries {
+			if !e.IsDir() && strings.Contains(e.Name(), ".squisharr.tmp.") {
+				_ = os.Remove(filepath.Join(s.cfg.CacheDir, e.Name()))
+			}
+		}
+	}
+	return affected, nil
+}
+
+// EnqueueLibrary evaluates pending files in lib against its TargetProfile and queues non-compliant ones.
+func (s *Scheduler) EnqueueLibrary(lib db.Library) (int, error) {
+	if !lib.Enabled {
+		return 0, nil
+	}
+	prof, err := s.store.GetProfile(lib.ProfileID)
+	if err != nil {
+		return 0, fmt.Errorf("load profile %d: %w", lib.ProfileID, err)
+	}
+	spec, err := profile.ParseSpec(prof.ConfigJSON)
+	if err != nil {
+		return 0, fmt.Errorf("parse profile %d: %w", prof.ID, err)
+	}
+
+	files, err := s.store.ListMediaFilesByLibrary(lib.ID)
+	if err != nil {
+		return 0, err
+	}
+
+	queued := 0
+	for _, mf := range files {
+		if mf.Status != db.FileStatusPending {
+			continue
+		}
+		var probe scanner.ProbeResult
+		if err := json.Unmarshal([]byte(mf.FFprobeJSON), &probe); err != nil {
+			continue
+		}
+		diff := profile.Evaluate(spec, &probe, mf.Path)
+		if diff.Compliant {
+			_ = s.store.UpdateMediaFileStatus(mf.ID, db.FileStatusCompliant, "")
+			continue
+		}
+
+		diffBytes, _ := json.Marshal(diff.Tasks)
+		tempOut := filepath.Join(s.cfg.CacheDir, fmt.Sprintf("%s.squisharr.tmp.%s", uuid.NewString(), diff.TargetContainer))
+		compiled := compiler.Compile(diff, spec, &probe, s.encoder, mf.Path, tempOut)
+
+		job := &db.Job{
+			ID:                uuid.NewString(),
+			FileID:            mf.ID,
+			LibraryID:         lib.ID,
+			NodeID:            "local",
+			WorkerType:        compiled.WorkerType,
+			ProfileVersion:    prof.Version,
+			TaskDiffJSON:      string(diffBytes),
+			FFmpegCommand:     s.ffmpegPath + " " + strings.Join(compiled.Args, " "),
+			Status:            db.JobStatusQueued,
+			OriginalSizeBytes: mf.SizeBytes,
+			QueuedAt:          time.Now().UTC(),
+		}
+		if err := s.store.CreateJob(job); err != nil {
+			return queued, err
+		}
+		_ = s.store.UpdateMediaFileStatus(mf.ID, db.FileStatusQueued, "")
+		queued++
+	}
+	return queued, nil
+}
+
+// ExecuteJob runs a single compiled job, captures full stdout/stderr + orchestration logs,
+// verifies output, atomically replaces the original file, and records history.
+func (s *Scheduler) ExecuteJob(ctx context.Context, job *db.Job, mf db.MediaFile, lib db.Library, spec profile.TargetProfileSpec, compiled compiler.CompiledCommand) error {
+	start := time.Now().UTC()
+	job.Status = db.JobStatusRunning
+	job.StartedAt = &start
+	_ = s.store.UpdateMediaFileStatus(mf.ID, db.FileStatusRunning, "")
+
+	var logBuf strings.Builder
+	fmt.Fprintf(&logBuf, "[orchestration] job_id=%s node=%s worker=%s pipeline=%s\n", job.ID, job.NodeID, job.WorkerType, compiled.PipelineMode)
+	fmt.Fprintf(&logBuf, "[orchestration] command=%s %s\n", s.ffmpegPath, strings.Join(compiled.Args, " "))
+
+	cmd := exec.CommandContext(ctx, s.ffmpegPath, compiled.Args...)
+	var stdoutBuf, stderrBuf bytes.Buffer
+	cmd.Stdout = &stdoutBuf
+	cmd.Stderr = &stderrBuf
+
+	runErr := cmd.Run()
+	exitCode := 0
+	if cmd.ProcessState != nil {
+		exitCode = cmd.ProcessState.ExitCode()
+	}
+	job.ExitCode = &exitCode
+
+	logBuf.WriteString("--- FFMPEG STDOUT ---\n")
+	logBuf.WriteString(stdoutBuf.String())
+	logBuf.WriteString("\n--- FFMPEG STDERR ---\n")
+	logBuf.WriteString(stderrBuf.String())
+
+	tempOutPath := compiled.Args[len(compiled.Args)-1]
+	finished := time.Now().UTC()
+	job.FinishedAt = &finished
+	job.DurationMS = finished.Sub(start).Milliseconds()
+
+	if runErr != nil {
+		_ = os.Remove(tempOutPath)
+		job.Status = db.JobStatusFailed
+		job.ErrorSummary = fmt.Sprintf("ffmpeg exited with code %d: %v", exitCode, runErr)
+		_ = s.store.UpdateMediaFileStatus(mf.ID, db.FileStatusFailed, "")
+		if lib.AutoDeleteFailures {
+			fmt.Fprintf(&logBuf, "\n[orchestration] auto_delete_failures=true: deleting %s\n", mf.Path)
+			_ = os.Remove(mf.Path)
+		}
+	} else {
+		finalPath, ver, verErr := VerifyAndReplace(
+			ctx, s.ffprobePath, mf.Path, tempOutPath,
+			compiled.OutputExt, spec.Guardrail.RequireSmaller, spec.Guardrail.MaxSizeRatio,
+		)
+		verBytes, _ := json.Marshal(ver)
+		job.VerificationJSON = string(verBytes)
+		if verErr != nil {
+			job.Status = db.JobStatusFailed
+			job.ErrorSummary = verErr.Error()
+			_ = s.store.UpdateMediaFileStatus(mf.ID, db.FileStatusFailed, "")
+			fmt.Fprintf(&logBuf, "\n[orchestration] verification_failed=%s\n", verErr.Error())
+		} else {
+			job.Status = db.JobStatusSuccess
+			job.OutputSizeBytes = &ver.OutputSize
+			_ = s.store.UpdateMediaFileStatus(mf.ID, db.FileStatusSuccess, finalPath)
+			fmt.Fprintf(&logBuf, "\n[orchestration] atomic_replace=%s original=%d output=%d\n", finalPath, ver.OriginalSize, ver.OutputSize)
+		}
+	}
+
+	if s.logStore != nil {
+		if relPath, logSize, err := s.logStore.WriteJobLog(job.ID, logBuf.String()); err == nil {
+			job.LogPath = relPath
+			job.LogSizeBytes = logSize
+		}
+	}
+
+	return s.store.UpdateJobCompletion(job)
+}

@@ -1,0 +1,174 @@
+package compiler
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"os/exec"
+	"strings"
+
+	"github.com/crocokyle/Squisharr/internal/profile"
+	"github.com/crocokyle/Squisharr/internal/scanner"
+)
+
+// Capabilities describes hardware/software encoder support discovered at runtime.
+type Capabilities struct {
+	Available   bool
+	Codecs      []string
+	MaxSessions int
+}
+
+// EncoderProvider abstracts hardware/software video encoding flags for the FFmpeg compiler.
+type EncoderProvider interface {
+	Name() string
+	Detect(ctx context.Context, ffmpegPath string) (Capabilities, error)
+	BuildDecodeArgs(in scanner.ProbeStream, tonemapSDR bool) (args []string, gpuPipeline bool)
+	BuildScaleFilter(targetHeight int, gpuPipeline bool) string
+	BuildEncodeArgs(task profile.Task, spec profile.TargetProfileSpec) []string
+}
+
+// NVENCProvider implements EncoderProvider for NVIDIA NVENC/CUVID.
+type NVENCProvider struct{}
+
+func (NVENCProvider) Name() string { return "nvenc" }
+
+func (NVENCProvider) Detect(ctx context.Context, ffmpegPath string) (Capabilities, error) {
+	if ffmpegPath == "" {
+		ffmpegPath = "ffmpeg"
+	}
+	cmd := exec.CommandContext(ctx, ffmpegPath, "-hide_banner", "-encoders")
+	var out bytes.Buffer
+	cmd.Stdout = &out
+	if err := cmd.Run(); err != nil {
+		return Capabilities{}, err
+	}
+	text := out.String()
+	var codecs []string
+	for _, c := range []string{"h264_nvenc", "hevc_nvenc", "av1_nvenc"} {
+		if strings.Contains(text, c) {
+			codecs = append(codecs, c)
+		}
+	}
+	if len(codecs) == 0 {
+		return Capabilities{Available: false}, nil
+	}
+	// Verify CUDA device actually works with a 1-frame null probe.
+	probeCmd := exec.CommandContext(ctx, ffmpegPath,
+		"-hide_banner", "-loglevel", "error",
+		"-f", "lavfi", "-i", "color=c=black:s=256x256:d=0.1",
+		"-c:v", "hevc_nvenc", "-f", "null", "-",
+	)
+	if err := probeCmd.Run(); err != nil {
+		return Capabilities{Available: false}, nil
+	}
+	return Capabilities{Available: true, Codecs: codecs, MaxSessions: 3}, nil
+}
+
+func (NVENCProvider) BuildDecodeArgs(in scanner.ProbeStream, tonemapSDR bool) ([]string, bool) {
+	// Hybrid fallback: 10-bit H.264 decode or CPU tonemapping cannot stay purely on CUDA surfaces.
+	is10BitH264 := strings.EqualFold(in.CodecName, "h264") && strings.Contains(strings.ToLower(in.PixFmt), "10")
+	if tonemapSDR || is10BitH264 {
+		return nil, false
+	}
+	return []string{"-hwaccel", "cuda", "-hwaccel_output_format", "cuda"}, true
+}
+
+func (NVENCProvider) BuildScaleFilter(targetHeight int, gpuPipeline bool) string {
+	if targetHeight <= 0 {
+		return ""
+	}
+	if gpuPipeline {
+		return fmt.Sprintf("scale_cuda=-2:%d", targetHeight)
+	}
+	return fmt.Sprintf("scale=-2:%d", targetHeight)
+}
+
+func (NVENCProvider) BuildEncodeArgs(task profile.Task, spec profile.TargetProfileSpec) []string {
+	enc := "hevc_nvenc"
+	switch strings.ToLower(task.TargetCodec) {
+	case "h264":
+		enc = "h264_nvenc"
+	case "av1":
+		enc = "av1_nvenc"
+	}
+
+	cq := 24
+	preset := "p5"
+	switch spec.Video.QualityPreset {
+	case profile.QualitySmaller:
+		cq = 28
+		preset = "p6"
+	case profile.QualityHighQuality:
+		cq = 20
+		preset = "p7"
+	}
+	if spec.Video.Advanced.CQ != nil {
+		cq = *spec.Video.Advanced.CQ
+	}
+	if spec.Video.Advanced.EncoderPreset != "" {
+		preset = spec.Video.Advanced.EncoderPreset
+	}
+
+	args := []string{"-c:v", enc, "-preset", preset, "-rc", "vbr", "-cq", fmt.Sprintf("%d", cq)}
+	if task.PreserveHDR10 && (spec.Video.Advanced.TenBit == nil || *spec.Video.Advanced.TenBit) {
+		args = append(args, "-pix_fmt", "p010le")
+	} else if spec.Video.Advanced.TenBit != nil && *spec.Video.Advanced.TenBit {
+		args = append(args, "-pix_fmt", "p010le")
+	}
+	if spec.Video.Advanced.MaxBitrateKbps != nil && *spec.Video.Advanced.MaxBitrateKbps > 0 {
+		maxRate := fmt.Sprintf("%dk", *spec.Video.Advanced.MaxBitrateKbps)
+		args = append(args, "-maxrate", maxRate, "-bufsize", fmt.Sprintf("%dk", *spec.Video.Advanced.MaxBitrateKbps*2))
+	}
+	return args
+}
+
+// CPUProvider implements EncoderProvider for software encoding (libx265, libx264, libsvtav1).
+type CPUProvider struct{}
+
+func (CPUProvider) Name() string { return "cpu" }
+
+func (CPUProvider) Detect(_ context.Context, _ string) (Capabilities, error) {
+	return Capabilities{Available: true, Codecs: []string{"libx264", "libx265", "libsvtav1"}, MaxSessions: 1}, nil
+}
+
+func (CPUProvider) BuildDecodeArgs(_ scanner.ProbeStream, _ bool) ([]string, bool) {
+	return nil, false
+}
+
+func (CPUProvider) BuildScaleFilter(targetHeight int, _ bool) string {
+	if targetHeight <= 0 {
+		return ""
+	}
+	return fmt.Sprintf("scale=-2:%d", targetHeight)
+}
+
+func (CPUProvider) BuildEncodeArgs(task profile.Task, spec profile.TargetProfileSpec) []string {
+	enc := "libx265"
+	switch strings.ToLower(task.TargetCodec) {
+	case "h264":
+		enc = "libx264"
+	case "av1":
+		enc = "libsvtav1"
+	}
+
+	crf := 23
+	preset := "medium"
+	switch spec.Video.QualityPreset {
+	case profile.QualitySmaller:
+		crf = 27
+	case profile.QualityHighQuality:
+		crf = 19
+	}
+	if spec.Video.Advanced.CQ != nil {
+		crf = *spec.Video.Advanced.CQ
+	}
+	if spec.Video.Advanced.EncoderPreset != "" {
+		preset = spec.Video.Advanced.EncoderPreset
+	}
+
+	args := []string{"-c:v", enc, "-preset", preset, "-crf", fmt.Sprintf("%d", crf)}
+	if task.PreserveHDR10 {
+		args = append(args, "-pix_fmt", "yuv420p10le")
+	}
+	return args
+}

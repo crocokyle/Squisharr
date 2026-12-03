@@ -1,0 +1,149 @@
+package scanner
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"os/exec"
+	"strconv"
+	"strings"
+)
+
+// ProbeResult represents the JSON output of ffprobe -show_format -show_streams.
+type ProbeResult struct {
+	Format  ProbeFormat   `json:"format"`
+	Streams []ProbeStream `json:"streams"`
+}
+
+// ProbeFormat holds container-level metadata from ffprobe.
+type ProbeFormat struct {
+	Filename   string `json:"filename"`
+	FormatName string `json:"format_name"`
+	Duration   string `json:"duration"`
+	Size       string `json:"size"`
+	BitRate    string `json:"bit_rate"`
+}
+
+// ProbeStream holds stream-level metadata for video, audio, and subtitle streams.
+type ProbeStream struct {
+	Index          int               `json:"index"`
+	CodecName      string            `json:"codec_name"`
+	CodecType      string            `json:"codec_type"`
+	CodecTagString string            `json:"codec_tag_string"`
+	Width          int               `json:"width"`
+	Height         int               `json:"height"`
+	PixFmt         string            `json:"pix_fmt"`
+	ColorTransfer  string            `json:"color_transfer"`
+	ColorPrimaries string            `json:"color_primaries"`
+	Channels       int               `json:"channels"`
+	ChannelLayout  string            `json:"channel_layout"`
+	Tags           map[string]string `json:"tags"`
+	SideDataList   []SideData        `json:"side_data_list"`
+}
+
+// SideData captures stream side-data such as Dolby Vision configuration records.
+type SideData struct {
+	SideDataType string `json:"side_data_type"`
+	DVProfile    int    `json:"dv_profile"`
+}
+
+// Probe executes ffprobe on filePath and returns the parsed ProbeResult and raw JSON.
+func Probe(ctx context.Context, ffprobePath, filePath string) (*ProbeResult, string, error) {
+	if ffprobePath == "" {
+		ffprobePath = "ffprobe"
+	}
+	cmd := exec.CommandContext(
+		ctx,
+		ffprobePath,
+		"-v", "quiet",
+		"-print_format", "json",
+		"-show_format",
+		"-show_streams",
+		filePath,
+	)
+
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+
+	if err := cmd.Run(); err != nil {
+		return nil, "", fmt.Errorf("ffprobe %q: %w (stderr: %s)", filePath, err, strings.TrimSpace(stderr.String()))
+	}
+
+	raw := stdout.String()
+	var res ProbeResult
+	if err := json.Unmarshal(stdout.Bytes(), &res); err != nil {
+		return nil, "", fmt.Errorf("parse ffprobe json: %w", err)
+	}
+	return &res, raw, nil
+}
+
+// DurationSeconds parses the container duration in seconds.
+func (p *ProbeResult) DurationSeconds() float64 {
+	if p == nil || p.Format.Duration == "" {
+		return 0
+	}
+	v, _ := strconv.ParseFloat(p.Format.Duration, 64)
+	return v
+}
+
+// VideoStreams returns all video streams in index order.
+func (p *ProbeResult) VideoStreams() []ProbeStream {
+	return p.streamsByType("video")
+}
+
+// AudioStreams returns all audio streams in index order.
+func (p *ProbeResult) AudioStreams() []ProbeStream {
+	return p.streamsByType("audio")
+}
+
+// SubtitleStreams returns all subtitle streams in index order.
+func (p *ProbeResult) SubtitleStreams() []ProbeStream {
+	return p.streamsByType("subtitle")
+}
+
+func (p *ProbeResult) streamsByType(kind string) []ProbeStream {
+	var out []ProbeStream
+	if p == nil {
+		return out
+	}
+	for _, s := range p.Streams {
+		if strings.EqualFold(s.CodecType, kind) {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+// Language returns the lowercased language tag (e.g. "eng") or "und" if missing.
+func (s ProbeStream) Language() string {
+	for k, v := range s.Tags {
+		if strings.EqualFold(k, "language") && strings.TrimSpace(v) != "" {
+			return strings.ToLower(strings.TrimSpace(v))
+		}
+	}
+	return "und"
+}
+
+// IsHDR returns true if the stream uses HDR transfer characteristics (PQ/HLG) or Dolby Vision.
+func (s ProbeStream) IsHDR() bool {
+	ct := strings.ToLower(s.ColorTransfer)
+	if ct == "smpte2084" || ct == "arib-std-b67" {
+		return true
+	}
+	return s.DolbyVisionProfile() > 0
+}
+
+// DolbyVisionProfile returns the DV profile number (e.g., 5, 7, 8) or 0 if not Dolby Vision.
+func (s ProbeStream) DolbyVisionProfile() int {
+	for _, sd := range s.SideDataList {
+		if sd.DVProfile > 0 {
+			return sd.DVProfile
+		}
+		if strings.Contains(strings.ToLower(sd.SideDataType), "dovi") && sd.DVProfile > 0 {
+			return sd.DVProfile
+		}
+	}
+	return 0
+}
