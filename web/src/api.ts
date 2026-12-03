@@ -42,6 +42,8 @@ export interface EnrichedJob extends Job {
   speed?: string;
   eta_sec?: number;
   stage?: string;
+  video_codec?: string;
+  resolution?: string;
 }
 
 export interface Library {

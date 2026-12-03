@@ -132,7 +132,7 @@ function getWorkerCriteriaBadges(job: EnrichedJob): { label: string; title: stri
   return badges;
 }
 
-type SortKey = 'file' | 'tasks' | 'progress' | 'eta' | 'status' | 'original' | 'output' | 'ratio' | 'time';
+type SortKey = 'file' | 'video' | 'tasks' | 'progress' | 'eta' | 'status' | 'original' | 'output' | 'ratio' | 'time';
 
 function JobTable({ tab, mode = 'live', refreshKey = 0, nodeFilter = 'all', onOpenHistory }: TableProps) {
   const [jobs, setJobs] = useState<EnrichedJob[]>([]);
@@ -165,6 +165,11 @@ function JobTable({ tab, mode = 'live', refreshKey = 0, nodeFilter = 'all', onOp
       switch (sortKey) {
         case 'file':
           return dir * a.file_path.localeCompare(b.file_path);
+        case 'video': {
+          const va = `${a.video_codec || ''} ${a.resolution || ''}`;
+          const vb = `${b.video_codec || ''} ${b.resolution || ''}`;
+          return dir * va.localeCompare(vb);
+        }
         case 'tasks': {
           const ta = getWorkerCriteriaBadges(a).map((x) => x.label).join(',');
           const tb = getWorkerCriteriaBadges(b).map((x) => x.label).join(',');
@@ -284,15 +289,16 @@ function JobTable({ tab, mode = 'live', refreshKey = 0, nodeFilter = 'all', onOp
         <thead className="border-b border-neutral-800/80 bg-black text-xs uppercase text-neutral-400">
           <tr>
             {renderSortHeader('file', 'File')}
+            {renderSortHeader('video', 'Video')}
             {renderSortHeader('tasks', 'Tasks')}
             {tab === 'active' && renderSortHeader('status', 'Status')}
             {tab === 'active' && renderSortHeader('progress', 'Progress')}
             {tab === 'active' && renderSortHeader('eta', 'ETA')}
             {tab === 'failures' && renderSortHeader('status', 'Status')}
-            {tab !== 'active' && renderSortHeader('original', 'Original')}
+            {tab !== 'active' && renderSortHeader('original', 'Size')}
             {tab === 'success' && renderSortHeader('output', 'Output')}
             {tab === 'success' && renderSortHeader('ratio', 'Ratio')}
-            {tab !== 'active' && renderSortHeader('time', 'Time')}
+            {(tab === 'success' || tab === 'failures') && renderSortHeader('time', 'Time')}
             <th className="px-4 py-3 text-right">Actions</th>
           </tr>
         </thead>
@@ -336,6 +342,11 @@ function JobTable({ tab, mode = 'live', refreshKey = 0, nodeFilter = 'all', onOp
                     {job.file_path.split(/[\\/]/).pop() || job.file_path}
                   </span>
                 </div>
+              </td>
+              <td className="px-4 py-3 font-mono text-xs text-neutral-300 whitespace-nowrap">
+                {job.video_codec || job.resolution
+                  ? `${(job.video_codec || '?').toUpperCase()}${job.resolution ? ` · ${job.resolution}` : ''}`
+                  : '—'}
               </td>
               <td className="min-w-[160px] px-4 py-3 text-xs">
                 <div className="flex flex-wrap items-center gap-1.5">
@@ -415,7 +426,7 @@ function JobTable({ tab, mode = 'live', refreshKey = 0, nodeFilter = 'all', onOp
                     : '—'}
                 </td>
               )}
-              {tab !== 'active' && (
+              {(tab === 'success' || tab === 'failures') && (
                 <td className="whitespace-nowrap px-4 py-3 text-xs text-neutral-400">
                   {new Date(job.finished_at || job.queued_at).toLocaleString()}
                 </td>
