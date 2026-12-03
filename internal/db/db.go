@@ -525,11 +525,14 @@ func (d *DB) DeleteProfile(id int64) error {
 	return err
 }
 
-// EnrichedJob extends Job with the media file's path and user-friendly failure status.
+// EnrichedJob extends Job with the media file's path, user-friendly failure status, and live progress.
 type EnrichedJob struct {
 	Job
-	FilePath      string `json:"file_path"`
-	FailureStatus string `json:"failure_status,omitempty"`
+	FilePath        string  `json:"file_path"`
+	FailureStatus   string  `json:"failure_status,omitempty"`
+	ProgressPercent float64 `json:"progress_percent"`
+	FPS             float64 `json:"fps"`
+	Speed           string  `json:"speed,omitempty"`
 }
 
 // ListEnrichedJobsByStatus returns jobs with file paths for Queue, Active, Success, and Failures UI lists,

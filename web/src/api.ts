@@ -37,6 +37,9 @@ export interface Job {
 export interface EnrichedJob extends Job {
   file_path: string;
   failure_status?: string;
+  progress_percent?: number;
+  fps?: number;
+  speed?: string;
 }
 
 export interface Library {

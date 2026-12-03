@@ -1,0 +1,133 @@
+package progress
+
+import (
+	"bytes"
+	"io"
+	"regexp"
+	"strconv"
+	"strings"
+	"sync"
+)
+
+// Info holds live transcode metrics parsed from FFmpeg stderr.
+type Info struct {
+	Percent    float64 `json:"progress_percent"`
+	FPS        float64 `json:"fps"`
+	Speed      string  `json:"speed"`
+	OutTimeSec float64 `json:"out_time_sec"`
+}
+
+// Tracker stores thread-safe live progress for currently running jobs.
+type Tracker struct {
+	mu   sync.RWMutex
+	jobs map[string]Info
+}
+
+// NewTracker creates a Tracker.
+func NewTracker() *Tracker {
+	return &Tracker{jobs: make(map[string]Info)}
+}
+
+// Set updates live progress for jobID.
+func (t *Tracker) Set(jobID string, info Info) {
+	t.mu.Lock()
+	t.jobs[jobID] = info
+	t.mu.Unlock()
+}
+
+// Get returns the current live progress for jobID, if any.
+func (t *Tracker) Get(jobID string) (Info, bool) {
+	t.mu.RLock()
+	info, ok := t.jobs[jobID]
+	t.mu.RUnlock()
+	return info, ok
+}
+
+// Delete removes jobID once execution completes.
+func (t *Tracker) Delete(jobID string) {
+	t.mu.Lock()
+	delete(t.jobs, jobID)
+	t.mu.Unlock()
+}
+
+// NewStderrWriter returns an io.Writer that captures all FFmpeg stderr into buf
+// while simultaneously parsing live progress lines into tracker.
+func NewStderrWriter(tracker *Tracker, jobID string, totalDurationSec float64, buf *bytes.Buffer) io.Writer {
+	return &stderrWriter{
+		tracker:          tracker,
+		jobID:            jobID,
+		totalDurationSec: totalDurationSec,
+		buf:              buf,
+	}
+}
+
+type stderrWriter struct {
+	tracker          *Tracker
+	jobID            string
+	totalDurationSec float64
+	buf              *bytes.Buffer
+	partial          []byte
+}
+
+func (w *stderrWriter) Write(p []byte) (int, error) {
+	if w.buf != nil {
+		w.buf.Write(p)
+	}
+	if w.tracker == nil {
+		return len(p), nil
+	}
+	w.partial = append(w.partial, p...)
+	for {
+		idx := bytes.IndexAny(w.partial, "\r\n")
+		if idx < 0 {
+			break
+		}
+		line := string(w.partial[:idx])
+		w.partial = w.partial[idx+1:]
+		if info, ok := ParseFFmpegLine(line, w.totalDurationSec); ok {
+			w.tracker.Set(w.jobID, info)
+		}
+	}
+	return len(p), nil
+}
+
+var (
+	reFPS   = regexp.MustCompile(`fps=\s*([0-9.]+)`)
+	reTime  = regexp.MustCompile(`time=\s*([0-9]+):([0-9]+):([0-9.]+)`)
+	reSpeed = regexp.MustCompile(`speed=\s*([0-9.]+x)`)
+)
+
+// ParseFFmpegLine extracts FPS, elapsed media time, percentage, and speed from an FFmpeg stderr progress chunk.
+func ParseFFmpegLine(line string, totalDurationSec float64) (Info, bool) {
+	var info Info
+	matched := false
+
+	if m := reFPS.FindStringSubmatch(line); len(m) == 2 {
+		if v, err := strconv.ParseFloat(m[1], 64); err == nil {
+			info.FPS = v
+			matched = true
+		}
+	}
+	if m := reTime.FindStringSubmatch(line); len(m) == 4 {
+		h, _ := strconv.ParseFloat(m[1], 64)
+		min, _ := strconv.ParseFloat(m[2], 64)
+		sec, _ := strconv.ParseFloat(m[3], 64)
+		info.OutTimeSec = h*3600 + min*60 + sec
+		matched = true
+		if totalDurationSec > 0 {
+			pct := (info.OutTimeSec / totalDurationSec) * 100.0
+			if pct < 0 {
+				pct = 0
+			}
+			if pct > 99.9 {
+				pct = 99.9
+			}
+			info.Percent = pct
+		}
+	}
+	if m := reSpeed.FindStringSubmatch(line); len(m) == 2 {
+		info.Speed = strings.TrimSpace(m[1])
+		matched = true
+	}
+	return info, matched
+}

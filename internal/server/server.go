@@ -26,6 +26,7 @@ import (
 	"github.com/crocokyle/Squisharr/internal/nodegrpc"
 	"github.com/crocokyle/Squisharr/internal/profile"
 	"github.com/crocokyle/Squisharr/internal/profiler"
+	"github.com/crocokyle/Squisharr/internal/progress"
 	"github.com/crocokyle/Squisharr/internal/scanner"
 	"github.com/crocokyle/Squisharr/internal/scheduler"
 	"github.com/crocokyle/Squisharr/internal/testmode"
@@ -473,6 +474,15 @@ func (s *Server) handleJobsByStatus(status db.JobStatus, isTest bool) http.Handl
 		if jobs == nil {
 			jobs = []db.EnrichedJob{}
 		}
+		if status == db.JobStatusRunning && s.sched != nil && s.sched.Tracker != nil {
+			for i := range jobs {
+				if info, ok := s.sched.Tracker.Get(jobs[i].ID); ok {
+					jobs[i].ProgressPercent = info.Percent
+					jobs[i].FPS = info.FPS
+					jobs[i].Speed = info.Speed
+				}
+			}
+		}
 		writeJSON(w, http.StatusOK, jobs)
 	}
 }
@@ -715,9 +725,12 @@ func (s *Server) handleTestModeRun(w http.ResponseWriter, r *http.Request) {
 			cmd := exec.CommandContext(context.Background(), "ffmpeg", item.compiled.Args...)
 			var stdoutBuf, stderrBuf bytes.Buffer
 			cmd.Stdout = &stdoutBuf
-			cmd.Stderr = &stderrBuf
+			cmd.Stderr = progress.NewStderrWriter(s.sched.Tracker, item.job.ID, item.cand.Probe.DurationSeconds(), &stderrBuf)
 
 			runErr := cmd.Run()
+			if s.sched != nil && s.sched.Tracker != nil {
+				s.sched.Tracker.Delete(item.job.ID)
+			}
 			exitCode := 0
 			if cmd.ProcessState != nil {
 				exitCode = cmd.ProcessState.ExitCode()

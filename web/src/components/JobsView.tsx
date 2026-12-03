@@ -55,6 +55,7 @@ function JobTable({ tab, mode = 'live', refreshKey = 0, onOpenHistory }: TablePr
           <tr>
             <th className="px-4 py-3">File</th>
             <th className="px-4 py-3">Worker</th>
+            {tab === 'active' && <th className="px-4 py-3">Progress</th>}
             {tab === 'failures' && <th className="px-4 py-3">Status</th>}
             <th className="px-4 py-3">Original</th>
             {tab === 'success' && <th className="px-4 py-3">Output</th>}
@@ -75,6 +76,22 @@ function JobTable({ tab, mode = 'live', refreshKey = 0, onOpenHistory }: TablePr
               <td className="px-4 py-3 font-mono text-xs text-neutral-400">
                 {job.worker_type.toUpperCase()}
               </td>
+              {tab === 'active' && (
+                <td className="min-w-[180px] px-4 py-3">
+                  <div className="flex items-center justify-between text-[11px] text-neutral-300 mb-1">
+                    <span>{(job.progress_percent ?? 0).toFixed(1)}%</span>
+                    <span className="font-mono text-neutral-400">
+                      {job.fps ? `${job.fps.toFixed(0)} fps` : ''}{job.speed ? ` · ${job.speed}` : ''}
+                    </span>
+                  </div>
+                  <div className="h-2 w-full overflow-hidden rounded-full bg-neutral-800">
+                    <div
+                      className="h-full rounded-full bg-sky-500 transition-all duration-300"
+                      style={{ width: `${Math.min(100, Math.max(2, job.progress_percent ?? 0))}%` }}
+                    />
+                  </div>
+                </td>
+              )}
               {tab === 'failures' && (
                 <td className="px-4 py-3 text-xs text-rose-300">
                   {job.failure_status || job.error_summary || 'Failed'}

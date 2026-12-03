@@ -17,6 +17,7 @@ import (
 	"github.com/crocokyle/Squisharr/internal/db"
 	"github.com/crocokyle/Squisharr/internal/logs"
 	"github.com/crocokyle/Squisharr/internal/profile"
+	"github.com/crocokyle/Squisharr/internal/progress"
 	"github.com/crocokyle/Squisharr/internal/scanner"
 	"github.com/google/uuid"
 )
@@ -34,6 +35,7 @@ type Scheduler struct {
 	logStore    *logs.Store
 	cfg         config.Config
 	encoder     compiler.EncoderProvider
+	Tracker     *progress.Tracker
 	ffmpegPath  string
 	ffprobePath string
 
@@ -58,6 +60,7 @@ func New(store *db.DB, logStore *logs.Store, cfg config.Config, encoder compiler
 		logStore:    logStore,
 		cfg:         cfg,
 		encoder:     encoder,
+		Tracker:     progress.NewTracker(),
 		ffmpegPath:  ffmpegPath,
 		ffprobePath: ffprobePath,
 		counts:      WorkerCounts{GPU: 1, CPU: 1, IO: 1},
@@ -191,12 +194,23 @@ func (s *Scheduler) ExecuteJob(ctx context.Context, job *db.Job, mf db.MediaFile
 	fmt.Fprintf(&logBuf, "[orchestration] job_id=%s node=%s worker=%s pipeline=%s\n", job.ID, job.NodeID, job.WorkerType, compiled.PipelineMode)
 	fmt.Fprintf(&logBuf, "[orchestration] command=%s %s\n", s.ffmpegPath, strings.Join(compiled.Args, " "))
 
+	var totalDur float64
+	if mf.FFprobeJSON != "" {
+		var pr scanner.ProbeResult
+		if json.Unmarshal([]byte(mf.FFprobeJSON), &pr) == nil {
+			totalDur = pr.DurationSeconds()
+		}
+	}
+
 	cmd := exec.CommandContext(ctx, s.ffmpegPath, compiled.Args...)
 	var stdoutBuf, stderrBuf bytes.Buffer
 	cmd.Stdout = &stdoutBuf
-	cmd.Stderr = &stderrBuf
+	cmd.Stderr = progress.NewStderrWriter(s.Tracker, job.ID, totalDur, &stderrBuf)
 
 	runErr := cmd.Run()
+	if s.Tracker != nil {
+		s.Tracker.Delete(job.ID)
+	}
 	exitCode := 0
 	if cmd.ProcessState != nil {
 		exitCode = cmd.ProcessState.ExitCode()
