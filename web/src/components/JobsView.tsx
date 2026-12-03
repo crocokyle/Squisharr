@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { RotateCcw, EyeOff, History, XCircle } from 'lucide-react';
+import { RotateCcw, EyeOff, History, XCircle, Cpu, Zap } from 'lucide-react';
 import { api, EnrichedJob, formatBytes, formatDurationSec } from '../api';
 
 interface TableProps {
@@ -20,6 +20,20 @@ interface TaskDiffItem {
   strip_all?: boolean;
 }
 
+function getBackfillType(job: EnrichedJob): 'cpu' | 'gpu' | null {
+  let tasks: TaskDiffItem[] = [];
+  try {
+    const parsed = JSON.parse(job.task_diff_json || '[]');
+    if (Array.isArray(parsed)) tasks = parsed;
+  } catch {
+    return null;
+  }
+  const hasVideo = tasks.some((t) => t.type === 'video_transcode');
+  if (hasVideo && job.worker_type === 'cpu') return 'cpu';
+  if (!hasVideo && job.worker_type === 'gpu') return 'gpu';
+  return null;
+}
+
 function getWorkerCriteriaBadges(job: EnrichedJob): { label: string; title: string; tone: 'gpu' | 'cpu' | 'io' }[] {
   const badges: { label: string; title: string; tone: 'gpu' | 'cpu' | 'io' }[] = [];
   let tasks: TaskDiffItem[] = [];
@@ -30,10 +44,8 @@ function getWorkerCriteriaBadges(job: EnrichedJob): { label: string; title: stri
     return badges;
   }
 
-  let hasVideo = false;
   for (const t of tasks) {
     if (t.type === 'video_transcode') {
-      hasVideo = true;
       if (t.target_codec) {
         badges.push({
           label: 'video codec',
@@ -114,20 +126,6 @@ function getWorkerCriteriaBadges(job: EnrichedJob): { label: string; title: stri
         tone: 'io',
       });
     }
-  }
-
-  if (hasVideo && job.worker_type === 'cpu') {
-    badges.push({
-      label: 'cpu backfill',
-      title: 'GPU job picked up by an idle CPU worker via software encoding',
-      tone: 'cpu',
-    });
-  } else if (!hasVideo && job.worker_type === 'gpu') {
-    badges.push({
-      label: 'gpu backfill',
-      title: 'CPU job picked up by an idle GPU worker slot',
-      tone: 'gpu',
-    });
   }
 
   return badges;
@@ -230,8 +228,20 @@ function JobTable({ tab, mode = 'live', refreshKey = 0, onOpenHistory }: TablePr
               onClick={() => onOpenHistory(job.file_id, job.file_path)}
               className={`cursor-pointer transition-colors ${workerRowClass}`}
             >
-              <td className="max-w-xs truncate px-4 py-3 font-medium text-neutral-200" title={job.file_path}>
-                {job.file_path}
+              <td className="max-w-xs px-4 py-3 font-medium text-neutral-200" title={job.file_path}>
+                <div className="flex items-center gap-2 min-w-0">
+                  {getBackfillType(job) === 'cpu' && (
+                    <span title="CPU Backfill: GPU task running on an idle CPU worker" className="shrink-0 text-amber-400">
+                      <Cpu className="h-3.5 w-3.5" />
+                    </span>
+                  )}
+                  {getBackfillType(job) === 'gpu' && (
+                    <span title="GPU Backfill: CPU task running on an idle GPU worker" className="shrink-0 text-emerald-400">
+                      <Zap className="h-3.5 w-3.5" />
+                    </span>
+                  )}
+                  <span className="truncate">{job.file_path}</span>
+                </div>
               </td>
               <td className="px-4 py-3 text-xs">
                 <div className="flex flex-wrap items-center gap-1.5">
