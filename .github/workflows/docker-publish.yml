@@ -46,6 +46,27 @@ jobs:
           docker logs squisharr-ci
           exit 1
 
+      - name: Seed sample media, profile, and library for E2E
+        run: |
+          docker exec squisharr-ci mkdir -p /media/ci-sample
+          docker exec squisharr-ci ffmpeg -y -loglevel error -f lavfi -i testsrc=duration=8:size=1280x720:rate=24 -f lavfi -i sine=frequency=1000:duration=8 -c:v libx264 -c:a aac /media/ci-sample/sample1.mkv
+          docker exec squisharr-ci ffmpeg -y -loglevel error -f lavfi -i testsrc=duration=8:size=1920x1080:rate=24 -f lavfi -i sine=frequency=500:duration=8 -c:v libx264 -c:a ac3 /media/ci-sample/sample2.mkv
+          curl -sf -X POST http://127.0.0.1:8484/api/profiles \
+            -H 'Content-Type: application/json' \
+            -d '{"name":"CI HEVC","config_json":"{\"container\":{\"mode\":\"any_of\",\"target\":\"mkv\"},\"video\":{\"mode\":\"any_of\",\"codecs\":[\"hevc\"],\"quality_preset\":\"balanced\"},\"audio\":{\"mode\":\"any_of\",\"codecs\":[\"aac\"],\"max_channels\":2},\"subtitles\":{\"mode\":\"keep_all\"},\"guardrail\":{\"require_smaller\":false,\"max_size_ratio\":1.0}}"}' >/dev/null
+          curl -sf -X POST http://127.0.0.1:8484/api/libraries \
+            -H 'Content-Type: application/json' \
+            -d '{"name":"CI Sample","paths":["/media/ci-sample"],"profile_id":1,"enabled":true}' >/dev/null
+          for i in $(seq 1 30); do
+            SIGS=$(curl -sf "http://127.0.0.1:8484/api/test-mode/signatures?library_id=1" | sed -n 's/.*"unique_signatures":\([0-9]*\).*/\1/p')
+            if [ -n "$SIGS" ] && [ "$SIGS" -ge 1 ]; then
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "Timed out waiting for CI library probe"
+          exit 1
+
       - name: Run Playwright E2E tests
         run: |
           docker run --rm --network host \
