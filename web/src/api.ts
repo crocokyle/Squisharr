@@ -40,6 +40,7 @@ export interface EnrichedJob extends Job {
   progress_percent?: number;
   fps?: number;
   speed?: string;
+  eta_sec?: number;
 }
 
 export interface Library {

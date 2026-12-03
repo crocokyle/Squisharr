@@ -533,6 +533,7 @@ type EnrichedJob struct {
 	ProgressPercent float64 `json:"progress_percent"`
 	FPS             float64 `json:"fps"`
 	Speed           string  `json:"speed,omitempty"`
+	ETASec          float64 `json:"eta_sec"`
 }
 
 // ListEnrichedJobsByStatus returns jobs with file paths for Queue, Active, Success, and Failures UI lists,

@@ -17,4 +17,7 @@ func TestParseFFmpegLine(t *testing.T) {
 	if info.Speed != "5.94x" {
 		t.Fatalf("expected Speed 5.94x, got %q", info.Speed)
 	}
+	if info.ETASec <= 0 {
+		t.Fatalf("expected positive ETASec, got %v", info.ETASec)
+	}
 }

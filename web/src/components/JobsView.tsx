@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { RotateCcw, EyeOff, History, XCircle } from 'lucide-react';
-import { api, EnrichedJob, formatBytes } from '../api';
+import { api, EnrichedJob, formatBytes, formatDurationSec } from '../api';
 
 interface TableProps {
   tab: 'queue' | 'active' | 'success' | 'failures';
@@ -65,6 +65,7 @@ function JobTable({ tab, mode = 'live', refreshKey = 0, onOpenHistory }: TablePr
             {tab === 'failures' && <th className="px-4 py-3">Status</th>}
             <th className="px-4 py-3">Original</th>
             {tab === 'success' && <th className="px-4 py-3">Output</th>}
+            {tab === 'success' && <th className="px-4 py-3">Ratio</th>}
             <th className="px-4 py-3">Time</th>
             <th className="px-4 py-3 text-right">Actions</th>
           </tr>
@@ -113,7 +114,7 @@ function JobTable({ tab, mode = 'live', refreshKey = 0, onOpenHistory }: TablePr
                   <div className="flex items-center justify-between text-[11px] text-neutral-300 mb-1">
                     <span>{(job.progress_percent ?? 0).toFixed(1)}%</span>
                     <span className="font-mono text-neutral-400">
-                      {job.fps ? `${job.fps.toFixed(0)} fps` : ''}{job.speed ? ` · ${job.speed}` : ''}
+                      {job.fps ? `${job.fps.toFixed(0)} fps` : ''}{job.speed ? ` · ${job.speed}` : ''}{job.eta_sec && job.eta_sec > 0 ? ` · ETA ${formatDurationSec(job.eta_sec)}` : ''}
                     </span>
                   </div>
                   <div className="h-2 w-full overflow-hidden rounded-full bg-neutral-800">
@@ -137,6 +138,17 @@ function JobTable({ tab, mode = 'live', refreshKey = 0, onOpenHistory }: TablePr
                     : 'text-emerald-400'
                 }`}>
                   {job.output_size_bytes ? formatBytes(job.output_size_bytes) : '—'}
+                </td>
+              )}
+              {tab === 'success' && (
+                <td className={`px-4 py-3 font-mono text-xs ${
+                  job.output_size_bytes && job.original_size_bytes > 0 && job.output_size_bytes > job.original_size_bytes
+                    ? 'text-amber-400'
+                    : 'text-emerald-400'
+                }`}>
+                  {job.output_size_bytes && job.original_size_bytes > 0
+                    ? `${((job.output_size_bytes / job.original_size_bytes) * 100).toFixed(1)}%`
+                    : '—'}
                 </td>
               )}
               <td className="px-4 py-3 text-xs text-neutral-400">

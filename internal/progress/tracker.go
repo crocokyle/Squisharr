@@ -15,6 +15,7 @@ type Info struct {
 	FPS        float64 `json:"fps"`
 	Speed      string  `json:"speed"`
 	OutTimeSec float64 `json:"out_time_sec"`
+	ETASec     float64 `json:"eta_sec"`
 }
 
 // Tracker stores thread-safe live progress for currently running jobs.
@@ -128,6 +129,11 @@ func ParseFFmpegLine(line string, totalDurationSec float64) (Info, bool) {
 	if m := reSpeed.FindStringSubmatch(line); len(m) == 2 {
 		info.Speed = strings.TrimSpace(m[1])
 		matched = true
+		if totalDurationSec > 0 && info.OutTimeSec >= 0 && totalDurationSec > info.OutTimeSec {
+			if spd, err := strconv.ParseFloat(strings.TrimSuffix(info.Speed, "x"), 64); err == nil && spd > 0 {
+				info.ETASec = (totalDurationSec - info.OutTimeSec) / spd
+			}
+		}
 	}
 	return info, matched
 }
