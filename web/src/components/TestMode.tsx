@@ -3,7 +3,6 @@ import { FlaskConical, RefreshCw, Trash2, FolderOpen } from 'lucide-react';
 import { api, Library, TargetProfile } from '../api';
 import { Dashboard } from './Dashboard';
 import { ActiveJobsCard, JobTabsCard } from './JobsView';
-import { RunPauseControl } from './RunPauseControl';
 
 interface Props {
   onOpenHistory: (fileId: number, filePath: string) => void;
@@ -18,25 +17,18 @@ export function TestMode({ onOpenHistory }: Props) {
   const [seenIds, setSeenIds] = useState<number[]>([]);
   const [sigStats, setSigStats] = useState<{ unique_signatures: number; probed_files: number } | null>(null);
   const [running, setRunning] = useState(false);
-  const [testPaused, setTestPaused] = useState(false);
   const [refreshKey, setRefreshKey] = useState(0);
   const [statusMsg, setStatusMsg] = useState('');
   const [errMsg, setErrMsg] = useState('');
 
   useEffect(() => {
-    Promise.all([api.listLibraries(), api.listProfiles(), api.getWorkers('test')]).then(([l, p, w]) => {
+    Promise.all([api.listLibraries(), api.listProfiles()]).then(([l, p]) => {
       setLibraries(l);
       setProfiles(p);
-      setTestPaused(Boolean(w.paused));
       if (l.length > 0) setLibraryId(l[0].id);
       if (p.length > 0) setProfileId(p[0].id);
     });
   }, []);
-
-  const handleSetTestPaused = async (paused: boolean) => {
-    const res = await api.setWorkersPaused(paused, 'test');
-    setTestPaused(Boolean(res.paused));
-  };
 
   useEffect(() => {
     if (!libraryId) {
@@ -99,17 +91,14 @@ export function TestMode({ onOpenHistory }: Props) {
               Completely isolated from production queues, workers, and logs. Scans the selected library for unique feature signatures and runs one file per unique signature into a custom folder without touching originals.
             </p>
           </div>
-          <div className="flex flex-wrap items-center gap-3">
-            <RunPauseControl paused={testPaused} onSetPaused={handleSetTestPaused} />
-            {sigStats && (
-              <div className="rounded-lg border border-sky-500/30 bg-sky-500/10 px-3 py-2 text-right">
-                <div className="text-lg font-bold text-sky-300">{sigStats.unique_signatures}</div>
-                <div className="text-[11px] text-neutral-400">
-                  Unique Signatures ({sigStats.probed_files} probed files)
-                </div>
+          {sigStats && (
+            <div className="rounded-lg border border-sky-500/30 bg-sky-500/10 px-3 py-2 text-right">
+              <div className="text-lg font-bold text-sky-300">{sigStats.unique_signatures}</div>
+              <div className="text-[11px] text-neutral-400">
+                Unique Signatures ({sigStats.probed_files} probed files)
               </div>
-            )}
-          </div>
+            </div>
+          )}
         </div>
 
         <div className="mt-4 grid gap-3 sm:grid-cols-3">

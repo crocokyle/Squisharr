@@ -1,0 +1,9 @@
+.git/
+bin/
+config/
+cache/
+sample-media/
+web/node_modules/
+*.db
+*.db-wal
+*.db-shm
