@@ -1,24 +1,27 @@
 import { useEffect, useState } from 'react';
-import { Activity, Sliders, LogOut, Lock, FlaskConical } from 'lucide-react';
+import { Activity, Sliders, LogOut, Lock, FlaskConical, Download } from 'lucide-react';
 import { api, AuthStatus, JobStatusCounts } from './api';
 import { Dashboard } from './components/Dashboard';
 import { ActiveJobsCard, JobTabsCard } from './components/JobsView';
 import { SetupWizard } from './components/SetupWizard';
 import { TestMode } from './components/TestMode';
+import { DownloadsView } from './components/DownloadsView';
 import { HistoryDrawer } from './components/HistoryDrawer';
 import { RunPauseControl } from './components/RunPauseControl';
 
-type NavTab = 'dashboard' | 'setup' | 'test';
+type NavTab = 'dashboard' | 'setup' | 'test' | 'downloads';
 
 function tabFromPath(pathname: string): NavTab {
   if (pathname.startsWith('/libraries')) return 'setup';
   if (pathname.startsWith('/test-mode')) return 'test';
+  if (pathname.startsWith('/downloads')) return 'downloads';
   return 'dashboard';
 }
 
 function pathForTab(tab: NavTab): string {
   if (tab === 'setup') return '/libraries';
   if (tab === 'test') return '/test-mode';
+  if (tab === 'downloads') return '/downloads';
   return '/';
 }
 
@@ -153,6 +156,22 @@ export default function App() {
                 {label}
               </a>
             ))}
+            <a
+              href={pathForTab('downloads')}
+              title="Downloads & Remote Nodes"
+              aria-label="Downloads & Remote Nodes"
+              onClick={(e) => {
+                e.preventDefault();
+                navigate('downloads');
+              }}
+              className={`ml-1 inline-flex items-center justify-center rounded-lg p-2 transition-colors ${
+                tab === 'downloads'
+                  ? 'bg-sky-500/20 text-sky-300'
+                  : 'text-neutral-400 hover:bg-neutral-900 hover:text-neutral-200'
+              }`}
+            >
+              <Download className="h-4 w-4" />
+            </a>
             {auth?.enabled && (
               <button
                 onClick={() => api.logout().then(checkAuth)}
@@ -175,6 +194,7 @@ export default function App() {
         )}
         {tab === 'setup' && <SetupWizard />}
         {tab === 'test' && <TestMode onOpenHistory={(id, path) => openHistory(id, path, 'test')} />}
+        {tab === 'downloads' && <DownloadsView />}
       </main>
 
       <HistoryDrawer

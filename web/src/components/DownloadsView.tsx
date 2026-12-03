@@ -1,0 +1,312 @@
+import { useEffect, useState } from 'react';
+import { Download, Server, KeyRound, Copy, Check, Container, Terminal, RefreshCw, Cpu, Zap } from 'lucide-react';
+import { api, DownloadBinary, formatBytes, RemoteNode } from '../api';
+
+export function DownloadsView() {
+  const [binaries, setBinaries] = useState<DownloadBinary[]>([]);
+  const [grpcPort, setGrpcPort] = useState<number>(9494);
+  const [nodes, setNodes] = useState<RemoteNode[]>([]);
+  const [token, setToken] = useState<string>('');
+  const [tokenExpiresSec, setTokenExpiresSec] = useState<number>(0);
+  const [copiedKey, setCopiedKey] = useState<string>('');
+  const [dockerGPU, setDockerGPU] = useState<boolean>(true);
+  const [dockerDirectMount, setDockerDirectMount] = useState<boolean>(false);
+
+  const load = async () => {
+    try {
+      const [dl, n] = await Promise.all([api.listDownloads(), api.listNodes()]);
+      setBinaries(dl.binaries || []);
+      if (dl.grpc_port) setGrpcPort(dl.grpc_port);
+      setNodes(n || []);
+    } catch {
+      // ignore transient errors
+    }
+  };
+
+  useEffect(() => {
+    load();
+    const t = setInterval(load, 5000);
+    return () => clearInterval(t);
+  }, []);
+
+  const generateToken = async () => {
+    const res = await api.createPairingToken();
+    setToken(res.token);
+    setTokenExpiresSec(res.expires_in_sec);
+  };
+
+  const copyText = async (key: string, text: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedKey(key);
+      setTimeout(() => setCopiedKey(''), 2000);
+    } catch {
+      // ignore clipboard errors
+    }
+  };
+
+  const serverHost = window.location.hostname || 'localhost';
+  const grpcAddr = `${serverHost}:${grpcPort}`;
+  const effectiveToken = token || '<PASTE_PAIRING_TOKEN>';
+
+  const dockerRunCmd = [
+    'docker run -d --name squisharr-node --restart unless-stopped',
+    '  --entrypoint /usr/local/bin/squisharr-node',
+    dockerGPU ? '  --gpus all' : null,
+    `  -e SERVER_URL=${grpcAddr}`,
+    `  -e NODE_TOKEN=${effectiveToken}`,
+    '  -e SQUISHARR_CACHE_DIR=/cache',
+    '  -v ./node-cache:/cache',
+    dockerDirectMount ? '  -v /path/to/media:/media' : null,
+    '  squisharr:latest',
+  ]
+    .filter(Boolean)
+    .join(' \\\n');
+
+  const dockerComposeYaml = [
+    'services:',
+    '  squisharr-node:',
+    '    image: squisharr:latest',
+    '    container_name: squisharr-node',
+    '    restart: unless-stopped',
+    '    entrypoint: ["/usr/local/bin/squisharr-node"]',
+    '    environment:',
+    `      - SERVER_URL=${grpcAddr}`,
+    `      - NODE_TOKEN=${effectiveToken}`,
+    '      - SQUISHARR_CACHE_DIR=/cache',
+    ...(dockerGPU
+      ? [
+          '      - NVIDIA_VISIBLE_DEVICES=all',
+          '      - NVIDIA_DRIVER_CAPABILITIES=compute,video,utility',
+        ]
+      : []),
+    '    volumes:',
+    '      - ./node-cache:/cache',
+    ...(dockerDirectMount ? ['      - /path/to/media:/media'] : []),
+    ...(dockerGPU
+      ? [
+          '    deploy:',
+          '      resources:',
+          '        reservations:',
+          '          devices:',
+          '            - driver: nvidia',
+          '              count: all',
+          '              capabilities: [gpu]',
+        ]
+      : []),
+  ].join('\n');
+
+  return (
+    <div className="space-y-6">
+      {/* Pairing Token & Connected Remote Nodes */}
+      <section className="rounded-xl border border-neutral-800/80 bg-neutral-950 p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="text-sm font-semibold text-white flex items-center gap-2">
+              <Server className="h-4 w-4 text-sky-400" />
+              Remote Nodes
+            </h2>
+            <p className="text-xs text-neutral-400 mt-0.5">
+              Zero-config gRPC streaming on <span className="font-mono text-neutral-200">{grpcAddr}</span> with automatic NAS direct-mount bypass.
+            </p>
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              onClick={load}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-neutral-800 bg-black px-3 py-1.5 text-xs text-neutral-300 hover:bg-neutral-900"
+            >
+              <RefreshCw className="h-3.5 w-3.5" /> Refresh
+            </button>
+            <button
+              onClick={generateToken}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-sky-500 px-3 py-1.5 text-xs font-semibold text-slate-950 hover:bg-sky-400"
+            >
+              <KeyRound className="h-3.5 w-3.5" /> Generate Pairing Token
+            </button>
+          </div>
+        </div>
+
+        {token && (
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-sky-500/30 bg-sky-500/10 px-4 py-2.5">
+            <div className="space-y-0.5">
+              <div className="text-[11px] font-medium text-sky-300">
+                One-time Pairing Token (valid for {Math.round(tokenExpiresSec / 60)}m)
+              </div>
+              <div className="font-mono text-xs text-white break-all">{token}</div>
+            </div>
+            <button
+              onClick={() => copyText('token', token)}
+              className="inline-flex items-center gap-1 rounded-md border border-sky-500/40 bg-black/50 px-2.5 py-1 text-xs text-sky-200 hover:bg-black"
+            >
+              {copiedKey === 'token' ? <Check className="h-3.5 w-3.5 text-emerald-400" /> : <Copy className="h-3.5 w-3.5" />}
+              {copiedKey === 'token' ? 'Copied' : 'Copy'}
+            </button>
+          </div>
+        )}
+
+        <div className="overflow-x-auto rounded-lg border border-neutral-800/80">
+          <table className="w-full text-left text-xs">
+            <thead className="bg-black/70 text-[11px] uppercase tracking-wider text-neutral-500">
+              <tr>
+                <th className="px-4 py-2.5">Node ID</th>
+                <th className="px-4 py-2.5">Hostname</th>
+                <th className="px-4 py-2.5">Status</th>
+                <th className="px-4 py-2.5">Capabilities</th>
+                <th className="px-4 py-2.5">Last Heartbeat</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-neutral-800/60">
+              {nodes.length === 0 ? (
+                <tr>
+                  <td colSpan={5} className="px-4 py-6 text-center text-neutral-500">
+                    No remote nodes connected yet. Download a binary or launch a remote Docker node below.
+                  </td>
+                </tr>
+              ) : (
+                nodes.map((n) => (
+                  <tr key={n.node_id} className="hover:bg-neutral-900/40">
+                    <td className="px-4 py-2.5 font-mono text-white">{n.node_id}</td>
+                    <td className="px-4 py-2.5 text-neutral-300">{n.hostname || '-'}</td>
+                    <td className="px-4 py-2.5">
+                      <span
+                        className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium ${
+                          n.online ? 'bg-emerald-500/15 text-emerald-300' : 'bg-rose-500/15 text-rose-300'
+                        }`}
+                      >
+                        {n.online ? 'Online' : 'Offline'}
+                      </span>
+                    </td>
+                    <td className="px-4 py-2.5">
+                      <div className="flex flex-wrap items-center gap-2 text-neutral-300">
+                        <span className="inline-flex items-center gap-1">
+                          <Cpu className="h-3 w-3 text-neutral-400" /> {n.cpu_cores} cores
+                        </span>
+                        {n.has_nvenc && (
+                          <span className="inline-flex items-center gap-1 rounded bg-sky-500/15 px-1.5 py-0.5 text-[11px] text-sky-300">
+                            <Zap className="h-3 w-3" /> NVENC
+                          </span>
+                        )}
+                      </div>
+                    </td>
+                    <td className="px-4 py-2.5 text-neutral-400">
+                      {n.last_heartbeat ? new Date(n.last_heartbeat).toLocaleString() : '-'}
+                    </td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      {/* Node Binary Downloads (Windows & Linux) */}
+      <section className="rounded-xl border border-neutral-800/80 bg-neutral-950 p-5 space-y-4">
+        <div>
+          <h2 className="text-sm font-semibold text-white flex items-center gap-2">
+            <Download className="h-4 w-4 text-sky-400" />
+            Download Node Binaries
+          </h2>
+          <p className="text-xs text-neutral-400 mt-0.5">
+            Standalone <span className="font-mono text-neutral-200">squisharr-node</span> worker binaries for Windows and Linux (requires <span className="font-mono text-neutral-200">ffmpeg</span> in PATH).
+          </p>
+        </div>
+
+        <div className="grid gap-4 md:grid-cols-2">
+          {binaries.map((b) => (
+            <div key={b.filename} className="flex items-center justify-between gap-4 rounded-xl border border-neutral-800 bg-black p-4">
+              <div className="space-y-1 min-w-0">
+                <div className="text-sm font-semibold text-white">{b.label}</div>
+                <div className="font-mono text-xs text-neutral-400 truncate">{b.filename}</div>
+                <div className="text-[11px] text-neutral-500">
+                  {b.available ? formatBytes(b.size_bytes) : 'Not built in current environment'}
+                </div>
+              </div>
+              {b.available ? (
+                <a
+                  href={b.download_url}
+                  download={b.filename}
+                  className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-sky-500 px-3.5 py-2 text-xs font-semibold text-slate-950 hover:bg-sky-400"
+                >
+                  <Download className="h-3.5 w-3.5" /> Download
+                </a>
+              ) : (
+                <span className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-neutral-800 bg-neutral-900 px-3.5 py-2 text-xs text-neutral-500">
+                  Unavailable
+                </span>
+              )}
+            </div>
+          ))}
+        </div>
+
+        <div className="rounded-lg border border-neutral-800 bg-black p-4 space-y-2">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-medium text-neutral-300 flex items-center gap-1.5">
+              <Terminal className="h-3.5 w-3.5 text-sky-400" /> Quick Start (PowerShell / Bash)
+            </span>
+          </div>
+          <pre className="overflow-x-auto text-xs font-mono text-neutral-300 leading-relaxed">{`# Windows PowerShell
+$env:SERVER_URL="${grpcAddr}"; $env:NODE_TOKEN="${effectiveToken}"; .\\squisharr-node-windows-amd64.exe
+
+# Linux / macOS
+chmod +x ./squisharr-node-linux-amd64
+SERVER_URL="${grpcAddr}" NODE_TOKEN="${effectiveToken}" ./squisharr-node-linux-amd64`}</pre>
+        </div>
+      </section>
+
+      {/* Remote Node via Docker Container */}
+      <section className="rounded-xl border border-neutral-800/80 bg-neutral-950 p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="text-sm font-semibold text-white flex items-center gap-2">
+              <Container className="h-4 w-4 text-sky-400" />
+              Remote Node via Docker Container
+            </h2>
+            <p className="text-xs text-neutral-400 mt-0.5">
+              Run <span className="font-mono text-neutral-200">squisharr:latest</span> as a remote worker container with bundled FFmpeg and optional GPU passthrough.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-4 text-xs text-neutral-300">
+            <label className="inline-flex items-center gap-1.5 cursor-pointer">
+              <input type="checkbox" checked={dockerGPU} onChange={(e) => setDockerGPU(e.target.checked)} className="rounded border-neutral-700" />
+              NVIDIA GPU
+            </label>
+            <label className="inline-flex items-center gap-1.5 cursor-pointer">
+              <input type="checkbox" checked={dockerDirectMount} onChange={(e) => setDockerDirectMount(e.target.checked)} className="rounded border-neutral-700" />
+              Direct NAS Mount (/media)
+            </label>
+          </div>
+        </div>
+
+        <div className="grid gap-4 lg:grid-cols-2">
+          <div className="rounded-lg border border-neutral-800 bg-black p-4 space-y-2">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-medium text-neutral-300">docker run</span>
+              <button
+                onClick={() => copyText('docker-run', dockerRunCmd)}
+                className="inline-flex items-center gap-1 rounded border border-neutral-800 px-2 py-0.5 text-[11px] text-neutral-300 hover:bg-neutral-900"
+              >
+                {copiedKey === 'docker-run' ? <Check className="h-3 w-3 text-emerald-400" /> : <Copy className="h-3 w-3" />}
+                {copiedKey === 'docker-run' ? 'Copied' : 'Copy'}
+              </button>
+            </div>
+            <pre className="overflow-x-auto text-xs font-mono text-neutral-300 leading-relaxed">{dockerRunCmd}</pre>
+          </div>
+
+          <div className="rounded-lg border border-neutral-800 bg-black p-4 space-y-2">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-medium text-neutral-300">docker-compose.yml</span>
+              <button
+                onClick={() => copyText('docker-compose', dockerComposeYaml)}
+                className="inline-flex items-center gap-1 rounded border border-neutral-800 px-2 py-0.5 text-[11px] text-neutral-300 hover:bg-neutral-900"
+              >
+                {copiedKey === 'docker-compose' ? <Check className="h-3 w-3 text-emerald-400" /> : <Copy className="h-3 w-3" />}
+                {copiedKey === 'docker-compose' ? 'Copied' : 'Copy'}
+              </button>
+            </div>
+            <pre className="overflow-x-auto text-xs font-mono text-neutral-300 leading-relaxed">{dockerComposeYaml}</pre>
+          </div>
+        </div>
+      </section>
+    </div>
+  );
+}

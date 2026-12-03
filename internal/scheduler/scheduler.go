@@ -16,6 +16,7 @@ import (
 	"github.com/crocokyle/Squisharr/internal/config"
 	"github.com/crocokyle/Squisharr/internal/db"
 	"github.com/crocokyle/Squisharr/internal/logs"
+	"github.com/crocokyle/Squisharr/internal/nodegrpc"
 	"github.com/crocokyle/Squisharr/internal/profile"
 	"github.com/crocokyle/Squisharr/internal/progress"
 	"github.com/crocokyle/Squisharr/internal/scanner"
@@ -44,6 +45,7 @@ type Scheduler struct {
 	paused        bool
 	cancelMu      sync.Mutex
 	activeCancels map[string]context.CancelFunc
+	claimMu       sync.Mutex
 }
 
 // New creates a new Scheduler with default Easy Does It / Lookahead worker counts.
@@ -457,22 +459,22 @@ func PickOverflowSlot(jobType db.WorkerType, sched profile.SchedulingSpec, hasNa
 	return "", false, false
 }
 
-func (s *Scheduler) dispatchJob(ctx context.Context, job *db.Job, forceCPU bool) {
+func (s *Scheduler) resolveJobContext(job *db.Job) (*db.Library, *db.MediaFile, profile.TargetProfileSpec, scanner.ProbeResult, profile.DiffResult, error) {
 	lib, err := s.store.GetLibrary(job.LibraryID)
 	if err != nil {
-		return
+		return nil, nil, profile.TargetProfileSpec{}, scanner.ProbeResult{}, profile.DiffResult{}, err
 	}
 	prof, err := s.store.GetProfile(lib.ProfileID)
 	if err != nil {
-		return
+		return nil, nil, profile.TargetProfileSpec{}, scanner.ProbeResult{}, profile.DiffResult{}, err
 	}
 	spec, err := profile.ParseSpec(prof.ConfigJSON)
 	if err != nil {
-		return
+		return nil, nil, profile.TargetProfileSpec{}, scanner.ProbeResult{}, profile.DiffResult{}, err
 	}
 	files, err := s.store.ListMediaFilesByLibrary(lib.ID)
 	if err != nil {
-		return
+		return nil, nil, profile.TargetProfileSpec{}, scanner.ProbeResult{}, profile.DiffResult{}, err
 	}
 	var mf *db.MediaFile
 	for i := range files {
@@ -482,11 +484,19 @@ func (s *Scheduler) dispatchJob(ctx context.Context, job *db.Job, forceCPU bool)
 		}
 	}
 	if mf == nil {
-		return
+		return nil, nil, profile.TargetProfileSpec{}, scanner.ProbeResult{}, profile.DiffResult{}, fmt.Errorf("media file %d not found", job.FileID)
 	}
 	var probe scanner.ProbeResult
 	_ = json.Unmarshal([]byte(mf.FFprobeJSON), &probe)
 	diff := profile.Evaluate(spec, &probe, mf.Path)
+	return lib, mf, spec, probe, diff, nil
+}
+
+func (s *Scheduler) dispatchJob(ctx context.Context, job *db.Job, forceCPU bool) {
+	lib, mf, spec, probe, diff, err := s.resolveJobContext(job)
+	if err != nil {
+		return
+	}
 	cacheDir := strings.TrimSpace(lib.CacheDir)
 	if cacheDir == "" {
 		cacheDir = s.cfg.CacheDir
@@ -503,4 +513,122 @@ func (s *Scheduler) dispatchJob(ctx context.Context, job *db.Job, forceCPU bool)
 	}
 	compiled := compiler.Compile(diff, spec, &probe, enc, inputPath, tempOut)
 	_ = s.ExecuteJob(ctx, job, *mf, *lib, spec, compiled)
+}
+
+// ClaimRemoteJob claims the next queued job compatible with the remote node's capabilities.
+func (s *Scheduler) ClaimRemoteJob(_ context.Context, req *nodegrpc.ClaimJobRequest) (*nodegrpc.ClaimJobResponse, error) {
+	if s.IsPaused() {
+		return &nodegrpc.ClaimJobResponse{HasJob: false}, nil
+	}
+	s.claimMu.Lock()
+	defer s.claimMu.Unlock()
+
+	queued, err := s.store.ListJobsByStatus(db.JobStatusQueued, 100)
+	if err != nil || len(queued) == 0 {
+		return &nodegrpc.ClaimJobResponse{HasJob: false}, nil
+	}
+	for i := range queued {
+		job := queued[i]
+		_, mf, spec, probe, diff, err := s.resolveJobContext(&job)
+		if err != nil {
+			continue
+		}
+		var enc compiler.EncoderProvider = compiler.CPUProvider{}
+		if req.HasNVENC && job.WorkerType == db.WorkerGPU {
+			enc = compiler.NVENCProvider{}
+		}
+		if err := s.store.MarkJobStartedForNode(job.ID, req.NodeID, time.Now().UTC(), job.WorkerType); err != nil {
+			continue
+		}
+		compiled := compiler.Compile(diff, spec, &probe, enc, "{{INPUT}}", "{{OUTPUT}}")
+		return &nodegrpc.ClaimJobResponse{
+			HasJob:         true,
+			JobID:          job.ID,
+			WorkerType:     string(job.WorkerType),
+			InputPath:      mf.Path,
+			InputSizeBytes: mf.SizeBytes,
+			OutputExt:      diff.TargetContainer,
+			FFmpegArgs:     compiled.Args,
+			FFmpegCommand:  strings.Join(compiled.Args, " "),
+		}, nil
+	}
+	return &nodegrpc.ClaimJobResponse{HasJob: false}, nil
+}
+
+// CompleteRemoteJob verifies and delivers the output streamed back from a remote node and updates SQLite/logs.
+func (s *Scheduler) CompleteRemoteJob(ctx context.Context, req *nodegrpc.CompleteJobRequest) (*nodegrpc.CompleteJobResponse, error) {
+	now := time.Now().UTC()
+	var job db.Job
+	jobs, err := s.store.ListJobsByStatus(db.JobStatusRunning, 500)
+	if err != nil {
+		return &nodegrpc.CompleteJobResponse{OK: false}, err
+	}
+	found := false
+	for i := range jobs {
+		if jobs[i].ID == req.JobID {
+			job = jobs[i]
+			found = true
+			break
+		}
+	}
+	if !found {
+		return &nodegrpc.CompleteJobResponse{OK: false}, fmt.Errorf("running job %q not found", req.JobID)
+	}
+
+	lib, mf, spec, _, diff, err := s.resolveJobContext(&job)
+	if err != nil {
+		return &nodegrpc.CompleteJobResponse{OK: false}, err
+	}
+
+	job.NodeID = req.NodeID
+	exitCode := req.ExitCode
+	job.ExitCode = &exitCode
+	job.DurationMS = req.DurationMS
+	job.FinishedAt = &now
+
+	if s.logStore != nil && req.LogText != "" {
+		if relPath, logSize, err := s.logStore.WriteJobLog(job.ID, req.LogText); err == nil {
+			job.LogPath = relPath
+			job.LogSizeBytes = logSize
+		}
+	}
+
+	remoteOut := filepath.Join(s.cfg.CacheDir, fmt.Sprintf("%s.remote.out", job.ID))
+	defer os.Remove(remoteOut)
+
+	if req.ExitCode != 0 {
+		job.Status = db.JobStatusFailed
+		job.ErrorSummary = req.ErrorSummary
+		if job.ErrorSummary == "" {
+			job.ErrorSummary = fmt.Sprintf("remote ffmpeg exited with code %d", req.ExitCode)
+		}
+		_ = s.store.UpdateJobCompletion(&job)
+		_ = s.store.UpdateMediaFileStatus(mf.ID, db.FileStatusFailed, "")
+		return &nodegrpc.CompleteJobResponse{OK: true}, nil
+	}
+
+	finalPath, ver, err := VerifyAndDeliver(
+		ctx, s.ffprobePath, mf.Path, remoteOut, diff.TargetContainer,
+		spec.Guardrail.RequireSmaller, spec.Guardrail.MaxSizeRatio, lib.OutputDir, lib.Paths,
+	)
+	verBytes, _ := json.Marshal(ver)
+	job.VerificationJSON = string(verBytes)
+	job.OutputSizeBytes = &ver.OutputSize
+
+	if err != nil {
+		job.Status = db.JobStatusFailed
+		job.ErrorSummary = err.Error()
+		_ = s.store.UpdateJobCompletion(&job)
+		_ = s.store.UpdateMediaFileStatus(mf.ID, db.FileStatusFailed, "")
+		return &nodegrpc.CompleteJobResponse{OK: true}, nil
+	}
+
+	job.Status = db.JobStatusSuccess
+	_ = s.store.UpdateJobCompletion(&job)
+	newPath := ""
+	if lib.OutputDir == "" && finalPath != mf.Path {
+		newPath = finalPath
+	}
+	_ = s.store.UpdateMediaFileStatus(mf.ID, db.FileStatusSuccess, newPath)
+	return &nodegrpc.CompleteJobResponse{OK: true}, nil
 }

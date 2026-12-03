@@ -445,6 +445,15 @@ func (d *DB) MarkJobStartedWithWorker(jobID string, startedAt time.Time, workerT
 	return err
 }
 
+// MarkJobStartedForNode marks a job as 'running' on a specific remote node_id.
+func (d *DB) MarkJobStartedForNode(jobID, nodeID string, startedAt time.Time, workerType WorkerType) error {
+	_, err := d.sql.Exec(
+		`UPDATE jobs SET status = ?, started_at = ?, node_id = ?, worker_type = ? WHERE id = ?`,
+		string(JobStatusRunning), startedAt, nodeID, string(workerType), jobID,
+	)
+	return err
+}
+
 // UpdateJobCompletion updates a job's execution outcome, verification, and log metadata.
 func (d *DB) UpdateJobCompletion(j *Job) error {
 	_, err := d.sql.Exec(

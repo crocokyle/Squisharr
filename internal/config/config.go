@@ -14,6 +14,7 @@ type Config struct {
 	ConfigDir            string
 	CacheDir             string
 	HostCacheDir         string
+	DownloadsDir         string
 	LogsDir              string
 	DBPath               string
 	LogRetentionMaxBytes int64
@@ -38,6 +39,7 @@ func Load() Config {
 		ConfigDir:            configDir,
 		CacheDir:             cacheDir,
 		HostCacheDir:         getEnv("SQUISHARR_HOST_CACHE_DIR", ""),
+		DownloadsDir:         getEnv("SQUISHARR_DOWNLOADS_DIR", defaultDir("/usr/local/share/squisharr/downloads", "./bin/downloads")),
 		LogsDir:              getEnv("SQUISHARR_LOGS_DIR", filepath.Join(configDir, "logs")),
 		DBPath:               getEnv("SQUISHARR_DB_PATH", filepath.Join(configDir, "squisharr.db")),
 		LogRetentionMaxBytes: getEnvInt64("SQUISHARR_LOG_RETENTION_MAX_BYTES", 10*1024*1024*1024), // 10 GiB

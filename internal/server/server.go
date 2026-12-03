@@ -145,6 +145,8 @@ func (s *Server) Handler() http.Handler {
 	api.HandleFunc("GET /api/test-mode/jobs/failures", s.handleJobsByStatus(db.JobStatusFailed, true))
 	api.HandleFunc("GET /api/nodes", s.handleListNodes)
 	api.HandleFunc("POST /api/nodes/pairing-token", s.handlePairingToken)
+	api.HandleFunc("GET /api/downloads", s.handleListDownloads)
+	api.HandleFunc("GET /api/downloads/{filename}", s.handleDownloadBinary)
 	api.HandleFunc("POST /api/profiler/run", s.handleRunProfiler)
 	api.HandleFunc("GET /api/events", s.handleSSE)
 
@@ -1199,6 +1201,71 @@ func (s *Server) handlePairingToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"token": tok, "expires_in_sec": 900})
+}
+
+var downloadableBinaries = []struct {
+	Filename string `json:"filename"`
+	OS       string `json:"os"`
+	Arch     string `json:"arch"`
+	Label    string `json:"label"`
+}{
+	{Filename: "squisharr-node-windows-amd64.exe", OS: "windows", Arch: "amd64", Label: "Windows (64-bit)"},
+	{Filename: "squisharr-node-linux-amd64", OS: "linux", Arch: "amd64", Label: "Linux (64-bit)"},
+}
+
+func (s *Server) handleListDownloads(w http.ResponseWriter, r *http.Request) {
+	type item struct {
+		Filename    string `json:"filename"`
+		OS          string `json:"os"`
+		Arch        string `json:"arch"`
+		Label       string `json:"label"`
+		Available   bool   `json:"available"`
+		SizeBytes   int64  `json:"size_bytes"`
+		DownloadURL string `json:"download_url"`
+	}
+	out := make([]item, 0, len(downloadableBinaries))
+	for _, b := range downloadableBinaries {
+		entry := item{
+			Filename:    b.Filename,
+			OS:          b.OS,
+			Arch:        b.Arch,
+			Label:       b.Label,
+			DownloadURL: "/api/downloads/" + b.Filename,
+		}
+		if s.cfg.DownloadsDir != "" {
+			if info, err := os.Stat(filepath.Join(s.cfg.DownloadsDir, b.Filename)); err == nil && !info.IsDir() {
+				entry.Available = true
+				entry.SizeBytes = info.Size()
+			}
+		}
+		out = append(out, entry)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"grpc_port": s.cfg.GRPCPort,
+		"binaries":  out,
+	})
+}
+
+func (s *Server) handleDownloadBinary(w http.ResponseWriter, r *http.Request) {
+	filename := r.PathValue("filename")
+	allowed := false
+	for _, b := range downloadableBinaries {
+		if b.Filename == filename {
+			allowed = true
+			break
+		}
+	}
+	if !allowed || s.cfg.DownloadsDir == "" {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "binary not found"})
+		return
+	}
+	fullPath := filepath.Join(s.cfg.DownloadsDir, filename)
+	if _, err := os.Stat(fullPath); err != nil {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "binary not built or unavailable"})
+		return
+	}
+	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", filename))
+	http.ServeFile(w, r, fullPath)
 }
 
 func (s *Server) handleRunProfiler(w http.ResponseWriter, r *http.Request) {

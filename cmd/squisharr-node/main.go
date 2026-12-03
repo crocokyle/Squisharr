@@ -1,11 +1,18 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"fmt"
+	"io"
 	"log"
 	"os"
+	"os/exec"
 	"os/signal"
+	"path/filepath"
 	"runtime"
+	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -27,6 +34,11 @@ func main() {
 	}
 	_ = os.MkdirAll(cacheDir, 0o755)
 
+	ffmpegPath := os.Getenv("FFMPEG_PATH")
+	if ffmpegPath == "" {
+		ffmpegPath = "ffmpeg"
+	}
+
 	hostname, _ := os.Hostname()
 	nodeID := os.Getenv("NODE_ID")
 	if nodeID == "" {
@@ -36,7 +48,7 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	nvCaps, nvErr := (compiler.NVENCProvider{}).Detect(ctx, "ffmpeg")
+	nvCaps, nvErr := (compiler.NVENCProvider{}).Detect(ctx, ffmpegPath)
 	hasNVENC := nvErr == nil && nvCaps.Available
 
 	conn, err := grpc.NewClient(
@@ -68,21 +80,236 @@ func main() {
 	}
 	log.Printf("Squisharr node %q registered with %s (cpu=%d, nvenc=%v)", nodeID, serverAddr, runtime.NumCPU(), hasNVENC)
 
-	ticker := time.NewTicker(interval)
-	defer ticker.Stop()
+	var activeMu sync.Mutex
+	activeJobIDs := map[string]bool{}
+
+	hbTicker := time.NewTicker(interval)
+	defer hbTicker.Stop()
+	pollTicker := time.NewTicker(3 * time.Second)
+	defer pollTicker.Stop()
 
 	for {
 		select {
 		case <-ctx.Done():
 			log.Println("Shutting down remote node...")
 			return
-		case <-ticker.C:
+		case <-hbTicker.C:
+			activeMu.Lock()
+			ids := make([]string, 0, len(activeJobIDs))
+			for id := range activeJobIDs {
+				ids = append(ids, id)
+			}
+			activeMu.Unlock()
 			var hbResp nodegrpc.HeartbeatResponse
 			if err := conn.Invoke(ctx, "/"+nodegrpc.ServiceName+"/Heartbeat", &nodegrpc.HeartbeatRequest{
-				NodeID: nodeID,
+				NodeID:       nodeID,
+				ActiveJobIDs: ids,
 			}, &hbResp); err != nil {
 				log.Printf("heartbeat warning: %v", err)
 			}
+		case <-pollTicker.C:
+			activeMu.Lock()
+			busy := len(activeJobIDs) > 0
+			activeMu.Unlock()
+			if busy {
+				continue
+			}
+			var claimResp nodegrpc.ClaimJobResponse
+			if err := conn.Invoke(ctx, "/"+nodegrpc.ServiceName+"/ClaimJob", &nodegrpc.ClaimJobRequest{
+				NodeID:   nodeID,
+				HasNVENC: hasNVENC,
+			}, &claimResp); err != nil || !claimResp.HasJob {
+				continue
+			}
+
+			activeMu.Lock()
+			activeJobIDs[claimResp.JobID] = true
+			activeMu.Unlock()
+
+			go func(job nodegrpc.ClaimJobResponse) {
+				defer func() {
+					activeMu.Lock()
+					delete(activeJobIDs, job.JobID)
+					activeMu.Unlock()
+				}()
+				runRemoteJob(ctx, conn, nodeID, cacheDir, ffmpegPath, job)
+			}(claimResp)
 		}
 	}
+}
+
+func runRemoteJob(ctx context.Context, conn *grpc.ClientConn, nodeID, cacheDir, ffmpegPath string, job nodegrpc.ClaimJobResponse) {
+	start := time.Now()
+	var logBuf bytes.Buffer
+	fmt.Fprintf(&logBuf, "[orchestration] remote_node=%s job_id=%s\n", nodeID, job.JobID)
+
+	inputPath := job.InputPath
+	stagedInput := ""
+	if !nodegrpc.DirectMountAccessible(job.InputPath, job.InputSizeBytes) {
+		stagedInput = filepath.Join(cacheDir, fmt.Sprintf("%s.src%s", job.JobID, filepath.Ext(job.InputPath)))
+		defer os.Remove(stagedInput)
+		fmt.Fprintf(&logBuf, "[orchestration] streaming source via gRPC to %s\n", stagedInput)
+		if err := receiveFileFromServer(ctx, conn, job.JobID, job.InputPath, stagedInput); err != nil {
+			reportCompletion(ctx, conn, nodeID, job.JobID, -1, fmt.Sprintf("gRPC download failed: %v", err), logBuf.String(), time.Since(start))
+			return
+		}
+		inputPath = stagedInput
+	} else {
+		fmt.Fprintf(&logBuf, "[orchestration] direct-mount access verified for %s\n", job.InputPath)
+	}
+
+	outExt := job.OutputExt
+	if outExt == "" {
+		outExt = strings.TrimPrefix(filepath.Ext(job.InputPath), ".")
+	}
+	tempOut := filepath.Join(cacheDir, fmt.Sprintf("%s.out.%s", job.JobID, outExt))
+	defer os.Remove(tempOut)
+
+	args := make([]string, len(job.FFmpegArgs))
+	for i, a := range job.FFmpegArgs {
+		switch a {
+		case "{{INPUT}}":
+			args[i] = inputPath
+		case "{{OUTPUT}}":
+			args[i] = tempOut
+		default:
+			args[i] = a
+		}
+	}
+
+	fmt.Fprintf(&logBuf, "[orchestration] command=%s %s\n", ffmpegPath, strings.Join(args, " "))
+	cmd := exec.CommandContext(ctx, ffmpegPath, args...)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	err := cmd.Run()
+	fmt.Fprintf(&logBuf, "--- FFMPEG STDOUT ---\n%s\n--- FFMPEG STDERR ---\n%s\n", stdout.String(), stderr.String())
+
+	if err != nil {
+		exitCode := 1
+		if cmd.ProcessState != nil {
+			exitCode = cmd.ProcessState.ExitCode()
+		}
+		reportCompletion(ctx, conn, nodeID, job.JobID, exitCode, fmt.Sprintf("ffmpeg failed: %v", err), logBuf.String(), time.Since(start))
+		return
+	}
+
+	fmt.Fprintf(&logBuf, "[orchestration] streaming output via gRPC back to server\n")
+	if err := sendFileToServer(ctx, conn, job.JobID, tempOut); err != nil {
+		reportCompletion(ctx, conn, nodeID, job.JobID, -1, fmt.Sprintf("gRPC upload failed: %v", err), logBuf.String(), time.Since(start))
+		return
+	}
+	reportCompletion(ctx, conn, nodeID, job.JobID, 0, "", logBuf.String(), time.Since(start))
+}
+
+func reportCompletion(ctx context.Context, conn *grpc.ClientConn, nodeID, jobID string, exitCode int, errSummary, logText string, dur time.Duration) {
+	var resp nodegrpc.CompleteJobResponse
+	if err := conn.Invoke(ctx, "/"+nodegrpc.ServiceName+"/CompleteJob", &nodegrpc.CompleteJobRequest{
+		JobID:        jobID,
+		NodeID:       nodeID,
+		ExitCode:     exitCode,
+		ErrorSummary: errSummary,
+		LogText:      logText,
+		DurationMS:   dur.Milliseconds(),
+	}, &resp); err != nil {
+		log.Printf("CompleteJob %s warning: %v", jobID, err)
+	}
+}
+
+func receiveFileFromServer(ctx context.Context, conn *grpc.ClientConn, jobID, remotePath, localDst string) error {
+	stream, err := conn.NewStream(ctx, &grpc.StreamDesc{
+		StreamName:    "StreamFile",
+		ServerStreams: true,
+		ClientStreams: true,
+	}, "/"+nodegrpc.ServiceName+"/StreamFile")
+	if err != nil {
+		return err
+	}
+	if err := stream.SendMsg(&nodegrpc.FileChunk{
+		JobID:     jobID,
+		Direction: "to_node",
+		FilePath:  remotePath,
+	}); err != nil {
+		return err
+	}
+	_ = stream.CloseSend()
+
+	f, err := os.OpenFile(localDst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+
+	for {
+		chunk := new(nodegrpc.FileChunk)
+		err := stream.RecvMsg(chunk)
+		if err == io.EOF {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if len(chunk.Data) > 0 {
+			if _, werr := f.Write(chunk.Data); werr != nil {
+				return werr
+			}
+		}
+		if chunk.EOF {
+			return nil
+		}
+	}
+}
+
+func sendFileToServer(ctx context.Context, conn *grpc.ClientConn, jobID, localSrc string) error {
+	stream, err := conn.NewStream(ctx, &grpc.StreamDesc{
+		StreamName:    "StreamFile",
+		ServerStreams: true,
+		ClientStreams: true,
+	}, "/"+nodegrpc.ServiceName+"/StreamFile")
+	if err != nil {
+		return err
+	}
+	f, err := os.Open(localSrc)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+
+	buf := make([]byte, 256*1024)
+	var offset int64
+	for {
+		n, readErr := f.Read(buf)
+		if n > 0 {
+			if err := stream.SendMsg(&nodegrpc.FileChunk{
+				JobID:     jobID,
+				Direction: "to_server",
+				Offset:    offset,
+				Data:      buf[:n],
+				EOF:       readErr == io.EOF,
+			}); err != nil {
+				return err
+			}
+			offset += int64(n)
+		}
+		if readErr == io.EOF {
+			if n == 0 {
+				if err := stream.SendMsg(&nodegrpc.FileChunk{
+					JobID:     jobID,
+					Direction: "to_server",
+					Offset:    offset,
+					EOF:       true,
+				}); err != nil {
+					return err
+				}
+			}
+			break
+		}
+		if readErr != nil {
+			return readErr
+		}
+	}
+	_ = stream.CloseSend()
+	ack := new(nodegrpc.FileChunk)
+	_ = stream.RecvMsg(ack)
+	return nil
 }

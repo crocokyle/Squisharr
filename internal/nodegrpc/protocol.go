@@ -56,6 +56,39 @@ type HeartbeatResponse struct {
 	OK bool `json:"ok"`
 }
 
+// ClaimJobRequest is sent by a remote node polling for queued work.
+type ClaimJobRequest struct {
+	NodeID   string `json:"node_id"`
+	HasNVENC bool   `json:"has_nvenc"`
+}
+
+// ClaimJobResponse returns a claimed job and FFmpeg arguments with {{INPUT}}/{{OUTPUT}} placeholders.
+type ClaimJobResponse struct {
+	HasJob         bool     `json:"has_job"`
+	JobID          string   `json:"job_id,omitempty"`
+	WorkerType     string   `json:"worker_type,omitempty"`
+	InputPath      string   `json:"input_path,omitempty"`
+	InputSizeBytes int64    `json:"input_size_bytes,omitempty"`
+	OutputExt      string   `json:"output_ext,omitempty"`
+	FFmpegArgs     []string `json:"ffmpeg_args,omitempty"`
+	FFmpegCommand  string   `json:"ffmpeg_command,omitempty"`
+}
+
+// CompleteJobRequest is sent by a remote node after executing a claimed job.
+type CompleteJobRequest struct {
+	JobID        string `json:"job_id"`
+	NodeID       string `json:"node_id"`
+	ExitCode     int    `json:"exit_code"`
+	ErrorSummary string `json:"error_summary,omitempty"`
+	LogText      string `json:"log_text,omitempty"`
+	DurationMS   int64  `json:"duration_ms"`
+}
+
+// CompleteJobResponse acknowledges job completion on the server.
+type CompleteJobResponse struct {
+	OK bool `json:"ok"`
+}
+
 // FileChunk carries a chunk of a media file over gRPC streaming.
 type FileChunk struct {
 	JobID     string `json:"job_id"`

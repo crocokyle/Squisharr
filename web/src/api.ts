@@ -179,7 +179,37 @@ export const api = {
     }),
   stopTestMode: () => req<{ stopped: boolean; stopped_jobs: number }>('/api/test-mode/stop', { method: 'POST' }),
   clearTestJobs: () => req('/api/test-mode/clear', { method: 'POST' }),
+  listNodes: () => req<RemoteNode[]>('/api/nodes'),
+  createPairingToken: () => req<{ token: string; expires_in_sec: number }>('/api/nodes/pairing-token', { method: 'POST' }),
+  listDownloads: () => req<DownloadsResponse>('/api/downloads'),
 };
+
+export interface RemoteNode {
+  node_id: string;
+  hostname: string;
+  cpu_cores: number;
+  has_nvenc: boolean;
+  nvenc_codecs?: string[];
+  cache_free_bytes: number;
+  online: boolean;
+  last_heartbeat: string;
+  network_mbps: number;
+}
+
+export interface DownloadBinary {
+  filename: string;
+  os: string;
+  arch: string;
+  label: string;
+  available: boolean;
+  size_bytes: number;
+  download_url: string;
+}
+
+export interface DownloadsResponse {
+  grpc_port: number;
+  binaries: DownloadBinary[];
+}
 
 export interface TestSampleResult {
   file_id: number;

@@ -35,6 +35,8 @@ type RemoteNode struct {
 type NodeServiceServer interface {
 	RegisterNode(context.Context, *RegisterRequest) (*RegisterResponse, error)
 	Heartbeat(context.Context, *HeartbeatRequest) (*HeartbeatResponse, error)
+	ClaimJob(context.Context, *ClaimJobRequest) (*ClaimJobResponse, error)
+	CompleteJob(context.Context, *CompleteJobRequest) (*CompleteJobResponse, error)
 	StreamFile(grpc.BidiStreamingServer[FileChunk, FileChunk]) error
 }
 
@@ -46,6 +48,19 @@ type Hub struct {
 	nodes         map[string]*RemoteNode
 	cacheDir      string
 	onNodeTimeout func(nodeID string)
+	onClaimJob    func(ctx context.Context, req *ClaimJobRequest) (*ClaimJobResponse, error)
+	onCompleteJob func(ctx context.Context, req *CompleteJobRequest) (*CompleteJobResponse, error)
+}
+
+// SetJobCallbacks configures server-side handlers for remote job claiming and completion.
+func (h *Hub) SetJobCallbacks(
+	onClaim func(ctx context.Context, req *ClaimJobRequest) (*ClaimJobResponse, error),
+	onComplete func(ctx context.Context, req *CompleteJobRequest) (*CompleteJobResponse, error),
+) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.onClaimJob = onClaim
+	h.onCompleteJob = onComplete
 }
 
 // NewHub creates a Hub for managing remote nodes.
@@ -171,6 +186,30 @@ func (h *Hub) Heartbeat(_ context.Context, req *HeartbeatRequest) (*HeartbeatRes
 	return &HeartbeatResponse{OK: true}, nil
 }
 
+func (h *Hub) ClaimJob(ctx context.Context, req *ClaimJobRequest) (*ClaimJobResponse, error) {
+	h.mu.RLock()
+	cb := h.onClaimJob
+	_, registered := h.nodes[req.NodeID]
+	h.mu.RUnlock()
+	if !registered {
+		return nil, status.Errorf(codes.NotFound, "node %q not registered", req.NodeID)
+	}
+	if cb == nil {
+		return &ClaimJobResponse{HasJob: false}, nil
+	}
+	return cb(ctx, req)
+}
+
+func (h *Hub) CompleteJob(ctx context.Context, req *CompleteJobRequest) (*CompleteJobResponse, error) {
+	h.mu.RLock()
+	cb := h.onCompleteJob
+	h.mu.RUnlock()
+	if cb == nil {
+		return &CompleteJobResponse{OK: false}, nil
+	}
+	return cb(ctx, req)
+}
+
 // StreamFile handles bidirectional chunked file streaming between server and remote node.
 func (h *Hub) StreamFile(stream grpc.BidiStreamingServer[FileChunk, FileChunk]) error {
 	var outFile *os.File
@@ -279,6 +318,26 @@ func RegisterGRPC(s *grpc.Server, srv NodeServiceServer) {
 						return nil, err
 					}
 					return srv.(NodeServiceServer).Heartbeat(ctx, in)
+				},
+			},
+			{
+				MethodName: "ClaimJob",
+				Handler: func(srv any, ctx context.Context, dec func(any) error, interceptor grpc.UnaryServerInterceptor) (any, error) {
+					in := new(ClaimJobRequest)
+					if err := dec(in); err != nil {
+						return nil, err
+					}
+					return srv.(NodeServiceServer).ClaimJob(ctx, in)
+				},
+			},
+			{
+				MethodName: "CompleteJob",
+				Handler: func(srv any, ctx context.Context, dec func(any) error, interceptor grpc.UnaryServerInterceptor) (any, error) {
+					in := new(CompleteJobRequest)
+					if err := dec(in); err != nil {
+						return nil, err
+					}
+					return srv.(NodeServiceServer).CompleteJob(ctx, in)
 				},
 			},
 		},

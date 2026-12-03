@@ -101,6 +101,7 @@ func main() {
 		log.Printf("Remote node %q missed heartbeat timeout; recovering jobs", nodeID)
 		_, _ = sched.RecoverOnStartup()
 	})
+	hub.SetJobCallbacks(sched.ClaimRemoteJob, sched.CompleteRemoteJob)
 	go hub.MonitorHeartbeats(ctx, 60*time.Second)
 
 	grpcSrv := grpc.NewServer()
