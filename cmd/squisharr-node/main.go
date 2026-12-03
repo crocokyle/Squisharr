@@ -7,6 +7,7 @@ import (
 	"io"
 	"log"
 	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -21,6 +22,7 @@ import (
 	"github.com/crocokyle/Squisharr/internal/metrics"
 	"github.com/crocokyle/Squisharr/internal/nodegrpc"
 	"github.com/crocokyle/Squisharr/internal/progress"
+	"github.com/crocokyle/Squisharr/internal/version"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
@@ -28,11 +30,14 @@ import (
 )
 
 func main() {
+	if exePath, err := os.Executable(); err == nil {
+		_ = os.Remove(exePath + ".old")
+	}
+
 	serverAddr := os.Getenv("SERVER_URL")
 	if serverAddr == "" {
 		serverAddr = "localhost:9494"
 	}
-	token := os.Getenv("NODE_TOKEN")
 	cacheDir := os.Getenv("SQUISHARR_CACHE_DIR")
 	if cacheDir == "" {
 		cacheDir = "./node-cache"
@@ -70,8 +75,10 @@ func main() {
 		var resp nodegrpc.RegisterResponse
 		rerr := conn.Invoke(ctx, "/"+nodegrpc.ServiceName+"/RegisterNode", &nodegrpc.RegisterRequest{
 			NodeID:      nodeID,
-			Token:       token,
 			Hostname:    hostname,
+			Version:     version.Version,
+			OS:          runtime.GOOS,
+			Arch:        runtime.GOARCH,
 			CPUCores:    runtime.NumCPU(),
 			HasNVENC:    hasNVENC,
 			NVENCCodecs: nvCaps.Codecs,
@@ -84,12 +91,15 @@ func main() {
 	if err != nil || !regResp.Accepted {
 		log.Fatalf("node registration failed (err=%v, reason=%s)", err, regResp.Reason)
 	}
+	if !regResp.Compatible {
+		log.Printf("WARNING: node version %s is incompatible with server version %s; waiting for update from server", version.Version, regResp.ServerVersion)
+	}
 
 	interval := time.Duration(regResp.HeartbeatIntervalSec) * time.Second
 	if interval <= 0 {
 		interval = 15 * time.Second
 	}
-	log.Printf("Squisharr node %q registered with %s (cpu=%d, nvenc=%v)", nodeID, serverAddr, runtime.NumCPU(), hasNVENC)
+	log.Printf("Squisharr node %q v%s registered with %s (cpu=%d, nvenc=%v, compatible=%v)", nodeID, version.Version, serverAddr, runtime.NumCPU(), hasNVENC, regResp.Compatible)
 
 	var cpuSampler metrics.CPUSampler
 	cpuSampler.Sample()
@@ -98,6 +108,7 @@ func main() {
 	activeJobIDs := map[string]string{}
 	activeByType := map[string]int{}
 	jobCancels := map[string]context.CancelFunc{}
+	updating := false
 	workers := nodegrpc.NodeWorkers{CPU: 1, IO: 1}
 	if hasNVENC {
 		workers.GPU = 1
@@ -128,6 +139,9 @@ func main() {
 			var hbResp nodegrpc.HeartbeatResponse
 			if err := conn.Invoke(ctx, "/"+nodegrpc.ServiceName+"/Heartbeat", &nodegrpc.HeartbeatRequest{
 				NodeID:         nodeID,
+				Version:        version.Version,
+				OS:             runtime.GOOS,
+				Arch:           runtime.GOARCH,
 				ActiveJobIDs:   ids,
 				CPUPercent:     cpuPct,
 				GPUPercent:     gpu.GPU,
@@ -168,6 +182,24 @@ func main() {
 					}
 					activeMu.Unlock()
 				}
+				if hbResp.UpdateAvailable && hbResp.UpdatePath != "" && hbResp.HTTPPort > 0 {
+					activeMu.Lock()
+					updating = true
+					activeCount := len(activeJobIDs)
+					activeMu.Unlock()
+					if activeCount == 0 {
+						updateURL := buildHTTPStreamURL(serverAddr, hbResp.UpdatePath, hbResp.HTTPPort)
+						log.Printf("Applying node update to v%s from %s", hbResp.UpdateVersion, updateURL)
+						if err := applySelfUpdateAndRestart(ctx, updateURL); err != nil {
+							log.Printf("node self-update failed: %v", err)
+							activeMu.Lock()
+							updating = false
+							activeMu.Unlock()
+						}
+					} else {
+						log.Printf("Node update to v%s queued; waiting for %d active job(s) to finish", hbResp.UpdateVersion, activeCount)
+					}
+				}
 			}
 		case <-pollTicker.C:
 			for {
@@ -176,7 +208,8 @@ func main() {
 				aGPU := activeByType["gpu"]
 				aCPU := activeByType["cpu"]
 				aIO := activeByType["io"]
-				hasSlot := aGPU < wCopy.GPU || aCPU < wCopy.CPU || aIO < wCopy.IO
+				isUpdating := updating
+				hasSlot := !isUpdating && (aGPU < wCopy.GPU || aCPU < wCopy.CPU || aIO < wCopy.IO)
 				activeMu.Unlock()
 				if !hasSlot {
 					break
@@ -279,6 +312,84 @@ func buildHTTPStreamURL(serverAddr, streamPath string, httpPort int) string {
 		host = "localhost"
 	}
 	return fmt.Sprintf("http://%s:%d%s", host, httpPort, streamPath)
+}
+
+func applySelfUpdateAndRestart(ctx context.Context, updateURL string) error {
+	exePath, err := os.Executable()
+	if err != nil {
+		return fmt.Errorf("resolve executable path: %w", err)
+	}
+	if resolved, err := filepath.EvalSymlinks(exePath); err == nil {
+		exePath = resolved
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, updateURL, nil)
+	if err != nil {
+		return err
+	}
+	client := &http.Client{Timeout: 5 * time.Minute}
+	resp, err := client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("download returned HTTP %d", resp.StatusCode)
+	}
+
+	tmpPath := exePath + ".new"
+	f, err := os.OpenFile(tmpPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o755)
+	if err != nil {
+		return err
+	}
+	n, copyErr := io.Copy(f, resp.Body)
+	closeErr := f.Close()
+	if copyErr != nil {
+		_ = os.Remove(tmpPath)
+		return copyErr
+	}
+	if closeErr != nil {
+		_ = os.Remove(tmpPath)
+		return closeErr
+	}
+	if n == 0 {
+		_ = os.Remove(tmpPath)
+		return fmt.Errorf("downloaded binary is empty")
+	}
+
+	if runtime.GOOS == "windows" {
+		oldPath := exePath + ".old"
+		_ = os.Remove(oldPath)
+		if err := os.Rename(exePath, oldPath); err != nil {
+			_ = os.Remove(tmpPath)
+			return fmt.Errorf("stage old binary: %w", err)
+		}
+		if err := os.Rename(tmpPath, exePath); err != nil {
+			_ = os.Rename(oldPath, exePath)
+			return fmt.Errorf("install new binary: %w", err)
+		}
+	} else {
+		if err := os.Chmod(tmpPath, 0o755); err != nil {
+			_ = os.Remove(tmpPath)
+			return err
+		}
+		if err := os.Rename(tmpPath, exePath); err != nil {
+			_ = os.Remove(tmpPath)
+			return fmt.Errorf("replace binary: %w", err)
+		}
+	}
+
+	cmd := exec.Command(exePath, os.Args[1:]...)
+	cmd.Stdout = os.Stdout
+	cmd.Stderr = os.Stderr
+	cmd.Stdin = os.Stdin
+	cmd.Env = os.Environ()
+	if err := cmd.Start(); err != nil {
+		return fmt.Errorf("restart updated binary: %w", err)
+	}
+	log.Printf("Updated binary installed; restarting squisharr-node (pid=%d)", cmd.Process.Pid)
+	os.Exit(0)
+	return nil
 }
 
 func runRemoteJob(jobCtx, rootCtx context.Context, jobCancel context.CancelFunc, conn *grpc.ClientConn, serverAddr, nodeID, cacheDir, ffmpegPath string, job nodegrpc.ClaimJobResponse, onTranscodeDone func()) {

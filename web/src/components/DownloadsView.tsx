@@ -1,15 +1,14 @@
 import { useEffect, useState } from 'react';
-import { Download, Server, KeyRound, Copy, Check, Container, Terminal, RefreshCw, Cpu, Zap, Trash2, Save } from 'lucide-react';
+import { Download, Server, Copy, Check, Container, Terminal, RefreshCw, Cpu, Zap, Trash2, Save, AlertTriangle, ArrowUpCircle } from 'lucide-react';
 import { api, DownloadBinary, formatBytes, RemoteNode } from '../api';
 
 export function DownloadsView() {
   const [binaries, setBinaries] = useState<DownloadBinary[]>([]);
   const [grpcPort, setGrpcPort] = useState<number>(9494);
+  const [serverVersion, setServerVersion] = useState<string>('');
   const [nodes, setNodes] = useState<RemoteNode[]>([]);
   const [nameDrafts, setNameDrafts] = useState<Record<string, string>>({});
   const [cacheDrafts, setCacheDrafts] = useState<Record<string, string>>({});
-  const [token, setToken] = useState<string>('');
-  const [tokenExpiresSec, setTokenExpiresSec] = useState<number>(0);
   const [copiedKey, setCopiedKey] = useState<string>('');
   const [dockerGPU, setDockerGPU] = useState<boolean>(true);
   const [dockerDirectMount, setDockerDirectMount] = useState<boolean>(false);
@@ -19,6 +18,7 @@ export function DownloadsView() {
       const [dl, n] = await Promise.all([api.listDownloads(), api.listNodes()]);
       setBinaries(dl.binaries || []);
       if (dl.grpc_port) setGrpcPort(dl.grpc_port);
+      if (dl.server_version) setServerVersion(dl.server_version);
       setNodes(n || []);
     } catch {
       // ignore transient errors
@@ -59,12 +59,6 @@ export function DownloadsView() {
     return () => clearInterval(t);
   }, []);
 
-  const generateToken = async () => {
-    const res = await api.createPairingToken();
-    setToken(res.token);
-    setTokenExpiresSec(res.expires_in_sec);
-  };
-
   const copyText = async (key: string, text: string) => {
     try {
       await navigator.clipboard.writeText(text);
@@ -77,14 +71,12 @@ export function DownloadsView() {
 
   const serverHost = window.location.hostname || 'localhost';
   const grpcAddr = `${serverHost}:${grpcPort}`;
-  const effectiveToken = token || '<PASTE_PAIRING_TOKEN>';
 
   const dockerRunCmd = [
     'docker run -d --name squisharr-node --restart unless-stopped',
     '  --entrypoint /usr/local/bin/squisharr-node',
     dockerGPU ? '  --gpus all' : null,
     `  -e SERVER_URL=${grpcAddr}`,
-    `  -e NODE_TOKEN=${effectiveToken}`,
     '  -e SQUISHARR_CACHE_DIR=/cache',
     '  -v ./node-cache:/cache',
     dockerDirectMount ? '  -v /path/to/media:/media' : null,
@@ -102,7 +94,6 @@ export function DownloadsView() {
     '    entrypoint: ["/usr/local/bin/squisharr-node"]',
     '    environment:',
     `      - SERVER_URL=${grpcAddr}`,
-    `      - NODE_TOKEN=${effectiveToken}`,
     '      - SQUISHARR_CACHE_DIR=/cache',
     ...(dockerGPU
       ? [
@@ -128,16 +119,21 @@ export function DownloadsView() {
 
   return (
     <div className="space-y-6">
-      {/* Pairing Token & Connected Remote Nodes */}
+      {/* Connected Remote Nodes */}
       <section className="rounded-xl border border-neutral-800/80 bg-neutral-950 p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h2 className="text-sm font-semibold text-white flex items-center gap-2">
               <Server className="h-4 w-4 text-sky-400" />
               Remote Nodes
+              {serverVersion && (
+                <span className="rounded bg-neutral-900 px-2 py-0.5 font-mono text-[11px] font-normal text-neutral-400">
+                  Server v{serverVersion}
+                </span>
+              )}
             </h2>
             <p className="text-xs text-neutral-400 mt-0.5">
-              Zero-config gRPC streaming on <span className="font-mono text-neutral-200">{grpcAddr}</span> with automatic NAS direct-mount bypass.
+              Zero-config automatic gRPC pairing on <span className="font-mono text-neutral-200">{grpcAddr}</span> with automatic NAS direct-mount bypass.
             </p>
           </div>
           <div className="flex items-center gap-2">
@@ -147,32 +143,8 @@ export function DownloadsView() {
             >
               <RefreshCw className="h-3.5 w-3.5" /> Refresh
             </button>
-            <button
-              onClick={generateToken}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-sky-500 px-3 py-1.5 text-xs font-semibold text-slate-950 hover:bg-sky-400"
-            >
-              <KeyRound className="h-3.5 w-3.5" /> Generate Pairing Token
-            </button>
           </div>
         </div>
-
-        {token && (
-          <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-sky-500/30 bg-sky-500/10 px-4 py-2.5">
-            <div className="space-y-0.5">
-              <div className="text-[11px] font-medium text-sky-300">
-                One-time Pairing Token (valid for {Math.round(tokenExpiresSec / 60)}m)
-              </div>
-              <div className="font-mono text-xs text-white break-all">{token}</div>
-            </div>
-            <button
-              onClick={() => copyText('token', token)}
-              className="inline-flex items-center gap-1 rounded-md border border-sky-500/40 bg-black/50 px-2.5 py-1 text-xs text-sky-200 hover:bg-black"
-            >
-              {copiedKey === 'token' ? <Check className="h-3.5 w-3.5 text-emerald-400" /> : <Copy className="h-3.5 w-3.5" />}
-              {copiedKey === 'token' ? 'Copied' : 'Copy'}
-            </button>
-          </div>
-        )}
 
         <div className="overflow-x-auto rounded-lg border border-neutral-800/80">
           <table className="w-full text-left text-xs">
@@ -181,6 +153,7 @@ export function DownloadsView() {
                 <th className="px-4 py-2.5">Node Name</th>
                 <th className="px-4 py-2.5">Cache Directory</th>
                 <th className="px-4 py-2.5">Status</th>
+                <th className="px-4 py-2.5">Version</th>
                 <th className="px-4 py-2.5">Capabilities</th>
                 <th className="px-4 py-2.5">Last Heartbeat</th>
                 <th className="px-4 py-2.5 text-right">Actions</th>
@@ -189,7 +162,7 @@ export function DownloadsView() {
             <tbody className="divide-y divide-neutral-800/60">
               {nodes.length === 0 ? (
                 <tr>
-                  <td colSpan={6} className="px-4 py-6 text-center text-neutral-500">
+                  <td colSpan={7} className="px-4 py-6 text-center text-neutral-500">
                     No nodes online yet. Download a binary or launch a remote Docker node below.
                   </td>
                 </tr>
@@ -229,6 +202,16 @@ export function DownloadsView() {
                         </span>
                       </td>
                       <td className="px-4 py-2.5">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="font-mono text-neutral-300">{n.version ? `v${n.version}` : 'unknown'}</span>
+                          {n.incompatible && (
+                            <span className="inline-flex items-center gap-1 rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-300">
+                              <AlertTriangle className="h-3 w-3" /> Incompatible
+                            </span>
+                          )}
+                        </div>
+                      </td>
+                      <td className="px-4 py-2.5">
                         <div className="flex flex-wrap items-center gap-2 text-neutral-300">
                           <span className="inline-flex items-center gap-1">
                             <Cpu className="h-3 w-3 text-neutral-400" /> {n.cpu_cores} cores
@@ -255,15 +238,26 @@ export function DownloadsView() {
                             </button>
                           )}
                           {!n.is_local && (
-                            <button
-                              type="button"
-                              onClick={() => handleDeleteNode(n)}
-                              title={`Delete ${n.hostname || n.node_id}`}
-                              aria-label={`Delete ${n.hostname || n.node_id}`}
-                              className="inline-flex items-center rounded-md bg-rose-500/15 p-1.5 text-rose-300 hover:bg-rose-500/25"
-                            >
-                              <Trash2 className="h-3.5 w-3.5" />
-                            </button>
+                            <>
+                              {n.incompatible && n.online && (
+                                <button
+                                  type="button"
+                                  onClick={() => api.pushNodeUpdate(n.node_id).then(load).catch(() => {})}
+                                  className="inline-flex items-center gap-1 rounded-md bg-sky-500/15 px-2 py-1 text-xs font-medium text-sky-300 hover:bg-sky-500/25"
+                                >
+                                  <ArrowUpCircle className="h-3.5 w-3.5" /> Update
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteNode(n)}
+                                title={`Delete ${n.hostname || n.node_id}`}
+                                aria-label={`Delete ${n.hostname || n.node_id}`}
+                                className="inline-flex items-center rounded-md bg-rose-500/15 p-1.5 text-rose-300 hover:bg-rose-500/25"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </button>
+                            </>
                           )}
                         </div>
                       </td>
@@ -320,12 +314,12 @@ export function DownloadsView() {
             {
               key: 'win-cli',
               label: 'Windows (PowerShell)',
-              cmd: `$env:SERVER_URL="${grpcAddr}"; $env:NODE_TOKEN="${effectiveToken}"; .\\squisharr-node-windows-amd64.exe`,
+              cmd: `$env:SERVER_URL="${grpcAddr}"; .\\squisharr-node-windows-amd64.exe`,
             },
             {
               key: 'linux-cli',
               label: 'Linux / macOS (Bash)',
-              cmd: `chmod +x ./squisharr-node-linux-amd64 && SERVER_URL="${grpcAddr}" NODE_TOKEN="${effectiveToken}" ./squisharr-node-linux-amd64`,
+              cmd: `chmod +x ./squisharr-node-linux-amd64 && SERVER_URL="${grpcAddr}" ./squisharr-node-linux-amd64`,
             },
           ] as const).map((item) => (
             <div key={item.key} className="rounded-lg border border-neutral-800 bg-black p-4 space-y-2">

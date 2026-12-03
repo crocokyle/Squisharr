@@ -18,6 +18,7 @@ import (
 	"github.com/crocokyle/Squisharr/internal/logs"
 	"github.com/crocokyle/Squisharr/internal/nodegrpc"
 	"github.com/crocokyle/Squisharr/internal/scheduler"
+	"github.com/crocokyle/Squisharr/internal/version"
 )
 
 func TestOptionalAuthAndFailuresStatusColumn(t *testing.T) {
@@ -324,7 +325,7 @@ func TestNodeRenameCacheAndDeleteAPI(t *testing.T) {
 		t.Fatalf("logs.NewStore: %v", err)
 	}
 	sched := scheduler.New(store, logStore, cfg, compiler.CPUProvider{}, "ffmpeg", "ffprobe")
-	hub := nodegrpc.NewHub("tok", cfg.CacheDir, nil)
+	hub := nodegrpc.NewHub(cfg.CacheDir, nil)
 	hub.SetStore(store)
 	srv := New(cfg, store, logStore, sched, compiler.CPUProvider{}, hub)
 	handler := srv.Handler()
@@ -338,7 +339,7 @@ func TestNodeRenameCacheAndDeleteAPI(t *testing.T) {
 
 	// Register a remote node.
 	_, _ = hub.RegisterNode(context.Background(), &nodegrpc.RegisterRequest{
-		NodeID: "worker-2", Hostname: "worker-2", Token: "tok", CPUCores: 8,
+		NodeID: "worker-2", Hostname: "worker-2", Version: version.Version, CPUCores: 8,
 	})
 
 	// Rename remote node.
@@ -403,7 +404,7 @@ func TestNodeStreamRangeAndCacheInputAPI(t *testing.T) {
 		t.Fatalf("logs.NewStore: %v", err)
 	}
 	sched := scheduler.New(store, logStore, cfg, compiler.CPUProvider{}, "ffmpeg", "ffprobe")
-	hub := nodegrpc.NewHub("tok", cfg.CacheDir, nil)
+	hub := nodegrpc.NewHub(cfg.CacheDir, nil)
 	srv := New(cfg, store, logStore, sched, compiler.CPUProvider{}, hub)
 	handler := srv.Handler()
 
@@ -615,5 +616,70 @@ func TestIntelligentQueuingAPI(t *testing.T) {
 	_ = New(cfg, store, logStore, sched2, compiler.CPUProvider{})
 	if sched2.GetIntelligentQueuing() {
 		t.Fatal("expected new Server to load persisted intelligent_queuing=false")
+	}
+}
+
+func TestNodeVersioningAndPushUpdateAPI(t *testing.T) {
+	downloadsDir := t.TempDir()
+	binBytes := []byte("fake-linux-node-binary")
+	if err := os.WriteFile(filepath.Join(downloadsDir, "squisharr-node-linux-amd64"), binBytes, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := config.Config{
+		Port:         8484,
+		ConfigDir:    t.TempDir(),
+		CacheDir:     t.TempDir(),
+		LogsDir:      t.TempDir(),
+		DownloadsDir: downloadsDir,
+		AuthEnabled:  false,
+	}
+	store, err := db.Open(filepath.Join(cfg.ConfigDir, "test.db"))
+	if err != nil {
+		t.Fatalf("db.Open: %v", err)
+	}
+	defer store.Close()
+
+	logStore, _ := logs.NewStore(cfg.LogsDir)
+	sched := scheduler.New(store, logStore, cfg, compiler.CPUProvider{}, "ffmpeg", "ffprobe")
+	hub := nodegrpc.NewHub(cfg.CacheDir, nil)
+	hub.SetHTTPPort(cfg.Port)
+	srv := New(cfg, store, logStore, sched, compiler.CPUProvider{}, hub)
+	handler := srv.Handler()
+
+	// Health reports server version.
+	recHealth := httptest.NewRecorder()
+	handler.ServeHTTP(recHealth, httptest.NewRequest(http.MethodGet, "/api/health", nil))
+	if recHealth.Code != http.StatusOK || !bytes.Contains(recHealth.Body.Bytes(), []byte(version.Version)) {
+		t.Fatalf("expected health to include version %s, got %d: %s", version.Version, recHealth.Code, recHealth.Body.String())
+	}
+
+	// Register an outdated remote node without any token.
+	_, _ = hub.RegisterNode(context.Background(), &nodegrpc.RegisterRequest{
+		NodeID: "old-node", Hostname: "old-node", Version: "0.0.1", OS: "linux", Arch: "amd64", CPUCores: 4,
+	})
+
+	recNodes := httptest.NewRecorder()
+	handler.ServeHTTP(recNodes, httptest.NewRequest(http.MethodGet, "/api/nodes", nil))
+	var nodes []nodegrpc.RemoteNode
+	if err := json.Unmarshal(recNodes.Body.Bytes(), &nodes); err != nil {
+		t.Fatalf("decode nodes: %v", err)
+	}
+	if len(nodes) != 2 || nodes[0].Incompatible || !nodes[1].Incompatible || nodes[1].Version != "0.0.1" {
+		t.Fatalf("expected local compatible and old-node incompatible, got %+v", nodes)
+	}
+
+	// Push update to old-node.
+	recPush := httptest.NewRecorder()
+	handler.ServeHTTP(recPush, httptest.NewRequest(http.MethodPost, "/api/nodes/old-node/update", nil))
+	if recPush.Code != http.StatusOK {
+		t.Fatalf("expected 200 pushing update, got %d: %s", recPush.Code, recPush.Body.String())
+	}
+
+	// Download update binary from public node-update endpoint.
+	recDL := httptest.NewRecorder()
+	handler.ServeHTTP(recDL, httptest.NewRequest(http.MethodGet, "/api/node-update/squisharr-node-linux-amd64", nil))
+	if recDL.Code != http.StatusOK || !bytes.Equal(recDL.Body.Bytes(), binBytes) {
+		t.Fatalf("expected 200 and binary bytes from /api/node-update, got %d (%q)", recDL.Code, recDL.Body.String())
 	}
 }

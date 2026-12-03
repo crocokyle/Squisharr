@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/crocokyle/Squisharr/internal/db"
+	"github.com/crocokyle/Squisharr/internal/version"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -28,25 +29,31 @@ type NodeWorkers struct {
 
 // RemoteNode represents a registered worker node (host or remote).
 type RemoteNode struct {
-	NodeID         string      `json:"node_id"`
-	Hostname       string      `json:"hostname"`
-	IsLocal        bool        `json:"is_local"`
-	CPUCores       int         `json:"cpu_cores"`
-	HasNVENC       bool        `json:"has_nvenc"`
-	NVENCCodecs    []string    `json:"nvenc_codecs,omitempty"`
-	CacheDir       string      `json:"cache_dir"`
-	CacheInput     bool        `json:"cache_input"`
-	CacheFreeBytes int64       `json:"cache_free_bytes"`
-	CPUPercent     float64     `json:"cpu_percent"`
-	GPUPercent     float64     `json:"gpu_percent"`
-	EncoderPercent float64     `json:"encoder_percent"`
-	DecoderPercent float64     `json:"decoder_percent"`
-	IOWaitPercent  float64     `json:"iowait_percent"`
-	Online         bool        `json:"online"`
-	Paused         bool        `json:"paused"`
-	Workers        NodeWorkers `json:"workers"`
-	LastHeartbeat  time.Time   `json:"last_heartbeat"`
-	NetworkMBps    float64     `json:"network_mbps"`
+	NodeID                string      `json:"node_id"`
+	Hostname              string      `json:"hostname"`
+	Version               string      `json:"version"`
+	OS                    string      `json:"os,omitempty"`
+	Arch                  string      `json:"arch,omitempty"`
+	Incompatible          bool        `json:"incompatible"`
+	UpdatePending         bool        `json:"update_pending,omitempty"`
+	pendingUpdateFilename string
+	IsLocal               bool        `json:"is_local"`
+	CPUCores              int         `json:"cpu_cores"`
+	HasNVENC              bool        `json:"has_nvenc"`
+	NVENCCodecs           []string    `json:"nvenc_codecs,omitempty"`
+	CacheDir              string      `json:"cache_dir"`
+	CacheInput            bool        `json:"cache_input"`
+	CacheFreeBytes        int64       `json:"cache_free_bytes"`
+	CPUPercent            float64     `json:"cpu_percent"`
+	GPUPercent            float64     `json:"gpu_percent"`
+	EncoderPercent        float64     `json:"encoder_percent"`
+	DecoderPercent        float64     `json:"decoder_percent"`
+	IOWaitPercent         float64     `json:"iowait_percent"`
+	Online                bool        `json:"online"`
+	Paused                bool        `json:"paused"`
+	Workers               NodeWorkers `json:"workers"`
+	LastHeartbeat         time.Time   `json:"last_heartbeat"`
+	NetworkMBps           float64     `json:"network_mbps"`
 }
 
 // NodeServiceServer defines the gRPC server methods for remote nodes.
@@ -59,12 +66,10 @@ type NodeServiceServer interface {
 	StreamFile(grpc.BidiStreamingServer[FileChunk, FileChunk]) error
 }
 
-// Hub manages pairing tokens, registered remote nodes, heartbeat timeouts, and chunked gRPC transfers.
+// Hub manages registered remote nodes, heartbeat timeouts, version compatibility, and chunked gRPC transfers.
 type Hub struct {
 	mu            sync.RWMutex
 	store         *db.DB
-	staticToken   string
-	pairingTokens map[string]time.Time
 	nodes         map[string]*RemoteNode
 	cacheDir      string
 	httpPort      int
@@ -130,10 +135,8 @@ func (h *Hub) SetJobCallbacks(
 }
 
 // NewHub creates a Hub for managing remote nodes.
-func NewHub(staticToken, cacheDir string, onNodeTimeout func(nodeID string)) *Hub {
+func NewHub(cacheDir string, onNodeTimeout func(nodeID string)) *Hub {
 	return &Hub{
-		staticToken:   staticToken,
-		pairingTokens: make(map[string]time.Time),
 		nodes:         make(map[string]*RemoteNode),
 		cacheDir:      cacheDir,
 		streamTokens:  make(map[string]streamTokenEntry),
@@ -215,44 +218,6 @@ func (h *Hub) IsJobCancelled(jobID string) bool {
 	return cancelled
 }
 
-// GeneratePairingToken creates a pairing token valid for ttl and persists it when a store is configured.
-func (h *Hub) GeneratePairingToken(ttl time.Duration) (string, error) {
-	b := make([]byte, 16)
-	if _, err := rand.Read(b); err != nil {
-		return "", err
-	}
-	tok := hex.EncodeToString(b)
-	exp := time.Now().Add(ttl)
-	h.mu.Lock()
-	h.pairingTokens[tok] = exp
-	store := h.store
-	h.mu.Unlock()
-	if store != nil {
-		_ = store.SaveNodeToken(tok, exp)
-	}
-	return tok, nil
-}
-
-func (h *Hub) validateAndConsumeToken(tok string) bool {
-	if tok == "" {
-		return false
-	}
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if h.staticToken != "" && tok == h.staticToken {
-		return true
-	}
-	if h.store != nil && h.store.ValidateNodeToken(tok) {
-		return true
-	}
-	exp, ok := h.pairingTokens[tok]
-	if !ok {
-		return false
-	}
-	delete(h.pairingTokens, tok)
-	return time.Now().Before(exp)
-}
-
 // ListNodes returns a snapshot of all currently online remote nodes.
 func (h *Hub) ListNodes() []RemoteNode {
 	h.mu.RLock()
@@ -260,10 +225,41 @@ func (h *Hub) ListNodes() []RemoteNode {
 	out := make([]RemoteNode, 0, len(h.nodes))
 	for _, n := range h.nodes {
 		if n.Online {
-			out = append(out, *n)
+			cp := *n
+			cp.Incompatible = !version.IsCompatible(cp.Version)
+			out = append(out, cp)
 		}
 	}
 	return out
+}
+
+// GetNode returns a snapshot of a registered node by ID.
+func (h *Hub) GetNode(nodeID string) (RemoteNode, bool) {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	n, ok := h.nodes[nodeID]
+	if !ok {
+		return RemoteNode{}, false
+	}
+	cp := *n
+	cp.Incompatible = !version.IsCompatible(cp.Version)
+	return cp, true
+}
+
+// RequestNodeUpdate marks an online remote node to download and apply filename on its next heartbeat.
+func (h *Hub) RequestNodeUpdate(nodeID, filename string) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	n, ok := h.nodes[nodeID]
+	if !ok {
+		return fmt.Errorf("node %q not found", nodeID)
+	}
+	if !n.Online {
+		return fmt.Errorf("node %q is offline", nodeID)
+	}
+	n.UpdatePending = true
+	n.pendingUpdateFilename = filename
+	return nil
 }
 
 // CheckHeartbeats marks nodes whose LastHeartbeat is older than timeout as offline and invokes onNodeTimeout.
@@ -311,8 +307,8 @@ func (h *Hub) MonitorHeartbeats(ctx context.Context, timeout time.Duration) {
 }
 
 func (h *Hub) RegisterNode(_ context.Context, req *RegisterRequest) (*RegisterResponse, error) {
-	if req.NodeID == "" || !h.validateAndConsumeToken(req.Token) {
-		return &RegisterResponse{Accepted: false, Reason: "invalid pairing token"}, nil
+	if req.NodeID == "" {
+		return &RegisterResponse{Accepted: false, Reason: "node_id is required"}, nil
 	}
 	gpuDefault := 0
 	if req.HasNVENC {
@@ -334,9 +330,15 @@ func (h *Hub) RegisterNode(_ context.Context, req *RegisterRequest) (*RegisterRe
 			cacheDir = existing.CacheDir
 		}
 	}
+	compatible := version.IsCompatible(req.Version)
 	node := &RemoteNode{
 		NodeID:         req.NodeID,
 		Hostname:       hostname,
+		Version:        req.Version,
+		OS:             req.OS,
+		Arch:           req.Arch,
+		Incompatible:   !compatible,
+		UpdatePending:  false,
 		CPUCores:       req.CPUCores,
 		HasNVENC:       req.HasNVENC,
 		NVENCCodecs:    req.NVENCCodecs,
@@ -366,7 +368,13 @@ func (h *Hub) RegisterNode(_ context.Context, req *RegisterRequest) (*RegisterRe
 		})
 	}
 	wCopy := node.Workers
-	return &RegisterResponse{Accepted: true, HeartbeatIntervalSec: 5, Workers: &wCopy}, nil
+	return &RegisterResponse{
+		Accepted:             true,
+		ServerVersion:        version.Version,
+		Compatible:           compatible,
+		HeartbeatIntervalSec: 5,
+		Workers:              &wCopy,
+	}, nil
 }
 
 // SetNodePaused pauses or resumes a remote node.
@@ -508,9 +516,21 @@ func (h *Hub) Heartbeat(_ context.Context, req *HeartbeatRequest) (*HeartbeatRes
 	n, ok := h.nodes[req.NodeID]
 	var cacheDir string
 	var wCopy NodeWorkers
+	var updateFilename string
+	var httpPort int
 	if ok {
 		n.Online = true
 		n.LastHeartbeat = time.Now()
+		if req.Version != "" {
+			n.Version = req.Version
+		}
+		if req.OS != "" {
+			n.OS = req.OS
+		}
+		if req.Arch != "" {
+			n.Arch = req.Arch
+		}
+		n.Incompatible = !version.IsCompatible(n.Version)
 		n.CacheFreeBytes = req.CacheFreeBytes
 		n.CPUPercent = req.CPUPercent
 		n.GPUPercent = req.GPUPercent
@@ -519,6 +539,10 @@ func (h *Hub) Heartbeat(_ context.Context, req *HeartbeatRequest) (*HeartbeatRes
 		n.IOWaitPercent = req.IOWaitPercent
 		cacheDir = n.CacheDir
 		wCopy = n.Workers
+		if n.UpdatePending && n.pendingUpdateFilename != "" {
+			updateFilename = n.pendingUpdateFilename
+			httpPort = h.httpPort
+		}
 	}
 	h.mu.Unlock()
 	if !ok {
@@ -534,7 +558,15 @@ func (h *Hub) Heartbeat(_ context.Context, req *HeartbeatRequest) (*HeartbeatRes
 		}
 		h.cancelMu.RUnlock()
 	}
-	return &HeartbeatResponse{OK: true, CacheDir: cacheDir, Workers: &wCopy, CancelledJobIDs: cancelledIDs}, nil
+	resp := &HeartbeatResponse{OK: true, CacheDir: cacheDir, Workers: &wCopy, CancelledJobIDs: cancelledIDs}
+	if updateFilename != "" {
+		resp.UpdateAvailable = true
+		resp.UpdateVersion = version.Version
+		resp.UpdateFilename = updateFilename
+		resp.UpdatePath = "/api/node-update/" + updateFilename
+		resp.HTTPPort = httpPort
+	}
+	return resp, nil
 }
 
 func (h *Hub) ClaimJob(ctx context.Context, req *ClaimJobRequest) (*ClaimJobResponse, error) {
@@ -542,6 +574,7 @@ func (h *Hub) ClaimJob(ctx context.Context, req *ClaimJobRequest) (*ClaimJobResp
 	cb := h.onClaimJob
 	n, registered := h.nodes[req.NodeID]
 	paused := registered && n.Paused
+	incompatible := registered && (!version.IsCompatible(n.Version) || n.UpdatePending)
 	var wCopy NodeWorkers
 	if registered {
 		wCopy = n.Workers
@@ -551,7 +584,7 @@ func (h *Hub) ClaimJob(ctx context.Context, req *ClaimJobRequest) (*ClaimJobResp
 	if !registered {
 		return nil, status.Errorf(codes.NotFound, "node %q not registered", req.NodeID)
 	}
-	if paused || !hasWorkers || cb == nil {
+	if paused || incompatible || !hasWorkers || cb == nil {
 		return &ClaimJobResponse{HasJob: false}, nil
 	}
 	reqCopy := *req

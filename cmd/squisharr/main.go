@@ -96,8 +96,8 @@ func main() {
 		}()
 	}
 
-	// Start gRPC remote node hub & 60s heartbeat recovery monitor.
-	hub := nodegrpc.NewHub(cfg.NodeToken, cfg.CacheDir, func(nodeID string) {
+	// Start gRPC remote node hub & 20s heartbeat recovery monitor.
+	hub := nodegrpc.NewHub(cfg.CacheDir, func(nodeID string) {
 		log.Printf("Remote node %q missed heartbeat timeout; recovering jobs", nodeID)
 		_, _ = sched.RecoverOnStartup()
 	})

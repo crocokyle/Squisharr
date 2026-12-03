@@ -481,4 +481,86 @@ test.describe('Squisharr Web UI', () => {
 
     expect(errors).toEqual([]);
   });
+
+  test('Remote node incompatibility badge, Node Settings Push Update, and tokenless Nodes page', async ({ page }) => {
+    const errors = trackErrors(page);
+    let updatePushed = false;
+
+    await page.route('**/api/nodes', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify([
+          {
+            node_id: 'local',
+            hostname: 'Host (local)',
+            version: '0.2.0',
+            incompatible: false,
+            is_local: true,
+            cpu_cores: 8,
+            has_nvenc: true,
+            cache_dir: '/cache',
+            cache_free_bytes: 1024 ** 3,
+            online: true,
+            paused: false,
+            workers: { gpu: 1, cpu: 1, io: 1 },
+            last_heartbeat: new Date().toISOString(),
+            network_mbps: 0,
+          },
+          {
+            node_id: 'anuhea',
+            hostname: 'Anuhea',
+            version: '0.1.0',
+            os: 'windows',
+            arch: 'amd64',
+            incompatible: true,
+            update_pending: updatePushed,
+            is_local: false,
+            cpu_cores: 16,
+            has_nvenc: true,
+            cache_dir: 'C:\\cache',
+            cache_free_bytes: 1024 ** 3,
+            online: true,
+            paused: false,
+            workers: { gpu: 1, cpu: 1, io: 1 },
+            last_heartbeat: new Date().toISOString(),
+            network_mbps: 0,
+          },
+        ]),
+      });
+    });
+
+    await page.route('**/api/nodes/anuhea/update', async (route) => {
+      updatePushed = true;
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          status: 'update_queued',
+          node_id: 'anuhea',
+          target_version: '0.2.0',
+          filename: 'squisharr-node-windows-amd64.exe',
+        }),
+      });
+    });
+
+    await page.goto('/');
+    await expect(page.getByText('Incompatible')).toBeVisible();
+    await expect(page.getByText('v0.1.0')).toBeVisible();
+
+    await page.getByLabel('Settings for Anuhea').click();
+    const dialog = page.getByRole('dialog', { name: 'Node Settings' });
+    await expect(dialog).toBeVisible();
+    await expect(dialog.getByText('Incompatible with server version.')).toBeVisible();
+
+    await dialog.getByRole('button', { name: 'Push Update' }).click();
+    await expect(dialog.getByText(/Update queued/)).toBeVisible();
+    await dialog.getByRole('button', { name: 'Close Node Settings' }).click();
+
+    await page.getByRole('link', { name: 'Nodes' }).click();
+    await expect(page.getByRole('button', { name: /Generate Pairing Token/i })).toHaveCount(0);
+    await expect(page.getByText('NODE_TOKEN')).toHaveCount(0);
+
+    expect(errors).toEqual([]);
+  });
 });

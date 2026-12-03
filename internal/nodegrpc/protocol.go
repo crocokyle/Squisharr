@@ -29,8 +29,10 @@ func (JSONCodec) Unmarshal(data []byte, v any) error {
 // RegisterRequest is sent by a remote node when connecting to the central server.
 type RegisterRequest struct {
 	NodeID         string   `json:"node_id"`
-	Token          string   `json:"token"`
 	Hostname       string   `json:"hostname"`
+	Version        string   `json:"version,omitempty"`
+	OS             string   `json:"os,omitempty"`
+	Arch           string   `json:"arch,omitempty"`
 	CPUCores       int      `json:"cpu_cores"`
 	HasNVENC       bool     `json:"has_nvenc"`
 	NVENCCodecs    []string `json:"nvenc_codecs,omitempty"`
@@ -42,6 +44,8 @@ type RegisterRequest struct {
 type RegisterResponse struct {
 	Accepted             bool         `json:"accepted"`
 	Reason               string       `json:"reason,omitempty"`
+	ServerVersion        string       `json:"server_version,omitempty"`
+	Compatible           bool         `json:"compatible"`
 	HeartbeatIntervalSec int          `json:"heartbeat_interval_sec"`
 	Workers              *NodeWorkers `json:"workers,omitempty"`
 }
@@ -49,6 +53,9 @@ type RegisterResponse struct {
 // HeartbeatRequest is sent periodically by each remote node.
 type HeartbeatRequest struct {
 	NodeID         string   `json:"node_id"`
+	Version        string   `json:"version,omitempty"`
+	OS             string   `json:"os,omitempty"`
+	Arch           string   `json:"arch,omitempty"`
 	ActiveJobIDs   []string `json:"active_job_ids,omitempty"`
 	CacheFreeBytes int64    `json:"cache_free_bytes"`
 	CPUPercent     float64  `json:"cpu_percent"`
@@ -64,6 +71,11 @@ type HeartbeatResponse struct {
 	CacheDir        string       `json:"cache_dir,omitempty"`
 	Workers         *NodeWorkers `json:"workers,omitempty"`
 	CancelledJobIDs []string     `json:"cancelled_job_ids,omitempty"`
+	UpdateAvailable bool         `json:"update_available,omitempty"`
+	UpdateVersion   string       `json:"update_version,omitempty"`
+	UpdateFilename  string       `json:"update_filename,omitempty"`
+	UpdatePath      string       `json:"update_path,omitempty"`
+	HTTPPort        int          `json:"http_port,omitempty"`
 }
 
 // ClaimJobRequest is sent by a remote node polling for queued work.

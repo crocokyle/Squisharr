@@ -9,42 +9,58 @@ import (
 	"testing"
 	"time"
 
+	"github.com/crocokyle/Squisharr/internal/version"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 )
 
-func TestPairingHeartbeatTimeoutAndDirectMount(t *testing.T) {
+func TestAutoRegistrationVersionCheckAndDirectMount(t *testing.T) {
 	cacheDir := t.TempDir()
 	var timedOutNodes []string
-	hub := NewHub("", cacheDir, func(nodeID string) {
+	hub := NewHub(cacheDir, func(nodeID string) {
 		timedOutNodes = append(timedOutNodes, nodeID)
 	})
 
-	tok, err := hub.GeneratePairingToken(time.Minute)
-	if err != nil {
-		t.Fatalf("GeneratePairingToken: %v", err)
-	}
-
-	// Bad token rejected.
-	badResp, err := hub.RegisterNode(context.Background(), &RegisterRequest{NodeID: "node-1", Token: "wrong"})
+	// Empty NodeID rejected.
+	badResp, err := hub.RegisterNode(context.Background(), &RegisterRequest{NodeID: ""})
 	if err != nil || badResp.Accepted {
-		t.Fatalf("expected invalid token rejection, got %+v err=%v", badResp, err)
+		t.Fatalf("expected empty node_id rejection, got %+v err=%v", badResp, err)
 	}
 
-	// Valid one-time token accepted, then consumed.
-	okResp, err := hub.RegisterNode(context.Background(), &RegisterRequest{NodeID: "node-1", Token: tok, CPUCores: 8, HasNVENC: true})
-	if err != nil || !okResp.Accepted {
-		t.Fatalf("expected valid token acceptance, got %+v err=%v", okResp, err)
+	// Automatic registration without token succeeds; incompatible version is flagged.
+	oldResp, err := hub.RegisterNode(context.Background(), &RegisterRequest{
+		NodeID:   "node-old",
+		Version:  "0.0.1",
+		OS:       "linux",
+		Arch:     "amd64",
+		CPUCores: 8,
+		HasNVENC: true,
+	})
+	if err != nil || !oldResp.Accepted || oldResp.Compatible || oldResp.ServerVersion != version.Version {
+		t.Fatalf("expected accepted=true compatible=false, got %+v err=%v", oldResp, err)
 	}
-	reuseResp, _ := hub.RegisterNode(context.Background(), &RegisterRequest{NodeID: "node-2", Token: tok})
-	if reuseResp.Accepted {
-		t.Fatal("expected one-time token to be consumed")
+	nodes := hub.ListNodes()
+	if len(nodes) != 1 || !nodes[0].Incompatible {
+		t.Fatalf("expected node-old marked incompatible, got %+v", nodes)
+	}
+
+	// Compatible version clears incompatibility.
+	okResp, err := hub.RegisterNode(context.Background(), &RegisterRequest{
+		NodeID:   "node-1",
+		Version:  version.Version,
+		OS:       "linux",
+		Arch:     "amd64",
+		CPUCores: 8,
+		HasNVENC: true,
+	})
+	if err != nil || !okResp.Accepted || !okResp.Compatible {
+		t.Fatalf("expected compatible registration, got %+v err=%v", okResp, err)
 	}
 
 	// Simulate missed heartbeat past 60s timeout.
 	timedOut := hub.CheckHeartbeats(time.Now().Add(90*time.Second), 60*time.Second)
-	if len(timedOut) != 1 || timedOut[0] != "node-1" || len(timedOutNodes) != 1 {
-		t.Fatalf("expected node-1 timeout recovery, got %v / %v", timedOut, timedOutNodes)
+	if len(timedOut) != 2 || len(timedOutNodes) != 2 {
+		t.Fatalf("expected both nodes timeout recovery, got %v / %v", timedOut, timedOutNodes)
 	}
 
 	// Direct-mount check.
@@ -67,7 +83,7 @@ func TestGRPCChunkedStreaming(t *testing.T) {
 		t.Fatalf("write src: %v", err)
 	}
 
-	hub := NewHub("static-secret", cacheDir, nil)
+	hub := NewHub(cacheDir, nil)
 	lis, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatalf("listen: %v", err)
@@ -92,7 +108,7 @@ func TestGRPCChunkedStreaming(t *testing.T) {
 
 	// Register via gRPC.
 	var regResp RegisterResponse
-	if err := conn.Invoke(ctx, "/"+ServiceName+"/RegisterNode", &RegisterRequest{NodeID: "remote-1", Token: "static-secret"}, &regResp); err != nil {
+	if err := conn.Invoke(ctx, "/"+ServiceName+"/RegisterNode", &RegisterRequest{NodeID: "remote-1", Version: version.Version}, &regResp); err != nil {
 		t.Fatalf("RegisterNode RPC: %v", err)
 	}
 	if !regResp.Accepted {
@@ -127,11 +143,11 @@ func TestGRPCChunkedStreaming(t *testing.T) {
 }
 
 func TestNodeTimeoutDisappearsReappearsRenameAndDelete(t *testing.T) {
-	hub := NewHub("secret-tok", t.TempDir(), nil)
+	hub := NewHub(t.TempDir(), nil)
 	resp, err := hub.RegisterNode(context.Background(), &RegisterRequest{
 		NodeID:   "node-alpha",
 		Hostname: "AlphaOriginal",
-		Token:    "secret-tok",
+		Version:  version.Version,
 		CPUCores: 4,
 	})
 	if err != nil || !resp.Accepted {
@@ -177,7 +193,7 @@ func TestNodeTimeoutDisappearsReappearsRenameAndDelete(t *testing.T) {
 }
 
 func TestStreamTokenLifecycle(t *testing.T) {
-	hub := NewHub("tok", t.TempDir(), nil)
+	hub := NewHub(t.TempDir(), nil)
 	tok, err := hub.IssueStreamToken("job-1", "/media/test.mkv", time.Minute)
 	if err != nil || tok == "" {
 		t.Fatalf("IssueStreamToken: %v", err)
@@ -195,7 +211,7 @@ func TestStreamTokenLifecycle(t *testing.T) {
 }
 
 func TestRemoteJobCancellationPropagation(t *testing.T) {
-	hub := NewHub("tok", t.TempDir(), nil)
+	hub := NewHub(t.TempDir(), nil)
 	hub.SetJobCallbacks(nil, func(_ context.Context, req *CompleteJobRequest) (*CompleteJobResponse, error) {
 		return &CompleteJobResponse{OK: true}, nil
 	})
@@ -203,7 +219,7 @@ func TestRemoteJobCancellationPropagation(t *testing.T) {
 		return &JobProgressResponse{OK: true}, nil
 	})
 
-	_, _ = hub.RegisterNode(context.Background(), &RegisterRequest{NodeID: "node-1", Token: "tok", CPUCores: 4})
+	_, _ = hub.RegisterNode(context.Background(), &RegisterRequest{NodeID: "node-1", Version: version.Version, CPUCores: 4})
 	hub.RequestCancelJob("remote-job-1")
 
 	hbResp, err := hub.Heartbeat(context.Background(), &HeartbeatRequest{
@@ -229,5 +245,42 @@ func TestRemoteJobCancellationPropagation(t *testing.T) {
 	_, _ = hub.CompleteJob(context.Background(), &CompleteJobRequest{JobID: "remote-job-1", NodeID: "node-1"})
 	if hub.IsJobCancelled("remote-job-1") {
 		t.Fatal("expected cancelled state to clear on CompleteJob")
+	}
+}
+
+func TestIncompatibleNodeBlocksClaimAndReceivesUpdate(t *testing.T) {
+	hub := NewHub(t.TempDir(), nil)
+	hub.SetHTTPPort(8484)
+	claimed := false
+	hub.SetJobCallbacks(func(_ context.Context, _ *ClaimJobRequest) (*ClaimJobResponse, error) {
+		claimed = true
+		return &ClaimJobResponse{HasJob: true, JobID: "j-1"}, nil
+	}, nil)
+
+	_, _ = hub.RegisterNode(context.Background(), &RegisterRequest{
+		NodeID:   "node-old",
+		Version:  "0.1.0",
+		OS:       "linux",
+		Arch:     "amd64",
+		CPUCores: 4,
+	})
+	_ = hub.SetNodePaused("node-old", false)
+
+	// Incompatible node must not claim jobs.
+	claimResp, err := hub.ClaimJob(context.Background(), &ClaimJobRequest{NodeID: "node-old"})
+	if err != nil || claimResp.HasJob || claimed {
+		t.Fatalf("expected incompatible node blocked from claiming jobs, got %+v claimed=%v err=%v", claimResp, claimed, err)
+	}
+
+	// Request update and verify HeartbeatResponse delivers update metadata.
+	if err := hub.RequestNodeUpdate("node-old", "squisharr-node-linux-amd64"); err != nil {
+		t.Fatalf("RequestNodeUpdate: %v", err)
+	}
+	hbResp, err := hub.Heartbeat(context.Background(), &HeartbeatRequest{NodeID: "node-old", Version: "0.1.0"})
+	if err != nil {
+		t.Fatalf("Heartbeat: %v", err)
+	}
+	if !hbResp.UpdateAvailable || hbResp.UpdatePath != "/api/node-update/squisharr-node-linux-amd64" || hbResp.HTTPPort != 8484 || hbResp.UpdateVersion != version.Version {
+		t.Fatalf("expected update metadata in heartbeat response, got %+v", hbResp)
 	}
 }

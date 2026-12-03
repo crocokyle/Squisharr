@@ -227,13 +227,22 @@ export const api = {
   deleteNode: (id: string) =>
     req<{ status: string }>(`/api/nodes/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   nodesUtilization: () => req<NodeUtilizationResponse>('/api/nodes/utilization'),
-  createPairingToken: () => req<{ token: string; expires_in_sec: number }>('/api/nodes/pairing-token', { method: 'POST' }),
+  pushNodeUpdate: (id: string) =>
+    req<{ status: string; node_id: string; target_version: string; filename: string }>(
+      `/api/nodes/${encodeURIComponent(id)}/update`,
+      { method: 'POST' },
+    ),
   listDownloads: () => req<DownloadsResponse>('/api/downloads'),
 };
 
 export interface RemoteNode {
   node_id: string;
   hostname: string;
+  version?: string;
+  os?: string;
+  arch?: string;
+  incompatible?: boolean;
+  update_pending?: boolean;
   is_local: boolean;
   cpu_cores: number;
   has_nvenc: boolean;
@@ -260,6 +269,7 @@ export interface DownloadBinary {
 
 export interface DownloadsResponse {
   grpc_port: number;
+  server_version?: string;
   binaries: DownloadBinary[];
 }
 

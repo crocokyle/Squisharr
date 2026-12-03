@@ -8,7 +8,7 @@ import {
   Tooltip,
   CartesianGrid,
 } from 'recharts';
-import { Cpu, HardDrive, Zap, Minus, Plus, Clock, Database, Server, Settings, Trash2, X } from 'lucide-react';
+import { Cpu, HardDrive, Zap, Minus, Plus, Clock, Database, Server, Settings, Trash2, X, ArrowUpCircle, AlertTriangle } from 'lucide-react';
 import { api, DashboardStats, formatBytes, formatDurationSec, NodeUtilizationResponse, RemoteNode, WorkerCounts } from '../api';
 import { RunPauseControl } from './RunPauseControl';
 
@@ -85,6 +85,27 @@ export function Dashboard({ mode = 'live', refreshKey = 0, onStats, onNodesChang
     setCacheDraft(node.cache_dir || '');
     setCacheInputDraft(Boolean(node.cache_input));
     setSettingsErr('');
+    setUpdateStatus('');
+  };
+
+  const [pushingUpdate, setPushingUpdate] = useState(false);
+  const [updateStatus, setUpdateStatus] = useState('');
+
+  const handlePushUpdate = async () => {
+    if (!editingNode || editingNode.is_local) return;
+    setSettingsErr('');
+    setUpdateStatus('');
+    setPushingUpdate(true);
+    try {
+      const res = await api.pushNodeUpdate(editingNode.node_id);
+      setUpdateStatus(`Update queued (${res.filename} → v${res.target_version}). Node will restart shortly.`);
+      setEditingNode((prev) => (prev ? { ...prev, update_pending: true } : prev));
+      setNodes((prev) => prev.map((n) => (n.node_id === editingNode.node_id ? { ...n, update_pending: true } : n)));
+    } catch (err) {
+      setSettingsErr(err instanceof Error ? err.message : 'Failed to push node update');
+    } finally {
+      setPushingUpdate(false);
+    }
   };
 
   const saveNodeSettings = async (e: React.FormEvent) => {
@@ -197,6 +218,16 @@ export function Dashboard({ mode = 'live', refreshKey = 0, onStats, onNodesChang
                   <div>
                     <div className="flex items-center gap-2">
                       <span className="text-sm font-semibold text-white">{node.hostname || node.node_id}</span>
+                      {node.version && (
+                        <span className="rounded bg-neutral-900 px-1.5 py-0.5 font-mono text-[10px] text-neutral-400">
+                          v{node.version}
+                        </span>
+                      )}
+                      {node.incompatible && (
+                        <span className="inline-flex items-center gap-1 rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-300">
+                          <AlertTriangle className="h-3 w-3" /> Incompatible
+                        </span>
+                      )}
                     </div>
                     <div className="mt-0.5 flex items-center gap-2 text-[11px] text-neutral-400">
                       <span>{node.cpu_cores} CPU cores</span>
@@ -300,17 +331,41 @@ export function Dashboard({ mode = 'live', refreshKey = 0, onStats, onNodesChang
                 Copy input to cache before transcoding
               </label>
             )}
+            <div className="rounded-lg border border-neutral-800/80 bg-black/60 px-3 py-2 text-xs text-neutral-400 space-y-1">
+              <div className="flex items-center justify-between">
+                <span>Node Version</span>
+                <span className="font-mono text-neutral-200">{editingNode.version ? `v${editingNode.version}` : 'unknown'}</span>
+              </div>
+              {editingNode.incompatible && (
+                <div className="flex items-center gap-1.5 text-amber-300">
+                  <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                  <span>Incompatible with server version. Push an update to sync this node.</span>
+                </div>
+              )}
+            </div>
+            {updateStatus && <p className="rounded-lg bg-emerald-500/15 px-3 py-2 text-xs text-emerald-300">{updateStatus}</p>}
             {settingsErr && <p className="rounded-lg bg-rose-500/15 px-3 py-2 text-xs text-rose-300">{settingsErr}</p>}
             <div className="flex items-center justify-between pt-2">
-              <div>
+              <div className="flex items-center gap-2">
                 {!editingNode.is_local && (
-                  <button
-                    type="button"
-                    onClick={deleteEditingNode}
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-rose-500/15 px-3 py-2 text-xs font-medium text-rose-300 hover:bg-rose-500/25"
-                  >
-                    <Trash2 className="h-3.5 w-3.5" /> Delete Node
-                  </button>
+                  <>
+                    <button
+                      type="button"
+                      disabled={pushingUpdate || !editingNode.online}
+                      onClick={handlePushUpdate}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-sky-500/15 px-3 py-2 text-xs font-medium text-sky-300 hover:bg-sky-500/25 disabled:opacity-40"
+                    >
+                      <ArrowUpCircle className="h-3.5 w-3.5" />
+                      {pushingUpdate ? 'Pushing...' : editingNode.update_pending ? 'Update Queued' : 'Push Update'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={deleteEditingNode}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-rose-500/15 px-3 py-2 text-xs font-medium text-rose-300 hover:bg-rose-500/25"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" /> Delete Node
+                    </button>
+                  </>
                 )}
               </div>
               <div className="flex items-center gap-2">

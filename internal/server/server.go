@@ -33,6 +33,7 @@ import (
 	"github.com/crocokyle/Squisharr/internal/scanner"
 	"github.com/crocokyle/Squisharr/internal/scheduler"
 	"github.com/crocokyle/Squisharr/internal/testmode"
+	"github.com/crocokyle/Squisharr/internal/version"
 	"github.com/crocokyle/Squisharr/internal/web"
 	"github.com/google/uuid"
 )
@@ -146,6 +147,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/auth/login", s.handleAuthLogin)
 	mux.HandleFunc("POST /api/auth/logout", s.handleAuthLogout)
 	mux.HandleFunc("GET /api/node-stream/{jobID}", s.handleNodeStream)
+	mux.HandleFunc("GET /api/node-update/{filename}", s.handleNodeUpdateDownload)
 
 	// Protected API routes
 	api := http.NewServeMux()
@@ -204,7 +206,7 @@ func (s *Server) Handler() http.Handler {
 	api.HandleFunc("PUT /api/nodes/{id}/cache-input", s.handleSetNodeCacheInput)
 	api.HandleFunc("PUT /api/nodes/{id}/name", s.handleRenameNode)
 	api.HandleFunc("DELETE /api/nodes/{id}", s.handleDeleteNode)
-	api.HandleFunc("POST /api/nodes/pairing-token", s.handlePairingToken)
+	api.HandleFunc("POST /api/nodes/{id}/update", s.handlePushNodeUpdate)
 	api.HandleFunc("GET /api/downloads", s.handleListDownloads)
 	api.HandleFunc("GET /api/downloads/{filename}", s.handleDownloadBinary)
 	api.HandleFunc("POST /api/profiler/run", s.handleRunProfiler)
@@ -252,6 +254,7 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status":       "ok",
+		"version":      version.Version,
 		"port":         s.cfg.Port,
 		"journal_mode": mode,
 		"encoder":      encName,
@@ -1400,10 +1403,14 @@ func (s *Server) localNodeDisplayName() string {
 func (s *Server) handleListNodes(w http.ResponseWriter, r *http.Request) {
 	counts := s.sched.GetWorkerCounts()
 	localNode := nodegrpc.RemoteNode{
-		NodeID:   "local",
-		Hostname: s.localNodeDisplayName(),
-		IsLocal:  true,
-		CPUCores: runtime.NumCPU(),
+		NodeID:       "local",
+		Hostname:     s.localNodeDisplayName(),
+		Version:      version.Version,
+		OS:           runtime.GOOS,
+		Arch:         runtime.GOARCH,
+		Incompatible: false,
+		IsLocal:      true,
+		CPUCores:     runtime.NumCPU(),
 		HasNVENC:   s.encoder != nil && s.encoder.Name() == "nvenc",
 		CacheDir:   s.sched.GetCacheDir(),
 		CacheInput: s.sched.GetCacheInput(),
@@ -1665,17 +1672,84 @@ func (s *Server) handleDeleteNode(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"status": "deleted"})
 }
 
-func (s *Server) handlePairingToken(w http.ResponseWriter, r *http.Request) {
+func (s *Server) handlePushNodeUpdate(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if id == "" || id == "local" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "cannot push update to local node"})
+		return
+	}
 	if s.hub == nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "node hub unavailable"})
 		return
 	}
-	tok, err := s.hub.GeneratePairingToken(15 * time.Minute)
-	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+	node, ok := s.hub.GetNode(id)
+	if !ok {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "node not found"})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"token": tok, "expires_in_sec": 900})
+	if !node.Online {
+		writeJSON(w, http.StatusConflict, map[string]string{"error": "node is offline"})
+		return
+	}
+	targetOS := node.OS
+	if targetOS == "" {
+		targetOS = "linux"
+	}
+	targetArch := node.Arch
+	if targetArch == "" {
+		targetArch = "amd64"
+	}
+	var filename string
+	for _, b := range downloadableBinaries {
+		if b.OS == targetOS && b.Arch == targetArch {
+			filename = b.Filename
+			break
+		}
+	}
+	if filename == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": fmt.Sprintf("no prebuilt node binary for %s/%s", targetOS, targetArch)})
+		return
+	}
+	if s.cfg.DownloadsDir == "" {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "downloads directory not configured"})
+		return
+	}
+	fullPath := filepath.Join(s.cfg.DownloadsDir, filename)
+	if _, err := os.Stat(fullPath); err != nil {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": fmt.Sprintf("binary %s is not available on server", filename)})
+		return
+	}
+	if err := s.hub.RequestNodeUpdate(id, filename); err != nil {
+		writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status":         "update_queued",
+		"node_id":        id,
+		"target_version": version.Version,
+		"filename":       filename,
+	})
+}
+
+func (s *Server) handleNodeUpdateDownload(w http.ResponseWriter, r *http.Request) {
+	filename := r.PathValue("filename")
+	allowed := false
+	for _, b := range downloadableBinaries {
+		if b.Filename == filename {
+			allowed = true
+			break
+		}
+	}
+	if !allowed || s.cfg.DownloadsDir == "" {
+		http.Error(w, "binary not found", http.StatusNotFound)
+		return
+	}
+	fullPath := filepath.Join(s.cfg.DownloadsDir, filename)
+	if _, err := os.Stat(fullPath); err != nil {
+		http.Error(w, "binary not built or unavailable", http.StatusNotFound)
+		return
+	}
+	http.ServeFile(w, r, fullPath)
 }
 
 var downloadableBinaries = []struct {
@@ -1716,8 +1790,9 @@ func (s *Server) handleListDownloads(w http.ResponseWriter, r *http.Request) {
 		out = append(out, entry)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"grpc_port": s.cfg.GRPCPort,
-		"binaries":  out,
+		"grpc_port":      s.cfg.GRPCPort,
+		"server_version": version.Version,
+		"binaries":       out,
 	})
 }
 
