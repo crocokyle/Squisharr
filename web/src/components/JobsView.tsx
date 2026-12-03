@@ -451,13 +451,6 @@ function JobTable({ tab, mode = 'live', refreshKey = 0, nodeFilter = 'all', onOp
                     <History className="h-3.5 w-3.5" />
                   </button>
                   {tab === 'active' && (
-                <td className="px-4 py-3 text-xs whitespace-nowrap">
-                  <span className="inline-flex items-center rounded-md border border-neutral-800 bg-black px-2 py-0.5 font-medium text-neutral-200">
-                    {job.stage || 'Running'}
-                  </span>
-                </td>
-              )}
-              {tab === 'active' && (
                     <button
                       onClick={(e) => handleCancel(e, job.id)}
                       className="inline-flex items-center rounded-md bg-rose-500/15 px-2 py-1 text-xs text-rose-300 hover:bg-rose-500/25"
