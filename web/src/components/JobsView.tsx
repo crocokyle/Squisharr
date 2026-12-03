@@ -64,17 +64,43 @@ function JobTable({ tab, mode = 'live', refreshKey = 0, onOpenHistory }: TablePr
           </tr>
         </thead>
         <tbody className="divide-y divide-neutral-800/60">
-          {jobs.map((job) => (
+          {jobs.map((job) => {
+            const workerRowClass =
+              tab === 'active'
+                ? job.worker_type === 'gpu'
+                  ? 'border-l-2 border-l-emerald-500 bg-emerald-500/[0.06] hover:bg-emerald-500/[0.12]'
+                  : job.worker_type === 'cpu'
+                    ? 'border-l-2 border-l-amber-500 bg-amber-500/[0.06] hover:bg-amber-500/[0.12]'
+                    : 'border-l-2 border-l-sky-500 bg-sky-500/[0.06] hover:bg-sky-500/[0.12]'
+                : 'hover:bg-neutral-900/60';
+
+            const workerBadgeClass =
+              job.worker_type === 'gpu'
+                ? 'bg-emerald-500/15 text-emerald-400'
+                : job.worker_type === 'cpu'
+                  ? 'bg-amber-500/15 text-amber-400'
+                  : 'bg-sky-500/15 text-sky-400';
+
+            const progressBarClass =
+              job.worker_type === 'gpu'
+                ? 'bg-emerald-500'
+                : job.worker_type === 'cpu'
+                  ? 'bg-amber-500'
+                  : 'bg-sky-500';
+
+            return (
             <tr
               key={job.id}
               onClick={() => onOpenHistory(job.file_id, job.file_path)}
-              className="cursor-pointer transition-colors hover:bg-neutral-900/60"
+              className={`cursor-pointer transition-colors ${workerRowClass}`}
             >
               <td className="max-w-xs truncate px-4 py-3 font-medium text-neutral-200" title={job.file_path}>
                 {job.file_path}
               </td>
-              <td className="px-4 py-3 font-mono text-xs text-neutral-400">
-                {job.worker_type.toUpperCase()}
+              <td className="px-4 py-3 font-mono text-xs">
+                <span className={`inline-block rounded-md px-2 py-0.5 font-semibold ${workerBadgeClass}`}>
+                  {job.worker_type.toUpperCase()}
+                </span>
               </td>
               {tab === 'active' && (
                 <td className="min-w-[180px] px-4 py-3">
@@ -86,7 +112,7 @@ function JobTable({ tab, mode = 'live', refreshKey = 0, onOpenHistory }: TablePr
                   </div>
                   <div className="h-2 w-full overflow-hidden rounded-full bg-neutral-800">
                     <div
-                      className="h-full rounded-full bg-sky-500 transition-all duration-300"
+                      className={`h-full rounded-full transition-all duration-300 ${progressBarClass}`}
                       style={{ width: `${Math.min(100, Math.max(2, job.progress_percent ?? 0))}%` }}
                     />
                   </div>
@@ -141,7 +167,8 @@ function JobTable({ tab, mode = 'live', refreshKey = 0, onOpenHistory }: TablePr
                 </div>
               </td>
             </tr>
-          ))}
+            );
+          })}
         </tbody>
       </table>
     </div>
