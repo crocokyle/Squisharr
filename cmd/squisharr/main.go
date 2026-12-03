@@ -2,14 +2,12 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
 	"net/http"
 	"os"
 	"os/signal"
-	"strconv"
 	"syscall"
 	"time"
 
@@ -18,7 +16,7 @@ import (
 	"github.com/crocokyle/Squisharr/internal/db"
 	"github.com/crocokyle/Squisharr/internal/logs"
 	"github.com/crocokyle/Squisharr/internal/scheduler"
-	"github.com/crocokyle/Squisharr/internal/web"
+	"github.com/crocokyle/Squisharr/internal/server"
 )
 
 func main() {
@@ -64,71 +62,10 @@ func main() {
 		log.Printf("Recovered %d interrupted running jobs on startup", recovered)
 	}
 
-	mux := http.NewServeMux()
-	mux.HandleFunc("GET /api/health", func(w http.ResponseWriter, r *http.Request) {
-		mode, _ := store.JournalMode()
-		writeJSON(w, http.StatusOK, map[string]any{
-			"status":       "ok",
-			"port":         cfg.Port,
-			"journal_mode": mode,
-			"encoder":      enc.Name(),
-		})
-	})
-
-	mux.HandleFunc("GET /api/libraries", func(w http.ResponseWriter, r *http.Request) {
-		libs, err := store.ListLibraries()
-		if err != nil {
-			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
-			return
-		}
-		writeJSON(w, http.StatusOK, libs)
-	})
-
-	mux.HandleFunc("GET /api/profiles", func(w http.ResponseWriter, r *http.Request) {
-		profs, err := store.ListProfiles()
-		if err != nil {
-			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
-			return
-		}
-		writeJSON(w, http.StatusOK, profs)
-	})
-
-	for statusPath, jobStatus := range map[string]db.JobStatus{
-		"queue":    db.JobStatusQueued,
-		"active":   db.JobStatusRunning,
-		"success":  db.JobStatusSuccess,
-		"failures": db.JobStatusFailed,
-	} {
-		st := jobStatus
-		mux.HandleFunc("GET /api/jobs/"+statusPath, func(w http.ResponseWriter, r *http.Request) {
-			jobs, err := store.ListJobsByStatus(st, 200)
-			if err != nil {
-				writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
-				return
-			}
-			writeJSON(w, http.StatusOK, jobs)
-		})
-	}
-
-	mux.HandleFunc("GET /api/files/{id}/history", func(w http.ResponseWriter, r *http.Request) {
-		fileID, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
-		if err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid file id"})
-			return
-		}
-		jobs, err := store.ListJobsForFile(fileID)
-		if err != nil {
-			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
-			return
-		}
-		writeJSON(w, http.StatusOK, jobs)
-	})
-
-	mux.Handle("/", web.Handler())
-
+	srvHandler := server.New(cfg, store, logStore, sched, enc).Handler()
 	srv := &http.Server{
 		Addr:              fmt.Sprintf(":%d", cfg.Port),
-		Handler:           mux,
+		Handler:           srvHandler,
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 
@@ -146,10 +83,4 @@ func main() {
 	if err := srv.Shutdown(shutdownCtx); err != nil {
 		log.Printf("graceful shutdown error: %v", err)
 	}
-}
-
-func writeJSON(w http.ResponseWriter, status int, payload any) {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(payload)
 }

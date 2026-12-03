@@ -1,0 +1,86 @@
+package server
+
+import (
+	"bytes"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"testing"
+
+	"github.com/crocokyle/Squisharr/internal/compiler"
+	"github.com/crocokyle/Squisharr/internal/config"
+	"github.com/crocokyle/Squisharr/internal/db"
+	"github.com/crocokyle/Squisharr/internal/logs"
+	"github.com/crocokyle/Squisharr/internal/scheduler"
+)
+
+func TestOptionalAuthAndFailuresStatusColumn(t *testing.T) {
+	cfg := config.Config{
+		Port:         8484,
+		ConfigDir:    t.TempDir(),
+		CacheDir:     t.TempDir(),
+		LogsDir:      t.TempDir(),
+		AuthEnabled:  true,
+		AuthUsername: "admin",
+		AuthPassword: "secret",
+	}
+	store, err := db.Open(filepath.Join(cfg.ConfigDir, "test.db"))
+	if err != nil {
+		t.Fatalf("db.Open: %v", err)
+	}
+	defer store.Close()
+
+	logStore, _ := logs.NewStore(cfg.LogsDir)
+	sched := scheduler.New(store, logStore, cfg, compiler.CPUProvider{}, "", "")
+	srv := New(cfg, store, logStore, sched, compiler.CPUProvider{})
+	handler := srv.Handler()
+
+	// Unauthenticated API request should be rejected when AuthEnabled=true.
+	req := httptest.NewRequest(http.MethodGet, "/api/jobs/failures", nil)
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 when unauthenticated, got %d", rec.Code)
+	}
+
+	// Login to obtain session cookie.
+	loginBody, _ := json.Marshal(map[string]string{"username": "admin", "password": "secret"})
+	loginReq := httptest.NewRequest(http.MethodPost, "/api/auth/login", bytes.NewReader(loginBody))
+	loginRec := httptest.NewRecorder()
+	handler.ServeHTTP(loginRec, loginReq)
+	if loginRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on login, got %d", loginRec.Code)
+	}
+	cookies := loginRec.Result().Cookies()
+	if len(cookies) == 0 {
+		t.Fatal("expected session cookie on login")
+	}
+
+	// Seed a failed guardrail job and verify FailureStatus is returned.
+	prof, _ := store.CreateProfile("P", `{}`)
+	lib, _ := store.CreateLibrary("L", []string{t.TempDir()}, prof.ID, true, false)
+	mf := &db.MediaFile{LibraryID: lib.ID, Path: "/media/big.mkv", SizeBytes: 1000, MtimeNS: 1, Status: db.FileStatusFailed}
+	_ = store.UpsertMediaFile(mf)
+	_ = store.CreateJob(&db.Job{
+		ID: "fail-1", FileID: mf.ID, LibraryID: lib.ID,
+		WorkerType: db.WorkerGPU, ProfileVersion: 1, Status: db.JobStatusFailed,
+		ErrorSummary: "rejected by size guardrail: output is 99.5% of original (max 98.0%)", OriginalSizeBytes: 1000,
+	})
+
+	failReq := httptest.NewRequest(http.MethodGet, "/api/jobs/failures", nil)
+	failReq.AddCookie(cookies[0])
+	failRec := httptest.NewRecorder()
+	handler.ServeHTTP(failRec, failReq)
+	if failRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on failures, got %d", failRec.Code)
+	}
+
+	var failures []db.EnrichedJob
+	if err := json.Unmarshal(failRec.Body.Bytes(), &failures); err != nil {
+		t.Fatalf("unmarshal failures: %v", err)
+	}
+	if len(failures) != 1 || failures[0].FailureStatus != "Rejected: output not smaller than original" {
+		t.Fatalf("unexpected failure status: %+v", failures)
+	}
+}

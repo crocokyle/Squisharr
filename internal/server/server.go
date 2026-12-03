@@ -1,0 +1,544 @@
+package server
+
+import (
+	"context"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"strconv"
+	"sync"
+	"time"
+
+	"github.com/crocokyle/Squisharr/internal/compiler"
+	"github.com/crocokyle/Squisharr/internal/config"
+	"github.com/crocokyle/Squisharr/internal/db"
+	"github.com/crocokyle/Squisharr/internal/logs"
+	"github.com/crocokyle/Squisharr/internal/scanner"
+	"github.com/crocokyle/Squisharr/internal/scheduler"
+	"github.com/crocokyle/Squisharr/internal/web"
+	"github.com/google/uuid"
+)
+
+const sessionCookieName = "squisharr_session"
+
+// Server exposes the HTTP API, SSE stream, optional auth, and embedded React UI.
+type Server struct {
+	cfg      config.Config
+	store    *db.DB
+	logStore *logs.Store
+	sched    *scheduler.Scheduler
+	encoder  compiler.EncoderProvider
+
+	authMu       sync.RWMutex
+	authEnabled  bool
+	authUsername string
+	authPassword string
+	sessionKey   []byte
+}
+
+// New constructs a Server with all API routes and embedded SPA handler.
+func New(cfg config.Config, store *db.DB, logStore *logs.Store, sched *scheduler.Scheduler, encoder compiler.EncoderProvider) *Server {
+	key := make([]byte, 32)
+	_, _ = rand.Read(key)
+	return &Server{
+		cfg:          cfg,
+		store:        store,
+		logStore:     logStore,
+		sched:        sched,
+		encoder:      encoder,
+		authEnabled:  cfg.AuthEnabled,
+		authUsername: cfg.AuthUsername,
+		authPassword: cfg.AuthPassword,
+		sessionKey:   key,
+	}
+}
+
+// Handler returns the root http.Handler with auth middleware.
+func (s *Server) Handler() http.Handler {
+	mux := http.NewServeMux()
+
+	mux.HandleFunc("GET /api/health", s.handleHealth)
+	mux.HandleFunc("GET /api/auth/status", s.handleAuthStatus)
+	mux.HandleFunc("POST /api/auth/login", s.handleAuthLogin)
+	mux.HandleFunc("POST /api/auth/logout", s.handleAuthLogout)
+
+	// Protected API routes
+	api := http.NewServeMux()
+	api.HandleFunc("GET /api/profiles", s.handleListProfiles)
+	api.HandleFunc("POST /api/profiles", s.handleCreateProfile)
+	api.HandleFunc("PUT /api/profiles/{id}", s.handleUpdateProfile)
+	api.HandleFunc("DELETE /api/profiles/{id}", s.handleDeleteProfile)
+
+	api.HandleFunc("GET /api/libraries", s.handleListLibraries)
+	api.HandleFunc("POST /api/libraries", s.handleCreateLibrary)
+	api.HandleFunc("PUT /api/libraries/{id}", s.handleUpdateLibrary)
+	api.HandleFunc("DELETE /api/libraries/{id}", s.handleDeleteLibrary)
+	api.HandleFunc("POST /api/libraries/{id}/scan", s.handleScanLibrary)
+
+	api.HandleFunc("GET /api/workers", s.handleGetWorkers)
+	api.HandleFunc("PUT /api/workers", s.handleSetWorkers)
+	api.HandleFunc("GET /api/dashboard/stats", s.handleDashboardStats)
+
+	api.HandleFunc("GET /api/jobs/queue", s.handleJobsByStatus(db.JobStatusQueued))
+	api.HandleFunc("GET /api/jobs/active", s.handleJobsByStatus(db.JobStatusRunning))
+	api.HandleFunc("GET /api/jobs/success", s.handleJobsByStatus(db.JobStatusSuccess))
+	api.HandleFunc("GET /api/jobs/failures", s.handleJobsByStatus(db.JobStatusFailed))
+	api.HandleFunc("POST /api/jobs/{id}/retry", s.handleRetryJob)
+	api.HandleFunc("POST /api/jobs/{id}/ignore", s.handleIgnoreJob)
+	api.HandleFunc("GET /api/jobs/{id}/log", s.handleGetJobLog)
+	api.HandleFunc("GET /api/files/{id}/history", s.handleFileHistory)
+
+	api.HandleFunc("GET /api/settings", s.handleGetSettings)
+	api.HandleFunc("PUT /api/settings", s.handleUpdateSettings)
+	api.HandleFunc("GET /api/events", s.handleSSE)
+
+	mux.Handle("/api/", s.requireAuth(api))
+	mux.Handle("/", web.Handler())
+	return mux
+}
+
+func (s *Server) requireAuth(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		s.authMu.RLock()
+		enabled := s.authEnabled
+		s.authMu.RUnlock()
+
+		if !enabled || s.isAuthenticated(r) {
+			next.ServeHTTP(w, r)
+			return
+		}
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "authentication required"})
+	})
+}
+
+func (s *Server) isAuthenticated(r *http.Request) bool {
+	c, err := r.Cookie(sessionCookieName)
+	if err != nil || c.Value == "" {
+		return false
+	}
+	expected := s.signToken(s.authUsername)
+	return hmac.Equal([]byte(c.Value), []byte(expected))
+}
+
+func (s *Server) signToken(username string) string {
+	mac := hmac.New(sha256.New, s.sessionKey)
+	mac.Write([]byte(username))
+	return hex.EncodeToString(mac.Sum(nil))
+}
+
+func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
+	mode, _ := s.store.JournalMode()
+	encName := "cpu"
+	if s.encoder != nil {
+		encName = s.encoder.Name()
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status":       "ok",
+		"port":         s.cfg.Port,
+		"journal_mode": mode,
+		"encoder":      encName,
+	})
+}
+
+func (s *Server) handleAuthStatus(w http.ResponseWriter, r *http.Request) {
+	s.authMu.RLock()
+	enabled := s.authEnabled
+	user := s.authUsername
+	s.authMu.RUnlock()
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"enabled":       enabled,
+		"authenticated": !enabled || s.isAuthenticated(r),
+		"username":      user,
+	})
+}
+
+func (s *Server) handleAuthLogin(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Username string `json:"username"`
+		Password string `json:"password"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json"})
+		return
+	}
+
+	s.authMu.RLock()
+	wantUser := s.authUsername
+	wantPass := s.authPassword
+	s.authMu.RUnlock()
+
+	userOK := subtle.ConstantTimeCompare([]byte(req.Username), []byte(wantUser)) == 1
+	passOK := subtle.ConstantTimeCompare([]byte(req.Password), []byte(wantPass)) == 1
+	if !userOK || !passOK {
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "invalid credentials"})
+		return
+	}
+
+	http.SetCookie(w, &http.Cookie{
+		Name:     sessionCookieName,
+		Value:    s.signToken(wantUser),
+		Path:     "/",
+		HttpOnly: true,
+		SameSite: http.SameSiteLaxMode,
+		MaxAge:   86400 * 7,
+	})
+	writeJSON(w, http.StatusOK, map[string]any{"authenticated": true, "username": wantUser})
+}
+
+func (s *Server) handleAuthLogout(w http.ResponseWriter, r *http.Request) {
+	http.SetCookie(w, &http.Cookie{
+		Name:     sessionCookieName,
+		Value:    "",
+		Path:     "/",
+		HttpOnly: true,
+		MaxAge:   -1,
+	})
+	writeJSON(w, http.StatusOK, map[string]any{"authenticated": false})
+}
+
+func (s *Server) handleListProfiles(w http.ResponseWriter, r *http.Request) {
+	profs, err := s.store.ListProfiles()
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	if profs == nil {
+		profs = []db.TargetProfile{}
+	}
+	writeJSON(w, http.StatusOK, profs)
+}
+
+func (s *Server) handleCreateProfile(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Name       string `json:"name"`
+		ConfigJSON string `json:"config_json"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Name == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "name and config_json required"})
+		return
+	}
+	if req.ConfigJSON == "" {
+		req.ConfigJSON = "{}"
+	}
+	prof, err := s.store.CreateProfile(req.Name, req.ConfigJSON)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusCreated, prof)
+}
+
+func (s *Server) handleUpdateProfile(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid id"})
+		return
+	}
+	var req struct {
+		Name       string `json:"name"`
+		ConfigJSON string `json:"config_json"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json"})
+		return
+	}
+	prof, err := s.store.UpdateProfile(id, req.Name, req.ConfigJSON)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, prof)
+}
+
+func (s *Server) handleDeleteProfile(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid id"})
+		return
+	}
+	if err := s.store.DeleteProfile(id); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "deleted"})
+}
+
+func (s *Server) handleListLibraries(w http.ResponseWriter, r *http.Request) {
+	libs, err := s.store.ListLibraries()
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	if libs == nil {
+		libs = []db.Library{}
+	}
+	writeJSON(w, http.StatusOK, libs)
+}
+
+func (s *Server) handleCreateLibrary(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Name               string   `json:"name"`
+		Paths              []string `json:"paths"`
+		Enabled            bool     `json:"enabled"`
+		ProfileID          int64    `json:"profile_id"`
+		AutoDeleteFailures bool     `json:"auto_delete_failures"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Name == "" || len(req.Paths) == 0 {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "name, paths, and profile_id required"})
+		return
+	}
+	lib, err := s.store.CreateLibrary(req.Name, req.Paths, req.ProfileID, req.Enabled, req.AutoDeleteFailures)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusCreated, lib)
+}
+
+func (s *Server) handleUpdateLibrary(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid id"})
+		return
+	}
+	var req db.Library
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json"})
+		return
+	}
+	req.ID = id
+	if err := s.store.UpdateLibrary(&req); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, req)
+}
+
+func (s *Server) handleDeleteLibrary(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid id"})
+		return
+	}
+	if err := s.store.DeleteLibrary(id); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "deleted"})
+}
+
+func (s *Server) handleScanLibrary(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid id"})
+		return
+	}
+	lib, err := s.store.GetLibrary(id)
+	if err != nil {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "library not found"})
+		return
+	}
+	stats, err := scanner.ScanLibrary(r.Context(), s.store, *lib, "ffprobe")
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	queued, err := s.sched.EnqueueLibrary(*lib)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"scan":   stats,
+		"queued": queued,
+	})
+}
+
+func (s *Server) handleGetWorkers(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, s.sched.GetWorkerCounts())
+}
+
+func (s *Server) handleSetWorkers(w http.ResponseWriter, r *http.Request) {
+	var counts scheduler.WorkerCounts
+	if err := json.NewDecoder(r.Body).Decode(&counts); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json"})
+		return
+	}
+	s.sched.SetWorkerCounts(counts)
+	writeJSON(w, http.StatusOK, s.sched.GetWorkerCounts())
+}
+
+func (s *Server) handleDashboardStats(w http.ResponseWriter, r *http.Request) {
+	granularity := r.URL.Query().Get("granularity")
+	if granularity == "" {
+		granularity = "daily"
+	}
+	series, err := s.store.GetThroughputStats(granularity)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	if series == nil {
+		series = []db.ThroughputPoint{}
+	}
+	buckets, etaSec, err := s.store.GetQueueETA()
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"throughput":        series,
+		"queue_buckets":     buckets,
+		"estimated_eta_sec": etaSec,
+		"workers":           s.sched.GetWorkerCounts(),
+	})
+}
+
+func (s *Server) handleJobsByStatus(status db.JobStatus) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		jobs, err := s.store.ListEnrichedJobsByStatus(status, 200)
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			return
+		}
+		if jobs == nil {
+			jobs = []db.EnrichedJob{}
+		}
+		writeJSON(w, http.StatusOK, jobs)
+	}
+}
+
+func (s *Server) handleRetryJob(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if err := s.store.RetryJob(id, uuid.NewString()); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "requeued"})
+}
+
+func (s *Server) handleIgnoreJob(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if err := s.store.IgnoreJobFile(id); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "ignored"})
+}
+
+func (s *Server) handleGetJobLog(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if s.logStore == nil {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "log store unavailable"})
+		return
+	}
+	content, err := s.logStore.ReadJobLog(fmt.Sprintf("%s.log.gz", id))
+	if err != nil {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "log not found"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"job_id": id, "log": content})
+}
+
+func (s *Server) handleFileHistory(w http.ResponseWriter, r *http.Request) {
+	fileID, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid file id"})
+		return
+	}
+	jobs, err := s.store.ListJobsForFile(fileID)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	if jobs == nil {
+		jobs = []db.Job{}
+	}
+	writeJSON(w, http.StatusOK, jobs)
+}
+
+func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
+	s.authMu.RLock()
+	authEnabled := s.authEnabled
+	authUser := s.authUsername
+	s.authMu.RUnlock()
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"auth_enabled":            authEnabled,
+		"auth_username":           authUser,
+		"log_retention_max_bytes": s.cfg.LogRetentionMaxBytes,
+		"log_retention_max_jobs":  s.cfg.LogRetentionMaxJobs,
+		"log_retention_max_days":  s.cfg.LogRetentionMaxDays,
+	})
+}
+
+func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		AuthEnabled  *bool  `json:"auth_enabled"`
+		AuthUsername string `json:"auth_username"`
+		AuthPassword string `json:"auth_password"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json"})
+		return
+	}
+	s.authMu.Lock()
+	if req.AuthEnabled != nil {
+		s.authEnabled = *req.AuthEnabled
+	}
+	if req.AuthUsername != "" {
+		s.authUsername = req.AuthUsername
+	}
+	if req.AuthPassword != "" {
+		s.authPassword = req.AuthPassword
+	}
+	s.authMu.Unlock()
+
+	s.handleGetSettings(w, r)
+}
+
+func (s *Server) handleSSE(w http.ResponseWriter, r *http.Request) {
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		http.Error(w, "streaming unsupported", http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("Connection", "keep-alive")
+
+	sendSnapshot := func(ctx context.Context) {
+		active, _ := s.store.ListEnrichedJobsByStatus(db.JobStatusRunning, 50)
+		payload, _ := json.Marshal(map[string]any{
+			"workers": s.sched.GetWorkerCounts(),
+			"active":  active,
+		})
+		_, _ = fmt.Fprintf(w, "event: snapshot\ndata: %s\n\n", payload)
+		flusher.Flush()
+	}
+
+	sendSnapshot(r.Context())
+	ticker := time.NewTicker(2 * time.Second)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-r.Context().Done():
+			return
+		case <-ticker.C:
+			sendSnapshot(r.Context())
+		}
+	}
+}
+
+func writeJSON(w http.ResponseWriter, status int, payload any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(payload)
+}

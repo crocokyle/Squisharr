@@ -492,6 +492,279 @@ func (d *DB) MarkRunningJobsInterrupted() (int64, error) {
 	return res.RowsAffected()
 }
 
+// UpdateProfile updates a TargetProfile and increments its version.
+func (d *DB) UpdateProfile(id int64, name, configJSON string) (*TargetProfile, error) {
+	now := time.Now().UTC()
+	_, err := d.sql.Exec(
+		`UPDATE target_profiles SET name = ?, config_json = ?, version = version + 1, updated_at = ? WHERE id = ?`,
+		name, configJSON, now, id,
+	)
+	if err != nil {
+		return nil, err
+	}
+	return d.GetProfile(id)
+}
+
+// DeleteProfile deletes a TargetProfile by ID.
+func (d *DB) DeleteProfile(id int64) error {
+	_, err := d.sql.Exec(`DELETE FROM target_profiles WHERE id = ?`, id)
+	return err
+}
+
+// EnrichedJob extends Job with the media file's path and user-friendly failure status.
+type EnrichedJob struct {
+	Job
+	FilePath      string `json:"file_path"`
+	FailureStatus string `json:"failure_status,omitempty"`
+}
+
+// ListEnrichedJobsByStatus returns jobs with file paths for Queue, Active, Success, and Failures UI lists.
+func (d *DB) ListEnrichedJobsByStatus(status JobStatus, limit int) ([]EnrichedJob, error) {
+	if limit <= 0 {
+		limit = 200
+	}
+	rows, err := d.sql.Query(
+		`SELECT j.id, j.file_id, j.library_id, j.node_id, j.worker_type, j.profile_version,
+			j.task_diff_json, j.ffmpeg_command, j.status, j.exit_code, j.error_summary,
+			j.original_size_bytes, j.output_size_bytes, j.verification_json, j.log_path, j.log_size_bytes,
+			j.queued_at, j.started_at, j.finished_at, j.duration_ms, m.path
+		FROM jobs j
+		JOIN media_files m ON m.id = j.file_id
+		WHERE j.status = ?
+		ORDER BY j.queued_at DESC, j.rowid DESC
+		LIMIT ?`,
+		string(status), limit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []EnrichedJob
+	for rows.Next() {
+		var ej EnrichedJob
+		var workerType, st string
+		var exitCode, outSize sql.NullInt64
+		var startedAt, finishedAt sql.NullTime
+		if err := rows.Scan(
+			&ej.ID, &ej.FileID, &ej.LibraryID, &ej.NodeID, &workerType, &ej.ProfileVersion,
+			&ej.TaskDiffJSON, &ej.FFmpegCommand, &st, &exitCode, &ej.ErrorSummary,
+			&ej.OriginalSizeBytes, &outSize, &ej.VerificationJSON, &ej.LogPath, &ej.LogSizeBytes,
+			&ej.QueuedAt, &startedAt, &finishedAt, &ej.DurationMS, &ej.FilePath,
+		); err != nil {
+			return nil, err
+		}
+		ej.WorkerType = WorkerType(workerType)
+		ej.Status = JobStatus(st)
+		if exitCode.Valid {
+			v := int(exitCode.Int64)
+			ej.ExitCode = &v
+		}
+		if outSize.Valid {
+			v := outSize.Int64
+			ej.OutputSizeBytes = &v
+		}
+		if startedAt.Valid {
+			t := startedAt.Time
+			ej.StartedAt = &t
+		}
+		if finishedAt.Valid {
+			t := finishedAt.Time
+			ej.FinishedAt = &t
+		}
+		if ej.Status == JobStatusFailed {
+			ej.FailureStatus = FriendlyFailureStatus(ej.ErrorSummary, ej.ExitCode)
+		}
+		out = append(out, ej)
+	}
+	return out, rows.Err()
+}
+
+// FriendlyFailureStatus maps raw error summaries/exit codes to a concise user-friendly Status column value.
+func FriendlyFailureStatus(errSummary string, exitCode *int) string {
+	switch {
+	case errSummary == "":
+		if exitCode != nil && *exitCode != 0 {
+			return fmt.Sprintf("FFmpeg exited with code %d", *exitCode)
+		}
+		return "Transcode failed"
+	case len(errSummary) > 0 && containsAny(errSummary, "size guardrail"):
+		return "Rejected: output not smaller than original"
+	case containsAny(errSummary, "duration mismatch"):
+		return "Verification failed: duration mismatch (> 1%)"
+	case containsAny(errSummary, "zero streams", "output file is empty"):
+		return "Verification failed: invalid or empty output"
+	case containsAny(errSummary, "interrupted by server restart"):
+		return "Interrupted by server restart"
+	default:
+		return errSummary
+	}
+}
+
+func containsAny(s string, subs ...string) bool {
+	for _, sub := range subs {
+		if len(sub) > 0 && len(s) >= len(sub) {
+			for i := 0; i <= len(s)-len(sub); i++ {
+				if s[i:i+len(sub)] == sub {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+// RetryJob resets a failed job's file to pending/queued by creating a new queued job for it.
+func (d *DB) RetryJob(jobID string, newJobID string) error {
+	var fileID, libID, origSize int64
+	var nodeID, workerType, taskDiff, cmd string
+	var profVer int
+	err := d.sql.QueryRow(
+		`SELECT file_id, library_id, node_id, worker_type, profile_version, task_diff_json, ffmpeg_command, original_size_bytes
+		 FROM jobs WHERE id = ?`, jobID,
+	).Scan(&fileID, &libID, &nodeID, &workerType, &profVer, &taskDiff, &cmd, &origSize)
+	if err != nil {
+		return err
+	}
+	now := time.Now().UTC()
+	if err := d.CreateJob(&Job{
+		ID:                newJobID,
+		FileID:            fileID,
+		LibraryID:         libID,
+		NodeID:            nodeID,
+		WorkerType:        WorkerType(workerType),
+		ProfileVersion:    profVer,
+		TaskDiffJSON:      taskDiff,
+		FFmpegCommand:     cmd,
+		Status:            JobStatusQueued,
+		OriginalSizeBytes: origSize,
+		QueuedAt:          now,
+	}); err != nil {
+		return err
+	}
+	return d.UpdateMediaFileStatus(fileID, FileStatusQueued, "")
+}
+
+// IgnoreJobFile marks the file associated with jobID as ignored for its current size/mtime/profile version.
+func (d *DB) IgnoreJobFile(jobID string) error {
+	now := time.Now().UTC()
+	_, err := d.sql.Exec(
+		`UPDATE media_files SET
+			status = ?,
+			ignored_profile_version = COALESCE((SELECT profile_version FROM jobs WHERE id = ?), 0),
+			ignored_size_bytes = size_bytes,
+			ignored_mtime_ns = mtime_ns,
+			updated_at = ?
+		 WHERE id = (SELECT file_id FROM jobs WHERE id = ?)`,
+		string(FileStatusIgnored), jobID, now, jobID,
+	)
+	return err
+}
+
+// ThroughputPoint represents one time bucket on the Dashboard Throughput Graph.
+type ThroughputPoint struct {
+	Bucket     string  `json:"bucket"`
+	Count      int     `json:"count"`
+	SavedBytes int64   `json:"saved_bytes"`
+	SavedGB    float64 `json:"saved_gb"`
+}
+
+// GetThroughputStats aggregates completed transcodes by hour, day, or week.
+func (d *DB) GetThroughputStats(granularity string) ([]ThroughputPoint, error) {
+	fmtStr := "%Y-%m-%d"
+	switch granularity {
+	case "hourly":
+		fmtStr = "%Y-%m-%d %H:00"
+	case "weekly":
+		fmtStr = "%Y-W%W"
+	}
+	rows, err := d.sql.Query(
+		`SELECT strftime(?, finished_at) AS bucket,
+			COUNT(*) AS cnt,
+			COALESCE(SUM(original_size_bytes - COALESCE(output_size_bytes, original_size_bytes)), 0) AS saved
+		 FROM jobs
+		 WHERE status = 'success' AND finished_at IS NOT NULL
+		 GROUP BY bucket
+		 ORDER BY bucket ASC
+		 LIMIT 60`, fmtStr,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []ThroughputPoint
+	for rows.Next() {
+		var p ThroughputPoint
+		if err := rows.Scan(&p.Bucket, &p.Count, &p.SavedBytes); err != nil {
+			return nil, err
+		}
+		p.SavedGB = float64(p.SavedBytes) / (1024 * 1024 * 1024)
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
+// QueueBucketStats holds remaining bytes and rolling average throughput per worker type for ETA calculation.
+type QueueBucketStats struct {
+	WorkerType      WorkerType `json:"worker_type"`
+	QueuedCount     int        `json:"queued_count"`
+	QueuedBytes     int64      `json:"queued_bytes"`
+	AvgBytesPerSec  float64    `json:"avg_bytes_per_sec"`
+	EstimatedSecETA float64    `json:"estimated_sec_eta"`
+}
+
+// GetQueueETA computes dynamic per-worker-type backlog ETA from rolling average throughput.
+func (d *DB) GetQueueETA() ([]QueueBucketStats, float64, error) {
+	buckets := []WorkerType{WorkerGPU, WorkerCPU, WorkerIO}
+	out := make([]QueueBucketStats, 0, len(buckets))
+	var maxETA float64
+
+	for _, wt := range buckets {
+		var qCount int
+		var qBytes int64
+		_ = d.sql.QueryRow(
+			`SELECT COUNT(*), COALESCE(SUM(original_size_bytes), 0) FROM jobs WHERE status = 'queued' AND worker_type = ?`,
+			string(wt),
+		).Scan(&qCount, &qBytes)
+
+		var avgBps sql.NullFloat64
+		_ = d.sql.QueryRow(
+			`SELECT AVG(CAST(original_size_bytes AS REAL) / (CAST(duration_ms AS REAL) / 1000.0))
+			 FROM (SELECT original_size_bytes, duration_ms FROM jobs WHERE status = 'success' AND worker_type = ? AND duration_ms > 0 ORDER BY finished_at DESC LIMIT 25)`,
+			string(wt),
+		).Scan(&avgBps)
+
+		bps := avgBps.Float64
+		if bps <= 0 {
+			// Sensible fallback baseline before first completed job.
+			switch wt {
+			case WorkerGPU:
+				bps = 25 * 1024 * 1024
+			case WorkerCPU:
+				bps = 5 * 1024 * 1024
+			default:
+				bps = 80 * 1024 * 1024
+			}
+		}
+
+		var eta float64
+		if qBytes > 0 {
+			eta = float64(qBytes) / bps
+		}
+		if eta > maxETA {
+			maxETA = eta
+		}
+		out = append(out, QueueBucketStats{
+			WorkerType:      wt,
+			QueuedCount:     qCount,
+			QueuedBytes:     qBytes,
+			AvgBytesPerSec:  bps,
+			EstimatedSecETA: eta,
+		})
+	}
+	return out, maxETA, nil
+}
+
 func scanJobs(rows *sql.Rows) ([]Job, error) {
 	var out []Job
 	for rows.Next() {

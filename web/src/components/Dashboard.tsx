@@ -1,0 +1,142 @@
+import { useEffect, useState } from 'react';
+import {
+  ResponsiveContainer,
+  LineChart,
+  Line,
+  XAxis,
+  YAxis,
+  Tooltip,
+  CartesianGrid,
+} from 'recharts';
+import { Cpu, HardDrive, Zap, Minus, Plus, Clock } from 'lucide-react';
+import { api, DashboardStats, formatBytes, formatDurationSec, WorkerCounts } from '../api';
+
+export function Dashboard() {
+  const [granularity, setGranularity] = useState<'hourly' | 'daily' | 'weekly'>('daily');
+  const [showSavedGB, setShowSavedGB] = useState(true);
+  const [stats, setStats] = useState<DashboardStats | null>(null);
+
+  const load = () => {
+    api.dashboardStats(granularity).then(setStats).catch(() => {});
+  };
+
+  useEffect(() => {
+    load();
+  }, [granularity]);
+
+  const adjustWorker = async (key: keyof WorkerCounts, delta: number) => {
+    if (!stats) return;
+    const next: WorkerCounts = {
+      ...stats.workers,
+      [key]: Math.max(0, stats.workers[key] + delta),
+    };
+    const updated = await api.setWorkers(next);
+    setStats({ ...stats, workers: updated });
+  };
+
+  const totalQueued = stats?.queue_buckets.reduce((acc, b) => acc + b.queued_count, 0) ?? 0;
+
+  return (
+    <div className="space-y-6">
+      <div className="grid gap-4 md:grid-cols-4">
+        <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-4">
+          <div className="flex items-center gap-2 text-xs font-medium uppercase text-slate-400">
+            <Clock className="h-4 w-4 text-sky-400" /> Global Queue ETA
+          </div>
+          <div className="mt-2 text-2xl font-bold text-white">
+            {stats ? formatDurationSec(stats.estimated_eta_sec) : '—'}
+          </div>
+          <div className="mt-1 text-xs text-slate-500">{totalQueued} queued files</div>
+        </div>
+
+        {([
+          { key: 'gpu', label: 'GPU Workers', icon: Zap, color: 'text-emerald-400' },
+          { key: 'cpu', label: 'CPU Workers', icon: Cpu, color: 'text-amber-400' },
+          { key: 'io', label: 'I/O Workers', icon: HardDrive, color: 'text-sky-400' },
+        ] as const).map(({ key, label, icon: Icon, color }) => {
+          const bucket = stats?.queue_buckets.find((b) => b.worker_type === key);
+          return (
+            <div key={key} className="rounded-xl border border-slate-800 bg-slate-900/60 p-4">
+              <div className="flex items-center justify-between">
+                <span className="flex items-center gap-2 text-xs font-medium uppercase text-slate-400">
+                  <Icon className={`h-4 w-4 ${color}`} /> {label}
+                </span>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    onClick={() => adjustWorker(key, -1)}
+                    className="rounded-md border border-slate-700 bg-slate-800 p-1 text-slate-300 hover:bg-slate-700"
+                  >
+                    <Minus className="h-3.5 w-3.5" />
+                  </button>
+                  <span className="w-6 text-center font-mono text-sm font-semibold text-white">
+                    {stats?.workers[key] ?? 0}
+                  </span>
+                  <button
+                    onClick={() => adjustWorker(key, 1)}
+                    className="rounded-md border border-slate-700 bg-slate-800 p-1 text-slate-300 hover:bg-slate-700"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              </div>
+              <div className="mt-2 text-xs text-slate-400">
+                Backlog: {bucket?.queued_count ?? 0} ({formatBytes(bucket?.queued_bytes)})
+              </div>
+            </div>
+          );
+        })}
+      </div>
+
+      <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-5">
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="text-base font-semibold text-white">Transcode Throughput</h2>
+            <p className="text-xs text-slate-400">Completed files and storage space saved over time</p>
+          </div>
+          <div className="flex items-center gap-3">
+            <label className="flex items-center gap-2 text-xs text-slate-300">
+              <input
+                type="checkbox"
+                checked={showSavedGB}
+                onChange={(e) => setShowSavedGB(e.target.checked)}
+                className="rounded border-slate-700 bg-slate-800"
+              />
+              Overlay Space Saved (GB)
+            </label>
+            <div className="inline-flex rounded-lg border border-slate-800 bg-slate-950 p-0.5 text-xs">
+              {(['hourly', 'daily', 'weekly'] as const).map((g) => (
+                <button
+                  key={g}
+                  onClick={() => setGranularity(g)}
+                  className={`rounded-md px-2.5 py-1 capitalize ${
+                    granularity === g ? 'bg-sky-500/20 text-sky-300' : 'text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  {g}
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+
+        <div className="h-64 w-full">
+          <ResponsiveContainer width="100%" height="100%">
+            <LineChart data={stats?.throughput ?? []}>
+              <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" />
+              <XAxis dataKey="bucket" stroke="#64748b" fontSize={12} />
+              <YAxis yAxisId="left" stroke="#38bdf8" fontSize={12} />
+              {showSavedGB && <YAxis yAxisId="right" orientation="right" stroke="#34d399" fontSize={12} />}
+              <Tooltip
+                contentStyle={{ backgroundColor: '#0f172a', borderColor: '#334155', fontSize: '12px' }}
+              />
+              <Line yAxisId="left" type="monotone" dataKey="count" name="Transcodes" stroke="#38bdf8" strokeWidth={2} dot={false} />
+              {showSavedGB && (
+                <Line yAxisId="right" type="monotone" dataKey="saved_gb" name="Saved (GB)" stroke="#34d399" strokeWidth={2} dot={false} />
+              )}
+            </LineChart>
+          </ResponsiveContainer>
+        </div>
+      </div>
+    </div>
+  );
+}

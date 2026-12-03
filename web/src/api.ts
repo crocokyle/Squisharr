@@ -1,0 +1,135 @@
+export interface AuthStatus {
+  enabled: boolean;
+  authenticated: boolean;
+  username: string;
+}
+
+export interface WorkerCounts {
+  gpu: number;
+  cpu: number;
+  io: number;
+}
+
+export interface Job {
+  id: string;
+  file_id: number;
+  library_id: number;
+  node_id: string;
+  worker_type: 'gpu' | 'cpu' | 'io';
+  profile_version: number;
+  task_diff_json: string;
+  ffmpeg_command: string;
+  status: 'queued' | 'running' | 'success' | 'failed' | 'skipped';
+  exit_code?: number;
+  error_summary?: string;
+  original_size_bytes: number;
+  output_size_bytes?: number;
+  verification_json?: string;
+  log_path?: string;
+  log_size_bytes: number;
+  queued_at: string;
+  started_at?: string;
+  finished_at?: string;
+  duration_ms: number;
+}
+
+export interface EnrichedJob extends Job {
+  file_path: string;
+  failure_status?: string;
+}
+
+export interface Library {
+  id: number;
+  name: string;
+  paths: string[];
+  enabled: boolean;
+  profile_id: number;
+  auto_delete_failures: boolean;
+}
+
+export interface TargetProfile {
+  id: number;
+  name: string;
+  version: number;
+  config_json: string;
+}
+
+export interface ThroughputPoint {
+  bucket: string;
+  count: number;
+  saved_bytes: number;
+  saved_gb: number;
+}
+
+export interface QueueBucketStats {
+  worker_type: 'gpu' | 'cpu' | 'io';
+  queued_count: number;
+  queued_bytes: number;
+  avg_bytes_per_sec: number;
+  estimated_sec_eta: number;
+}
+
+export interface DashboardStats {
+  throughput: ThroughputPoint[];
+  queue_buckets: QueueBucketStats[];
+  estimated_eta_sec: number;
+  workers: WorkerCounts;
+}
+
+async function req<T>(url: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(url, {
+    headers: { 'Content-Type': 'application/json', ...(init?.headers || {}) },
+    ...init,
+  });
+  if (!res.ok) {
+    const body = await res.json().catch(() => ({}));
+    throw new Error(body.error || `HTTP ${res.status}`);
+  }
+  return res.json() as Promise<T>;
+}
+
+export const api = {
+  authStatus: () => req<AuthStatus>('/api/auth/status'),
+  login: (username: string, password: string) =>
+    req<{ authenticated: boolean }>('/api/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({ username, password }),
+    }),
+  logout: () => req('/api/auth/logout', { method: 'POST' }),
+  dashboardStats: (granularity: string) =>
+    req<DashboardStats>(`/api/dashboard/stats?granularity=${encodeURIComponent(granularity)}`),
+  setWorkers: (counts: WorkerCounts) =>
+    req<WorkerCounts>('/api/workers', { method: 'PUT', body: JSON.stringify(counts) }),
+  jobsByTab: (tab: 'queue' | 'active' | 'success' | 'failures') =>
+    req<EnrichedJob[]>(`/api/jobs/${tab}`),
+  retryJob: (id: string) => req(`/api/jobs/${id}/retry`, { method: 'POST' }),
+  ignoreJob: (id: string) => req(`/api/jobs/${id}/ignore`, { method: 'POST' }),
+  fileHistory: (fileId: number) => req<Job[]>(`/api/files/${fileId}/history`),
+  jobLog: (jobId: string) => req<{ job_id: string; log: string }>(`/api/jobs/${jobId}/log`),
+  listProfiles: () => req<TargetProfile[]>('/api/profiles'),
+  createProfile: (name: string, config_json: string) =>
+    req<TargetProfile>('/api/profiles', { method: 'POST', body: JSON.stringify({ name, config_json }) }),
+  listLibraries: () => req<Library[]>('/api/libraries'),
+  createLibrary: (lib: Omit<Library, 'id'>) =>
+    req<Library>('/api/libraries', { method: 'POST', body: JSON.stringify(lib) }),
+  updateLibrary: (lib: Library) =>
+    req<Library>(`/api/libraries/${lib.id}`, { method: 'PUT', body: JSON.stringify(lib) }),
+  scanLibrary: (id: number) => req(`/api/libraries/${id}/scan`, { method: 'POST' }),
+};
+
+export function formatBytes(bytes?: number): string {
+  if (!bytes || bytes <= 0) return '0 B';
+  const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+  const i = Math.min(Math.floor(Math.log(bytes) / Math.log(1024)), units.length - 1);
+  return `${(bytes / Math.pow(1024, i)).toFixed(i === 0 ? 0 : 2)} ${units[i]}`;
+}
+
+export function formatDurationSec(sec: number): string {
+  if (!sec || sec <= 0) return '0s';
+  const h = Math.floor(sec / 3600);
+  const m = Math.floor((sec % 3600) / 60);
+  const s = Math.floor(sec % 60);
+  if (h > 0) return `${h}h ${m}m`;
+  if (m > 0) return `${m}m ${s}s`;
+  return `${s}s`;
+}
