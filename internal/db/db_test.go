@@ -155,6 +155,16 @@ func TestThroughputStatsDecreasesWhenFileGrows(t *testing.T) {
 	if len(minPts) != 1 || len(minPts[0].Bucket) != len("2006-01-02 15:04") {
 		t.Fatalf("expected minute bucket format YYYY-MM-DD HH:MM, got %+v", minPts)
 	}
+
+	// Shifting by -480 minutes (UTC-8) should produce the timestamp shifted by 8 hours.
+	shiftedPts, err := store.GetThroughputStats("minute", false, -480)
+	if err != nil {
+		t.Fatalf("GetThroughputStats(minute, -480): %v", err)
+	}
+	wantShifted := now.Add(-480 * time.Minute).Format("2006-01-02 15:04")
+	if len(shiftedPts) != 1 || shiftedPts[0].Bucket != wantShifted {
+		t.Fatalf("expected shifted bucket %q, got %+v", wantShifted, shiftedPts)
+	}
 }
 
 func TestMarkJobStartedWithWorker(t *testing.T) {

@@ -849,8 +849,9 @@ func (d *DB) GetTotalSpaceSaved(isTest bool) (savedBytes int64, completedCount i
 	return savedBytes, completedCount, err
 }
 
-// GetThroughputStats aggregates completed transcodes by minute, hour, day, or week for the given mode.
-func (d *DB) GetThroughputStats(granularity string, isTest bool) ([]ThroughputPoint, error) {
+// GetThroughputStats aggregates completed transcodes by minute, hour, day, or week for the given mode,
+// shifting UTC finished_at timestamps by tzOffsetMinutes into the client's local timezone.
+func (d *DB) GetThroughputStats(granularity string, isTest bool, tzOffsetMinutes ...int) ([]ThroughputPoint, error) {
 	fmtStr := "%Y-%m-%d"
 	switch granularity {
 	case "minute":
@@ -860,15 +861,25 @@ func (d *DB) GetThroughputStats(granularity string, isTest bool) ([]ThroughputPo
 	case "weekly":
 		fmtStr = "%Y-W%W"
 	}
+	offset := 0
+	if len(tzOffsetMinutes) > 0 {
+		offset = tzOffsetMinutes[0]
+		if offset < -840 {
+			offset = -840
+		} else if offset > 840 {
+			offset = 840
+		}
+	}
+	offsetExpr := fmt.Sprintf("%+d minutes", offset)
 	rows, err := d.sql.Query(
-		`SELECT COALESCE(strftime(?, substr(finished_at, 1, 19)), substr(finished_at, 1, 10)) AS bucket,
+		`SELECT COALESCE(strftime(?, datetime(substr(finished_at, 1, 19), ?)), substr(finished_at, 1, 10)) AS bucket,
 			COUNT(*) AS cnt,
 			COALESCE(SUM(original_size_bytes - COALESCE(output_size_bytes, original_size_bytes)), 0) AS saved
 		 FROM jobs
 		 WHERE status = 'success' AND is_test = ? AND finished_at IS NOT NULL
 		 GROUP BY bucket
 		 ORDER BY bucket DESC
-		 LIMIT 60`, fmtStr, boolToInt(isTest),
+		 LIMIT 60`, fmtStr, offsetExpr, boolToInt(isTest),
 	)
 	if err != nil {
 		return nil, err

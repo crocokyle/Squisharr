@@ -510,7 +510,8 @@ func (s *Server) handleDashboardStatsForMode(isTest bool) http.HandlerFunc {
 		if granularity == "" {
 			granularity = "minute"
 		}
-		series, err := s.store.GetThroughputStats(granularity, isTest)
+		tzOffset, _ := strconv.Atoi(r.URL.Query().Get("tz_offset"))
+		series, err := s.store.GetThroughputStats(granularity, isTest, tzOffset)
 		if err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 			return

@@ -104,10 +104,12 @@ export const api = {
       body: JSON.stringify({ username, password }),
     }),
   logout: () => req('/api/auth/logout', { method: 'POST' }),
-  dashboardStats: (granularity: string, mode: 'live' | 'test' = 'live') =>
-    req<DashboardStats>(
-      `${mode === 'test' ? '/api/test-mode/stats' : '/api/dashboard/stats'}?granularity=${encodeURIComponent(granularity)}`,
-    ),
+  dashboardStats: (granularity: string, mode: 'live' | 'test' = 'live') => {
+    const tzOffset = -new Date().getTimezoneOffset();
+    return req<DashboardStats>(
+      `${mode === 'test' ? '/api/test-mode/stats' : '/api/dashboard/stats'}?granularity=${encodeURIComponent(granularity)}&tz_offset=${tzOffset}`,
+    );
+  },
   getWorkers: (mode: 'live' | 'test' = 'live') =>
     req<WorkerCounts>(mode === 'test' ? '/api/test-mode/workers' : '/api/workers'),
   setWorkers: (counts: WorkerCounts, mode: 'live' | 'test' = 'live') =>
