@@ -565,6 +565,29 @@ func (d *DB) ListJobsByStatus(status JobStatus, limit int) ([]Job, error) {
 	return scanJobs(rows)
 }
 
+// ListEnabledQueuedJobs returns non-test queued jobs belonging to enabled libraries.
+func (d *DB) ListEnabledQueuedJobs(limit int) ([]Job, error) {
+	if limit <= 0 {
+		limit = 100
+	}
+	rows, err := d.sql.Query(
+		`SELECT j.id, j.file_id, j.library_id, j.is_test, j.node_id, j.worker_type, j.profile_version,
+			j.task_diff_json, j.ffmpeg_command, j.status, j.exit_code, j.error_summary,
+			j.original_size_bytes, j.output_size_bytes, j.verification_json, j.log_path, j.log_size_bytes,
+			j.queued_at, j.started_at, j.finished_at, j.duration_ms
+		FROM jobs j
+		JOIN libraries l ON l.id = j.library_id
+		WHERE j.status = ? AND j.is_test = 0 AND l.enabled = 1
+		ORDER BY j.queued_at DESC, j.rowid DESC LIMIT ?`,
+		string(JobStatusQueued), limit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return scanJobs(rows)
+}
+
 // ClearPrunedLogPath clears log_path/log_size_bytes in SQLite when a log file is pruned from disk,
 // preserving the rest of the job's metadata.
 func (d *DB) ClearPrunedLogPath(relPath string) error {

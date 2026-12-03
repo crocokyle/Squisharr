@@ -355,6 +355,20 @@ export function SetupWizard() {
     await load();
   };
 
+  const handleToggleLibrary = async (lib: Library) => {
+    const nextEnabled = !lib.enabled;
+    setErrMsg('');
+    try {
+      await api.updateLibrary({ ...lib, enabled: nextEnabled });
+      if (editingLibraryId === lib.id) {
+        setLibEnabled(nextEnabled);
+      }
+      await load();
+    } catch (err) {
+      setErrMsg(err instanceof Error ? err.message : 'Failed to toggle library');
+    }
+  };
+
   const handleScan = async (id: number) => {
     const res = (await api.scanLibrary(id)) as { scan: { Probed: number; Cached: number }; queued: number };
     setStatusMsg(`Scan complete: probed ${res.scan.Probed}, cached ${res.scan.Cached}, queued ${res.queued} jobs.`);
@@ -783,7 +797,30 @@ export function SetupWizard() {
                   </div>
                 ) : (
                   <>
-                    <div className="text-sm font-medium text-white">{lib.name}</div>
+                    <div className="flex items-center gap-3">
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={lib.enabled}
+                        aria-label={`Toggle ${lib.name}`}
+                        title={lib.enabled ? `Disable ${lib.name}` : `Enable ${lib.name}`}
+                        onClick={() => handleToggleLibrary(lib)}
+                        className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border transition-colors ${
+                          lib.enabled
+                            ? 'border-emerald-400/50 bg-emerald-500'
+                            : 'border-neutral-700 bg-neutral-800'
+                        }`}
+                      >
+                        <span
+                          className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow transition-transform ${
+                            lib.enabled ? 'translate-x-4' : 'translate-x-0.5'
+                          }`}
+                        />
+                      </button>
+                      <div className={`text-sm font-medium ${lib.enabled ? 'text-white' : 'text-neutral-500'}`}>
+                        {lib.name}
+                      </div>
+                    </div>
                     <div className="flex items-center gap-1.5">
                       <button
                         type="button"

@@ -3,6 +3,7 @@ package server
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -153,5 +154,103 @@ func TestOptionalAuthAndFailuresStatusColumn(t *testing.T) {
 	}
 	if srv2.testWorkers.GPU != 4 || srv2.testWorkers.CPU != 4 || srv2.testWorkers.IO != 3 {
 		t.Fatalf("expected persisted test workers (4,4,3), got %+v", srv2.testWorkers)
+	}
+}
+
+func TestToggleLibraryEnabledAPIAndScanSkip(t *testing.T) {
+	cfg := config.Config{
+		Port:        8484,
+		ConfigDir:   t.TempDir(),
+		CacheDir:    t.TempDir(),
+		LogsDir:     t.TempDir(),
+		AuthEnabled: false,
+	}
+	store, err := db.Open(filepath.Join(cfg.ConfigDir, "test.db"))
+	if err != nil {
+		t.Fatalf("db.Open: %v", err)
+	}
+	defer store.Close()
+
+	logStore, err := logs.NewStore(cfg.LogsDir)
+	if err != nil {
+		t.Fatalf("logs.NewStore: %v", err)
+	}
+	sched := scheduler.New(store, logStore, cfg, compiler.CPUProvider{}, "ffmpeg", "ffprobe")
+	srv := New(cfg, store, logStore, sched, compiler.CPUProvider{})
+	handler := srv.Handler()
+
+	prof, err := store.CreateProfile("Default", `{}`)
+	if err != nil {
+		t.Fatalf("CreateProfile: %v", err)
+	}
+	mediaDir := t.TempDir()
+
+	// Create enabled library via API.
+	createBody, _ := json.Marshal(map[string]any{
+		"name":       "Shows",
+		"paths":      []string{mediaDir},
+		"enabled":    true,
+		"profile_id": prof.ID,
+	})
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/libraries", bytes.NewReader(createBody)))
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("expected 201 creating library, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var created db.Library
+	if err := json.Unmarshal(rec.Body.Bytes(), &created); err != nil {
+		t.Fatalf("unmarshal created library: %v", err)
+	}
+	if !created.Enabled {
+		t.Fatalf("expected created library to be enabled")
+	}
+
+	// Toggle off via PUT /api/libraries/{id}.
+	created.Enabled = false
+	disableBody, _ := json.Marshal(created)
+	recDisable := httptest.NewRecorder()
+	handler.ServeHTTP(recDisable, httptest.NewRequest(http.MethodPut, fmt.Sprintf("/api/libraries/%d", created.ID), bytes.NewReader(disableBody)))
+	if recDisable.Code != http.StatusOK {
+		t.Fatalf("expected 200 disabling library, got %d: %s", recDisable.Code, recDisable.Body.String())
+	}
+
+	gotDisabled, err := store.GetLibrary(created.ID)
+	if err != nil {
+		t.Fatalf("GetLibrary: %v", err)
+	}
+	if gotDisabled.Enabled {
+		t.Fatalf("expected library to be disabled in DB")
+	}
+
+	// Scanning a disabled library via API must scan 0 and queue 0.
+	recScan := httptest.NewRecorder()
+	handler.ServeHTTP(recScan, httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/libraries/%d/scan", created.ID), nil))
+	if recScan.Code != http.StatusOK {
+		t.Fatalf("expected 200 on scan of disabled library, got %d: %s", recScan.Code, recScan.Body.String())
+	}
+	var scanResp struct {
+		Scan struct {
+			Scanned int `json:"Scanned"`
+		} `json:"scan"`
+		Queued int `json:"queued"`
+	}
+	if err := json.Unmarshal(recScan.Body.Bytes(), &scanResp); err != nil {
+		t.Fatalf("unmarshal scan response: %v", err)
+	}
+	if scanResp.Scan.Scanned != 0 || scanResp.Queued != 0 {
+		t.Fatalf("expected 0 scanned and 0 queued for disabled library, got %+v", scanResp)
+	}
+
+	// Toggle back on via PUT /api/libraries/{id}.
+	created.Enabled = true
+	enableBody, _ := json.Marshal(created)
+	recEnable := httptest.NewRecorder()
+	handler.ServeHTTP(recEnable, httptest.NewRequest(http.MethodPut, fmt.Sprintf("/api/libraries/%d", created.ID), bytes.NewReader(enableBody)))
+	if recEnable.Code != http.StatusOK {
+		t.Fatalf("expected 200 enabling library, got %d: %s", recEnable.Code, recEnable.Body.String())
+	}
+	gotEnabled, _ := store.GetLibrary(created.ID)
+	if !gotEnabled.Enabled {
+		t.Fatalf("expected library to be enabled in DB after toggle on")
 	}
 }

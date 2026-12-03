@@ -6,9 +6,12 @@ import (
 	"os/exec"
 	"path/filepath"
 	"testing"
+	"time"
 
+	"github.com/crocokyle/Squisharr/internal/compiler"
 	"github.com/crocokyle/Squisharr/internal/config"
 	"github.com/crocokyle/Squisharr/internal/db"
+	"github.com/crocokyle/Squisharr/internal/nodegrpc"
 	"github.com/crocokyle/Squisharr/internal/profile"
 )
 
@@ -206,5 +209,113 @@ func TestCopyFileVerifiedChecksum(t *testing.T) {
 	got, err := os.ReadFile(dst)
 	if err != nil || string(got) != string(payload) {
 		t.Fatalf("copied payload mismatch: got=%q err=%v", string(got), err)
+	}
+}
+
+func TestDisabledLibrarySkipsEnqueueDispatchAndRemoteClaim(t *testing.T) {
+	cfg := config.Config{
+		ConfigDir: t.TempDir(),
+		CacheDir:  t.TempDir(),
+	}
+	store, err := db.Open(filepath.Join(cfg.ConfigDir, "test.db"))
+	if err != nil {
+		t.Fatalf("db.Open: %v", err)
+	}
+	defer store.Close()
+
+	profJSON := `{"container":{"mode":"any_of","target":"mkv"},"video":{"mode":"any_of","codecs":["hevc"],"quality_preset":"balanced"}}`
+	prof, err := store.CreateProfile("HEVC", profJSON)
+	if err != nil {
+		t.Fatalf("CreateProfile: %v", err)
+	}
+	lib, err := store.CreateLibrary("DisabledMovies", []string{t.TempDir()}, prof.ID, false, false)
+	if err != nil {
+		t.Fatalf("CreateLibrary: %v", err)
+	}
+
+	probeJSON := `{"format":{"format_name":"matroska,webm","duration":"10.0"},"streams":[{"index":0,"codec_type":"video","codec_name":"h264","width":1920,"height":1080}]}`
+	mf := &db.MediaFile{
+		LibraryID:   lib.ID,
+		Path:        "/media/disabled/movie.mkv",
+		SizeBytes:   1024,
+		MtimeNS:     1,
+		FFprobeJSON: probeJSON,
+		Status:      db.FileStatusPending,
+	}
+	if err := store.UpsertMediaFile(mf); err != nil {
+		t.Fatalf("UpsertMediaFile: %v", err)
+	}
+
+	sched := New(store, nil, cfg, compiler.CPUProvider{}, "ffmpeg", "ffprobe")
+
+	// 1. EnqueueLibrary must do nothing when library is disabled.
+	queued, err := sched.EnqueueLibrary(*lib)
+	if err != nil {
+		t.Fatalf("EnqueueLibrary disabled: %v", err)
+	}
+	if queued != 0 {
+		t.Fatalf("expected 0 queued jobs for disabled library, got %d", queued)
+	}
+
+	// 2. Even if a queued job already exists, ClaimRemoteJob and dispatchJob must skip it while disabled.
+	now := time.Now().UTC()
+	job := &db.Job{
+		ID:                "job-disabled-1",
+		FileID:            mf.ID,
+		LibraryID:         lib.ID,
+		NodeID:            "local",
+		WorkerType:        db.WorkerGPU,
+		ProfileVersion:    prof.Version,
+		Status:            db.JobStatusQueued,
+		OriginalSizeBytes: mf.SizeBytes,
+		QueuedAt:          now,
+	}
+	if err := store.CreateJob(job); err != nil {
+		t.Fatalf("CreateJob: %v", err)
+	}
+
+	claimResp, err := sched.ClaimRemoteJob(context.Background(), &nodegrpc.ClaimJobRequest{
+		NodeID:   "remote-1",
+		HasNVENC: true,
+	})
+	if err != nil {
+		t.Fatalf("ClaimRemoteJob disabled: %v", err)
+	}
+	if claimResp.HasJob {
+		t.Fatalf("expected ClaimRemoteJob to return HasJob=false for disabled library, got %+v", claimResp)
+	}
+
+	sched.dispatchJob(context.Background(), job, false)
+	queuedAfterDispatch, err := store.ListJobsByStatus(db.JobStatusQueued, 10)
+	if err != nil {
+		t.Fatalf("ListJobsByStatus: %v", err)
+	}
+	if len(queuedAfterDispatch) != 1 || queuedAfterDispatch[0].ID != job.ID {
+		t.Fatalf("expected job %s to remain queued when library disabled, got %+v", job.ID, queuedAfterDispatch)
+	}
+
+	// 3. Once re-enabled, ClaimRemoteJob claims the job and EnqueueLibrary queues pending files.
+	lib.Enabled = true
+	if err := store.UpdateLibrary(lib); err != nil {
+		t.Fatalf("UpdateLibrary enable: %v", err)
+	}
+	claimResp2, err := sched.ClaimRemoteJob(context.Background(), &nodegrpc.ClaimJobRequest{
+		NodeID:   "remote-1",
+		HasNVENC: true,
+	})
+	if err != nil {
+		t.Fatalf("ClaimRemoteJob enabled: %v", err)
+	}
+	if !claimResp2.HasJob || claimResp2.JobID != job.ID {
+		t.Fatalf("expected ClaimRemoteJob to claim %s once enabled, got %+v", job.ID, claimResp2)
+	}
+
+	// Pending file should now enqueue when library is enabled.
+	queuedEnabled, err := sched.EnqueueLibrary(*lib)
+	if err != nil {
+		t.Fatalf("EnqueueLibrary enabled: %v", err)
+	}
+	if queuedEnabled != 1 {
+		t.Fatalf("expected 1 queued job after enabling library, got %d", queuedEnabled)
 	}
 }

@@ -73,6 +73,41 @@ test.describe('Squisharr Web UI', () => {
     expect(errors).toEqual([]);
   });
 
+  test('library switch toggles enabled state without text and persists across reload', async ({ page }) => {
+    const errors = trackErrors(page);
+
+    await page.goto('/libraries');
+    await expect(page.getByRole('heading', { name: 'Libraries', exact: true })).toBeVisible();
+
+    const libName = `E2E Toggle Lib ${Date.now()}`;
+    await page.getByRole('button', { name: 'New Library' }).click();
+    await page.getByLabel('Library Name').fill(libName);
+    await page.getByRole('button', { name: 'Add Library' }).click();
+
+    const toggle = page.getByRole('switch', { name: `Toggle ${libName}` });
+    await expect(toggle).toBeVisible();
+    await expect(toggle).toHaveAttribute('aria-checked', 'true');
+    await expect(toggle).toHaveText('');
+
+    // Toggle off and verify persistence across reload
+    await toggle.click();
+    await expect(toggle).toHaveAttribute('aria-checked', 'false');
+    await page.reload();
+    await expect(page.getByRole('switch', { name: `Toggle ${libName}` })).toHaveAttribute('aria-checked', 'false');
+
+    // Toggle back on and verify persistence across reload
+    await page.getByRole('switch', { name: `Toggle ${libName}` }).click();
+    await expect(page.getByRole('switch', { name: `Toggle ${libName}` })).toHaveAttribute('aria-checked', 'true');
+    await page.reload();
+    await expect(page.getByRole('switch', { name: `Toggle ${libName}` })).toHaveAttribute('aria-checked', 'true');
+
+    // Clean up temporary library
+    await page.getByRole('button', { name: `Delete ${libName}` }).click();
+    await expect(page.getByRole('switch', { name: `Toggle ${libName}` })).toHaveCount(0);
+
+    expect(errors).toEqual([]);
+  });
+
   test('Test Mode runs, shows ETA/Tasks/legend, sorts, opens/closes history, cancels, and stops', async ({ page }) => {
     const errors = trackErrors(page);
 

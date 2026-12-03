@@ -318,3 +318,71 @@ func TestIgnoreJobFileAndIgnoreAllFailed(t *testing.T) {
 		t.Fatalf("expected test failure j3 untouched, got %+v", failedTest)
 	}
 }
+
+func TestListEnabledQueuedJobsFiltersDisabledLibraries(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "squisharr.db")
+	store, err := Open(dbPath)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer store.Close()
+
+	prof, err := store.CreateProfile("P", `{}`)
+	if err != nil {
+		t.Fatalf("CreateProfile: %v", err)
+	}
+	libEnabled, err := store.CreateLibrary("EnabledLib", []string{"/media/enabled"}, prof.ID, true, false)
+	if err != nil {
+		t.Fatalf("CreateLibrary enabled: %v", err)
+	}
+	libDisabled, err := store.CreateLibrary("DisabledLib", []string{"/media/disabled"}, prof.ID, false, false)
+	if err != nil {
+		t.Fatalf("CreateLibrary disabled: %v", err)
+	}
+
+	mf1 := &MediaFile{LibraryID: libEnabled.ID, Path: "/media/enabled/a.mkv", SizeBytes: 100, MtimeNS: 1, Status: FileStatusQueued}
+	mf2 := &MediaFile{LibraryID: libDisabled.ID, Path: "/media/disabled/b.mkv", SizeBytes: 200, MtimeNS: 2, Status: FileStatusQueued}
+	mf3 := &MediaFile{LibraryID: libEnabled.ID, Path: "/media/enabled/c.mkv", SizeBytes: 300, MtimeNS: 3, Status: FileStatusQueued}
+	_ = store.UpsertMediaFile(mf1)
+	_ = store.UpsertMediaFile(mf2)
+	_ = store.UpsertMediaFile(mf3)
+
+	now := time.Now().UTC()
+	_ = store.CreateJob(&Job{ID: "q-enabled", FileID: mf1.ID, LibraryID: libEnabled.ID, IsTest: false, WorkerType: WorkerCPU, ProfileVersion: 1, Status: JobStatusQueued, QueuedAt: now})
+	_ = store.CreateJob(&Job{ID: "q-disabled", FileID: mf2.ID, LibraryID: libDisabled.ID, IsTest: false, WorkerType: WorkerCPU, ProfileVersion: 1, Status: JobStatusQueued, QueuedAt: now})
+	_ = store.CreateJob(&Job{ID: "q-test", FileID: mf3.ID, LibraryID: libEnabled.ID, IsTest: true, WorkerType: WorkerCPU, ProfileVersion: 1, Status: JobStatusQueued, QueuedAt: now})
+
+	got, err := store.ListEnabledQueuedJobs(50)
+	if err != nil {
+		t.Fatalf("ListEnabledQueuedJobs: %v", err)
+	}
+	if len(got) != 1 || got[0].ID != "q-enabled" {
+		t.Fatalf("expected only q-enabled, got %+v", got)
+	}
+
+	// Disable the enabled library; queued job must no longer be returned.
+	libEnabled.Enabled = false
+	if err := store.UpdateLibrary(libEnabled); err != nil {
+		t.Fatalf("UpdateLibrary disable: %v", err)
+	}
+	gotAfterDisable, err := store.ListEnabledQueuedJobs(50)
+	if err != nil {
+		t.Fatalf("ListEnabledQueuedJobs after disable: %v", err)
+	}
+	if len(gotAfterDisable) != 0 {
+		t.Fatalf("expected 0 enabled queued jobs after disabling library, got %+v", gotAfterDisable)
+	}
+
+	// Re-enable the second library; its queued job becomes eligible.
+	libDisabled.Enabled = true
+	if err := store.UpdateLibrary(libDisabled); err != nil {
+		t.Fatalf("UpdateLibrary enable: %v", err)
+	}
+	gotAfterEnable, err := store.ListEnabledQueuedJobs(50)
+	if err != nil {
+		t.Fatalf("ListEnabledQueuedJobs after enable: %v", err)
+	}
+	if len(gotAfterEnable) != 1 || gotAfterEnable[0].ID != "q-disabled" {
+		t.Fatalf("expected only q-disabled after re-enabling, got %+v", gotAfterEnable)
+	}
+}

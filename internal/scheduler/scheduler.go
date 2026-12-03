@@ -456,7 +456,7 @@ func (s *Scheduler) Start(ctx context.Context) {
 			if s.IsPaused() {
 				continue
 			}
-			queued, err := s.store.ListJobsByStatus(db.JobStatusQueued, 500)
+			queued, err := s.store.ListEnabledQueuedJobs(500)
 			if err != nil || len(queued) == 0 {
 				continue
 			}
@@ -591,7 +591,7 @@ func (s *Scheduler) resolveJobContext(job *db.Job) (*db.Library, *db.MediaFile, 
 
 func (s *Scheduler) dispatchJob(ctx context.Context, job *db.Job, forceCPU bool) {
 	lib, mf, spec, probe, diff, err := s.resolveJobContext(job)
-	if err != nil {
+	if err != nil || !lib.Enabled {
 		return
 	}
 	cacheDir := strings.TrimSpace(lib.CacheDir)
@@ -617,7 +617,7 @@ func (s *Scheduler) ClaimRemoteJob(_ context.Context, req *nodegrpc.ClaimJobRequ
 	s.claimMu.Lock()
 	defer s.claimMu.Unlock()
 
-	queued, err := s.store.ListJobsByStatus(db.JobStatusQueued, 100)
+	queued, err := s.store.ListEnabledQueuedJobs(100)
 	if err != nil || len(queued) == 0 {
 		return &nodegrpc.ClaimJobResponse{HasJob: false}, nil
 	}
@@ -639,8 +639,8 @@ func (s *Scheduler) ClaimRemoteJob(_ context.Context, req *nodegrpc.ClaimJobRequ
 				}
 			}
 		}
-		_, mf, spec, probe, diff, err := s.resolveJobContext(&job)
-		if err != nil {
+		lib, mf, spec, probe, diff, err := s.resolveJobContext(&job)
+		if err != nil || !lib.Enabled {
 			continue
 		}
 		var enc compiler.EncoderProvider = compiler.CPUProvider{}

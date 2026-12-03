@@ -3,6 +3,7 @@ package scanner
 import (
 	"context"
 	"encoding/json"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"testing"
@@ -107,5 +108,43 @@ func TestScanLibraryWithFFprobe(t *testing.T) {
 	}
 	if stats2.Scanned != 1 || stats2.Probed != 0 || stats2.Cached != 1 {
 		t.Fatalf("unexpected second scan stats: %+v", stats2)
+	}
+}
+
+func TestScanLibrarySkipsWhenDisabled(t *testing.T) {
+	mediaDir := t.TempDir()
+	dummyFile := filepath.Join(mediaDir, "ignored.mkv")
+	if err := os.WriteFile(dummyFile, []byte("not-probed"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	store, err := db.Open(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatalf("db.Open: %v", err)
+	}
+	defer store.Close()
+
+	prof, err := store.CreateProfile("Default", `{}`)
+	if err != nil {
+		t.Fatalf("CreateProfile: %v", err)
+	}
+	lib, err := store.CreateLibrary("DisabledLib", []string{mediaDir}, prof.ID, false, false)
+	if err != nil {
+		t.Fatalf("CreateLibrary: %v", err)
+	}
+
+	stats, err := ScanLibrary(context.Background(), store, *lib, "nonexistent-ffprobe")
+	if err != nil {
+		t.Fatalf("ScanLibrary on disabled library should not error, got: %v", err)
+	}
+	if stats.Scanned != 0 || stats.Probed != 0 || stats.Cached != 0 || stats.Errors != 0 {
+		t.Fatalf("expected zero scan stats for disabled library, got %+v", stats)
+	}
+	files, err := store.ListMediaFilesByLibrary(lib.ID)
+	if err != nil {
+		t.Fatalf("ListMediaFilesByLibrary: %v", err)
+	}
+	if len(files) != 0 {
+		t.Fatalf("expected 0 media files recorded for disabled library, got %d", len(files))
 	}
 }
