@@ -143,7 +143,7 @@ function JobTable({ tab, mode = 'live', refreshKey = 0, onOpenHistory }: TablePr
         <thead className="border-b border-neutral-800/80 bg-black text-xs uppercase text-neutral-400">
           <tr>
             <th className="px-4 py-3">File</th>
-            <th className="px-4 py-3">Worker</th>
+            <th className="px-4 py-3">Criteria</th>
             {tab === 'active' && <th className="px-4 py-3">Progress</th>}
             {tab === 'failures' && <th className="px-4 py-3">Status</th>}
             <th className="px-4 py-3">Original</th>
@@ -164,13 +164,6 @@ function JobTable({ tab, mode = 'live', refreshKey = 0, onOpenHistory }: TablePr
                     : 'border-l-2 border-l-sky-500 bg-sky-500/[0.06] hover:bg-sky-500/[0.12]'
                 : 'hover:bg-neutral-900/60';
 
-            const workerBadgeClass =
-              job.worker_type === 'gpu'
-                ? 'bg-emerald-500/15 text-emerald-400'
-                : job.worker_type === 'cpu'
-                  ? 'bg-amber-500/15 text-amber-400'
-                  : 'bg-sky-500/15 text-sky-400';
-
             const progressBarClass =
               job.worker_type === 'gpu'
                 ? 'bg-emerald-500'
@@ -187,28 +180,27 @@ function JobTable({ tab, mode = 'live', refreshKey = 0, onOpenHistory }: TablePr
               <td className="max-w-xs truncate px-4 py-3 font-medium text-neutral-200" title={job.file_path}>
                 {job.file_path}
               </td>
-              <td className="px-4 py-3 font-mono text-xs">
+              <td className="px-4 py-3 text-xs">
                 <div className="flex flex-wrap items-center gap-1.5">
-                  <span className={`inline-block rounded-md px-2 py-0.5 font-semibold ${workerBadgeClass}`}>
-                    {job.worker_type.toUpperCase()}
-                  </span>
-                  {(tab === 'active' || tab === 'queue') &&
-                    getWorkerCriteriaBadges(job).map((badge, idx) => {
-                      const toneClass =
-                        badge.tone === 'gpu'
-                          ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
-                          : badge.tone === 'cpu'
-                            ? 'border-amber-500/30 bg-amber-500/10 text-amber-300'
-                            : 'border-sky-500/30 bg-sky-500/10 text-sky-300';
-                      return (
-                        <span
-                          key={`${badge.label}-${idx}`}
-                          className={`inline-block rounded-md border px-1.5 py-0.5 font-sans text-[11px] font-medium ${toneClass}`}
-                        >
-                          {badge.label}
-                        </span>
-                      );
-                    })}
+                  {getWorkerCriteriaBadges(job).map((badge, idx) => {
+                    const toneClass =
+                      badge.tone === 'gpu'
+                        ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
+                        : badge.tone === 'cpu'
+                          ? 'border-amber-500/30 bg-amber-500/10 text-amber-300'
+                          : 'border-sky-500/30 bg-sky-500/10 text-sky-300';
+                    return (
+                      <span
+                        key={`${badge.label}-${idx}`}
+                        className={`inline-block rounded-md border px-1.5 py-0.5 font-sans text-[11px] font-medium ${toneClass}`}
+                      >
+                        {badge.label}
+                      </span>
+                    );
+                  })}
+                  {getWorkerCriteriaBadges(job).length === 0 && (
+                    <span className="text-neutral-500">—</span>
+                  )}
                 </div>
               </td>
               {tab === 'active' && (
@@ -314,10 +306,21 @@ export function ActiveJobsCard({
 }) {
   return (
     <div className="rounded-xl border border-neutral-800/80 bg-neutral-950 overflow-hidden">
-      <div className="flex items-center justify-between border-b border-neutral-800/80 px-5 py-3.5">
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-neutral-800/80 px-5 py-3.5">
         <h2 className="text-sm font-semibold uppercase tracking-wider text-neutral-300">
           {mode === 'test' ? 'Active Test Transcodes' : 'Active Transcodes'}
         </h2>
+        <div className="flex items-center gap-4 text-xs text-neutral-400">
+          <span className="inline-flex items-center gap-1.5">
+            <span className="h-2.5 w-2.5 rounded-full bg-emerald-500" /> GPU
+          </span>
+          <span className="inline-flex items-center gap-1.5">
+            <span className="h-2.5 w-2.5 rounded-full bg-amber-500" /> CPU
+          </span>
+          <span className="inline-flex items-center gap-1.5">
+            <span className="h-2.5 w-2.5 rounded-full bg-sky-500" /> I/O
+          </span>
+        </div>
       </div>
       <JobTable tab="active" mode={mode} refreshKey={refreshKey} onOpenHistory={onOpenHistory} />
     </div>
