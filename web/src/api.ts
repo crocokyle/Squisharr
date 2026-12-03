@@ -74,6 +74,8 @@ export interface DashboardStats {
   throughput: ThroughputPoint[];
   queue_buckets: QueueBucketStats[];
   estimated_eta_sec: number;
+  total_saved_bytes: number;
+  total_completed_count: number;
   workers: WorkerCounts;
 }
 

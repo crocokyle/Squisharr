@@ -692,6 +692,17 @@ func (d *DB) ClearTestJobs() error {
 	return err
 }
 
+// GetTotalSpaceSaved returns the net total bytes saved across all completed non-test jobs
+// (files that grew after transcoding decrease this value) and the completed job count.
+func (d *DB) GetTotalSpaceSaved() (savedBytes int64, completedCount int, err error) {
+	err = d.sql.QueryRow(
+		`SELECT COALESCE(SUM(original_size_bytes - COALESCE(output_size_bytes, original_size_bytes)), 0),
+			COUNT(*)
+		 FROM jobs WHERE status = 'success' AND is_test = 0`,
+	).Scan(&savedBytes, &completedCount)
+	return savedBytes, completedCount, err
+}
+
 // GetTestThroughputStats aggregates completed test-mode transcodes by hour, day, or week.
 func (d *DB) GetTestThroughputStats(granularity string) ([]ThroughputPoint, error) {
 	fmtStr := "%Y-%m-%d"

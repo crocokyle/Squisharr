@@ -8,7 +8,7 @@ import {
   Tooltip,
   CartesianGrid,
 } from 'recharts';
-import { Cpu, HardDrive, Zap, Minus, Plus, Clock } from 'lucide-react';
+import { Cpu, HardDrive, Zap, Minus, Plus, Clock, Database } from 'lucide-react';
 import { api, DashboardStats, formatBytes, formatDurationSec, WorkerCounts } from '../api';
 
 export function Dashboard() {
@@ -36,9 +36,14 @@ export function Dashboard() {
 
   const totalQueued = stats?.queue_buckets.reduce((acc, b) => acc + b.queued_count, 0) ?? 0;
 
+  const formatSignedBytes = (bytes: number) => {
+    if (bytes < 0) return `-${formatBytes(Math.abs(bytes))}`;
+    return formatBytes(bytes);
+  };
+
   return (
     <div className="space-y-6">
-      <div className="grid gap-4 md:grid-cols-4">
+      <div className="grid gap-4 md:grid-cols-5">
         <div className="rounded-xl border border-neutral-800/80 bg-neutral-950 p-4">
           <div className="flex items-center gap-2 text-xs font-medium uppercase text-neutral-400">
             <Clock className="h-4 w-4 text-sky-400" /> Global Queue ETA
@@ -47,6 +52,20 @@ export function Dashboard() {
             {stats ? formatDurationSec(stats.estimated_eta_sec) : '—'}
           </div>
           <div className="mt-1 text-xs text-neutral-500">{totalQueued} queued files</div>
+        </div>
+
+        <div className="rounded-xl border border-neutral-800/80 bg-neutral-950 p-4">
+          <div className="flex items-center gap-2 text-xs font-medium uppercase text-neutral-400">
+            <Database className="h-4 w-4 text-emerald-400" /> Total Space Saved
+          </div>
+          <div className={`mt-2 text-2xl font-bold ${
+            stats && stats.total_saved_bytes < 0 ? 'text-amber-400' : 'text-emerald-400'
+          }`}>
+            {stats ? formatSignedBytes(stats.total_saved_bytes) : '—'}
+          </div>
+          <div className="mt-1 text-xs text-neutral-500">
+            {stats?.total_completed_count ?? 0} completed transcodes
+          </div>
         </div>
 
         {([

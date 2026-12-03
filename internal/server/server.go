@@ -448,11 +448,18 @@ func (s *Server) handleDashboardStats(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
 	}
+	savedBytes, completedCount, err := s.store.GetTotalSpaceSaved()
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"throughput":        series,
-		"queue_buckets":     buckets,
-		"estimated_eta_sec": etaSec,
-		"workers":           s.sched.GetWorkerCounts(),
+		"throughput":            series,
+		"queue_buckets":         buckets,
+		"estimated_eta_sec":     etaSec,
+		"total_saved_bytes":     savedBytes,
+		"total_completed_count": completedCount,
+		"workers":               s.sched.GetWorkerCounts(),
 	})
 }
 
