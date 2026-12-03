@@ -158,6 +158,7 @@ export function SetupWizard() {
   const [libraries, setLibraries] = useState<Library[]>([]);
 
   // Profile editor state (editingId === null -> creating new profile)
+  const [showProfileEditor, setShowProfileEditor] = useState(false);
   const [editingProfileId, setEditingProfileId] = useState<number | null>(null);
   const [profName, setProfName] = useState('Default HEVC 1080p');
   const [container, setContainer] = useState('mkv');
@@ -209,6 +210,7 @@ export function SetupWizard() {
   }, []);
 
   const resetFormToNew = () => {
+    setShowProfileEditor(true);
     setEditingProfileId(null);
     setProfName('New Profile');
     setContainer('mkv');
@@ -238,6 +240,7 @@ export function SetupWizard() {
   };
 
   const loadProfileIntoEditor = (p: TargetProfile) => {
+    setShowProfileEditor(true);
     setEditingProfileId(p.id);
     setProfName(p.name);
     setErrMsg('');
@@ -341,6 +344,7 @@ export function SetupWizard() {
         setEditingProfileId(created.id);
         setStatusMsg(`Created Target Profile "${created.name}"`);
       }
+      setShowProfileEditor(false);
       await load();
     } catch (err) {
       setErrMsg(err instanceof Error ? err.message : 'Failed to save profile');
@@ -369,7 +373,8 @@ export function SetupWizard() {
     try {
       await api.deleteProfile(p.id);
       if (editingProfileId === p.id) {
-        resetFormToNew();
+        setShowProfileEditor(false);
+        setEditingProfileId(null);
       }
       setStatusMsg(`Deleted profile "${p.name}"`);
       await load();
@@ -478,10 +483,20 @@ export function SetupWizard() {
           </div>
         </div>
 
+        {showProfileEditor && (
         <form onSubmit={handleSaveProfile} className="space-y-5 rounded-xl border border-neutral-800/80 bg-neutral-950 p-5">
-          <h2 className="text-base font-semibold text-white">
-            {editingProfileId !== null ? `Edit Profile: ${profName}` : 'Create Target Profile'}
-          </h2>
+          <div className="flex items-center justify-between">
+            <h2 className="text-base font-semibold text-white">
+              {editingProfileId !== null ? `Edit Profile: ${profName}` : 'Create Target Profile'}
+            </h2>
+            <button
+              type="button"
+              onClick={() => setShowProfileEditor(false)}
+              className="rounded-lg border border-neutral-800 bg-black px-2.5 py-1 text-xs text-neutral-400 hover:text-white"
+            >
+              Cancel
+            </button>
+          </div>
 
           <div className="grid gap-3 sm:grid-cols-2">
             <label className="text-xs text-neutral-300">
@@ -700,10 +715,20 @@ export function SetupWizard() {
             </div>
           </div>
 
-          <button type="submit" className="rounded-lg bg-sky-500 px-4 py-2 text-sm font-medium text-slate-950 hover:bg-sky-400">
-            {editingProfileId !== null ? 'Save Changes' : 'Create Target Profile'}
-          </button>
+          <div className="flex items-center gap-3">
+            <button type="submit" className="rounded-lg bg-sky-500 px-4 py-2 text-sm font-medium text-slate-950 hover:bg-sky-400">
+              {editingProfileId !== null ? 'Save Changes' : 'Create Target Profile'}
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowProfileEditor(false)}
+              className="rounded-lg border border-neutral-800 bg-black px-4 py-2 text-sm font-medium text-neutral-300 hover:bg-neutral-900"
+            >
+              Cancel
+            </button>
+          </div>
         </form>
+        )}
       </div>
 
       <div className="space-y-6">
