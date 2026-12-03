@@ -1031,6 +1031,19 @@ func (d *DB) SaveWorkerSettings(isTest bool, gpu, cpu, io int) error {
 	return err
 }
 
+// GetJobStatus returns the status of a job by ID, and whether it exists.
+func (d *DB) GetJobStatus(jobID string) (JobStatus, bool, error) {
+	var st string
+	err := d.sql.QueryRow(`SELECT status FROM jobs WHERE id = ?`, jobID).Scan(&st)
+	if err == sql.ErrNoRows {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	return JobStatus(st), true, nil
+}
+
 // GetJobStatusCounts returns total counts per UI tab (queue, active, success, failures) for live or test mode.
 func (d *DB) GetJobStatusCounts(isTest bool) (map[string]int, error) {
 	counts := map[string]int{

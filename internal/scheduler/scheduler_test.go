@@ -561,3 +561,34 @@ func TestIntelligentQueuingToggle(t *testing.T) {
 		t.Fatal("expected intelligent queuing re-enabled after SetIntelligentQueuing(true)")
 	}
 }
+
+func TestReportRemoteProgressCancelsOrphanedJob(t *testing.T) {
+	cfg := config.Config{ConfigDir: t.TempDir(), CacheDir: t.TempDir()}
+	store, err := db.Open(filepath.Join(cfg.ConfigDir, "test.db"))
+	if err != nil {
+		t.Fatalf("db.Open: %v", err)
+	}
+	defer store.Close()
+
+	prof, _ := store.CreateProfile("P", `{}`)
+	lib, _ := store.CreateLibrary("Lib", []string{t.TempDir()}, prof.ID, true, false)
+	mf := &db.MediaFile{LibraryID: lib.ID, Path: "/media/ep.mkv", SizeBytes: 1000, MtimeNS: 1, Status: db.FileStatusFailed}
+	_ = store.UpsertMediaFile(mf)
+	_ = store.CreateJob(&db.Job{
+		ID: "orphaned-1", FileID: mf.ID, LibraryID: lib.ID, NodeID: "cachyos",
+		WorkerType: db.WorkerCPU, ProfileVersion: 1, Status: db.JobStatusFailed, QueuedAt: time.Now().UTC(),
+	})
+
+	sched := New(store, nil, cfg, compiler.CPUProvider{}, "ffmpeg", "ffprobe")
+	resp, err := sched.ReportRemoteProgress(context.Background(), &nodegrpc.JobProgressRequest{
+		JobID:  "orphaned-1",
+		NodeID: "cachyos",
+		Stage:  "Transcoding",
+	})
+	if err != nil {
+		t.Fatalf("ReportRemoteProgress: %v", err)
+	}
+	if !resp.Cancelled {
+		t.Fatalf("expected Cancelled=true for non-running/interrupted job, got %+v", resp)
+	}
+}

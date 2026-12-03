@@ -678,6 +678,7 @@ func (h *Hub) Heartbeat(_ context.Context, req *HeartbeatRequest) (*HeartbeatRes
 	var httpPort int
 	var runOnStartup bool
 	var runMode string
+	store := h.store
 	if ok {
 		n.Online = true
 		n.LastHeartbeat = time.Now()
@@ -723,7 +724,13 @@ func (h *Hub) Heartbeat(_ context.Context, req *HeartbeatRequest) (*HeartbeatRes
 	if len(req.ActiveJobIDs) > 0 {
 		h.cancelMu.RLock()
 		for _, id := range req.ActiveJobIDs {
-			if h.cancelledJobs[id] {
+			cancelled := h.cancelledJobs[id]
+			if !cancelled && store != nil {
+				if st, found, err := store.GetJobStatus(id); err == nil && (!found || st != db.JobStatusRunning) {
+					cancelled = true
+				}
+			}
+			if cancelled {
 				cancelledIDs = append(cancelledIDs, id)
 			}
 		}

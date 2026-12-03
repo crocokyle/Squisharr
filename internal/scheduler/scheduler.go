@@ -154,6 +154,11 @@ func (s *Scheduler) GetLiveLog(jobID string) (string, bool) {
 
 // ReportRemoteProgress updates live progress and log buffer for an active remote job.
 func (s *Scheduler) ReportRemoteProgress(_ context.Context, req *nodegrpc.JobProgressRequest) (*nodegrpc.JobProgressResponse, error) {
+	if s.store != nil {
+		if st, ok, err := s.store.GetJobStatus(req.JobID); err == nil && (!ok || st != db.JobStatusRunning) {
+			return &nodegrpc.JobProgressResponse{OK: false, Cancelled: true}, nil
+		}
+	}
 	if s.Tracker != nil {
 		bottleneck := ""
 		if req.Stage == "Transcoding" {
