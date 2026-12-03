@@ -8,6 +8,7 @@ import { TestMode } from './components/TestMode';
 import { DownloadsView } from './components/DownloadsView';
 import { HistoryDrawer } from './components/HistoryDrawer';
 import { RunPauseControl } from './components/RunPauseControl';
+import { SquisharrIcon } from './components/SquisharrIcon';
 
 type NavTab = 'dashboard' | 'setup' | 'test' | 'downloads';
 
@@ -213,8 +214,8 @@ export default function App() {
             }}
             className="flex items-center gap-3 rounded-lg transition-opacity hover:opacity-85 focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-500"
           >
-            <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-sky-500/20 font-bold text-sky-400">
-              S
+            <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-sky-500/20 text-sky-400">
+              <SquisharrIcon className="h-5 w-5" />
             </div>
             <div className="flex items-center gap-2">
               <h1 className="text-base font-bold tracking-tight text-white">Squisharr</h1>

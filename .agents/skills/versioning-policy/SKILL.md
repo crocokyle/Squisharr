@@ -30,4 +30,4 @@ Always bump `Version` in `internal/version/version.go` **before** rebuilding Doc
 2. Update any mocked E2E version strings in `web/e2e/squisharr.spec.ts` if needed.
 3. Run `go test -count=1 ./...`.
 4. Rebuild and restart Docker (`docker compose ... up -d --build`) so the new `squisharr-node` binaries are compiled into `/usr/local/share/squisharr/downloads`.
-5. Run Playwright E2E tests (`scripts/run-e2e.ps1`) and commit + push.
+5. Run Playwright E2E tests locally only for large UI/protocol changes (`scripts/run-e2e.ps1`); GitHub Actions runs the full E2E suite on every push. Commit + push.

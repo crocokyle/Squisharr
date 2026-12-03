@@ -25,8 +25,42 @@ jobs:
       - name: Run Go tests
         run: go test -count=1 ./...
 
+  e2e:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Build Squisharr image for E2E
+        run: docker build -t squisharr-ci:latest .
+
+      - name: Start Squisharr container
+        run: |
+          docker run -d --name squisharr-ci -p 8484:8484 squisharr-ci:latest
+          for i in $(seq 1 30); do
+            if curl -sf http://127.0.0.1:8484/api/health >/dev/null; then
+              exit 0
+            fi
+            sleep 1
+          done
+          docker logs squisharr-ci
+          exit 1
+
+      - name: Run Playwright E2E tests
+        run: |
+          docker run --rm --network host \
+            -e PLAYWRIGHT_BASE_URL=http://127.0.0.1:8484 \
+            -v "${{ github.workspace }}/web:/work" \
+            -w /work \
+            mcr.microsoft.com/playwright:v1.52.0-noble \
+            sh -c "npm install --no-audit --no-fund && npx playwright test"
+
+      - name: Stop Squisharr container
+        if: always()
+        run: docker rm -f squisharr-ci || true
+
   publish:
-    needs: test
+    needs: [test, e2e]
     runs-on: ubuntu-latest
     permissions:
       contents: read
