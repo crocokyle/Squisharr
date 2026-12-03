@@ -750,10 +750,11 @@ func (d *DB) MarkJobCancelled(jobID string) error {
 	return err
 }
 
-// IgnoreJobFile marks the file associated with jobID as ignored for its current size/mtime/profile version.
+// IgnoreJobFile marks the file associated with jobID as ignored for its current size/mtime/profile version
+// and marks the failed job as 'skipped' so it leaves the Failures list while staying in Job History.
 func (d *DB) IgnoreJobFile(jobID string) error {
 	now := time.Now().UTC()
-	_, err := d.sql.Exec(
+	if _, err := d.sql.Exec(
 		`UPDATE media_files SET
 			status = ?,
 			ignored_profile_version = COALESCE((SELECT profile_version FROM jobs WHERE id = ?), 0),
@@ -762,8 +763,40 @@ func (d *DB) IgnoreJobFile(jobID string) error {
 			updated_at = ?
 		 WHERE id = (SELECT file_id FROM jobs WHERE id = ?)`,
 		string(FileStatusIgnored), jobID, now, jobID,
-	)
+	); err != nil {
+		return err
+	}
+	_, err := d.sql.Exec(`UPDATE jobs SET status = ? WHERE id = ? AND status = ?`, string(JobStatusSkipped), jobID, string(JobStatusFailed))
 	return err
+}
+
+// IgnoreAllFailed marks all files with failed jobs in the given mode as ignored and marks those failed jobs as skipped.
+func (d *DB) IgnoreAllFailed(isTest bool) (int64, error) {
+	now := time.Now().UTC()
+	if _, err := d.sql.Exec(
+		`UPDATE media_files SET
+			status = ?,
+			ignored_profile_version = COALESCE((
+				SELECT j.profile_version FROM jobs j
+				WHERE j.file_id = media_files.id AND j.status = ? AND j.is_test = ?
+				ORDER BY j.queued_at DESC, j.rowid DESC LIMIT 1
+			), 0),
+			ignored_size_bytes = size_bytes,
+			ignored_mtime_ns = mtime_ns,
+			updated_at = ?
+		 WHERE id IN (SELECT file_id FROM jobs WHERE status = ? AND is_test = ?)`,
+		string(FileStatusIgnored), string(JobStatusFailed), boolToInt(isTest), now, string(JobStatusFailed), boolToInt(isTest),
+	); err != nil {
+		return 0, err
+	}
+	res, err := d.sql.Exec(
+		`UPDATE jobs SET status = ? WHERE status = ? AND is_test = ?`,
+		string(JobStatusSkipped), string(JobStatusFailed), boolToInt(isTest),
+	)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
 }
 
 // ThroughputPoint represents one time bucket on the Dashboard Throughput Graph.

@@ -532,6 +532,11 @@ export function JobTabsCard({
     setLocalRefresh((k) => k + 1);
   };
 
+  const handleIgnoreAll = async () => {
+    await api.ignoreAll(mode === 'test');
+    setLocalRefresh((k) => k + 1);
+  };
+
   return (
     <div className="rounded-xl border border-neutral-800/80 bg-neutral-950 overflow-hidden">
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-neutral-800/80 px-5 py-3">
@@ -572,12 +577,20 @@ export function JobTabsCard({
             </span>
           )}
           {subTab === 'failures' && (
-            <button
-              onClick={handleRequeueAll}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-sky-500/15 px-3 py-1.5 text-xs font-medium text-sky-300 hover:bg-sky-500/25"
-            >
-              <RotateCcw className="h-3.5 w-3.5" /> Requeue All
-            </button>
+            <>
+              <button
+                onClick={handleIgnoreAll}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-neutral-700 bg-neutral-900 px-3 py-1.5 text-xs font-medium text-neutral-300 hover:bg-neutral-800 hover:text-white"
+              >
+                <EyeOff className="h-3.5 w-3.5" /> Ignore All
+              </button>
+              <button
+                onClick={handleRequeueAll}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-sky-500/15 px-3 py-1.5 text-xs font-medium text-sky-300 hover:bg-sky-500/25"
+              >
+                <RotateCcw className="h-3.5 w-3.5" /> Requeue All
+              </button>
+            </>
           )}
         </div>
       </div>

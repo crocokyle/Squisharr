@@ -123,6 +123,7 @@ func (s *Server) Handler() http.Handler {
 	api.HandleFunc("POST /api/jobs/{id}/retry", s.handleRequeueJob)
 	api.HandleFunc("POST /api/jobs/{id}/requeue", s.handleRequeueJob)
 	api.HandleFunc("POST /api/jobs/requeue-all", s.handleRequeueAll)
+	api.HandleFunc("POST /api/jobs/ignore-all", s.handleIgnoreAll)
 	api.HandleFunc("POST /api/jobs/{id}/cancel", s.handleCancelJob)
 	api.HandleFunc("POST /api/jobs/{id}/ignore", s.handleIgnoreJob)
 	api.HandleFunc("GET /api/jobs/{id}/log", s.handleGetJobLog)
@@ -645,6 +646,19 @@ func (s *Server) handleIgnoreJob(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ignored"})
+}
+
+func (s *Server) handleIgnoreAll(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		IsTest bool `json:"is_test"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&req)
+	count, err := s.store.IgnoreAllFailed(req.IsTest)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"status": "ignored", "count": count})
 }
 
 func (s *Server) handleGetJobLog(w http.ResponseWriter, r *http.Request) {

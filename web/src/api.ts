@@ -140,6 +140,11 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ is_test }),
     }),
+  ignoreAll: (is_test: boolean) =>
+    req<{ status: string; count: number }>('/api/jobs/ignore-all', {
+      method: 'POST',
+      body: JSON.stringify({ is_test }),
+    }),
   cancelJob: (id: string) => req(`/api/jobs/${id}/cancel`, { method: 'POST' }),
   ignoreJob: (id: string) => req(`/api/jobs/${id}/ignore`, { method: 'POST' }),
   fileHistory: (fileId: number, mode: 'live' | 'test' = 'live') =>

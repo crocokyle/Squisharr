@@ -259,3 +259,62 @@ func TestLibraryOutputAndCacheDirsPersistence(t *testing.T) {
 		t.Fatalf("expected ('', /cache2), got (%q, %q)", got2.OutputDir, got2.CacheDir)
 	}
 }
+
+func TestIgnoreJobFileAndIgnoreAllFailed(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "squisharr.db")
+	store, err := Open(dbPath)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer store.Close()
+
+	prof, _ := store.CreateProfile("P", `{}`)
+	lib, _ := store.CreateLibrary("L", []string{"/media"}, prof.ID, true, false)
+
+	mf1 := &MediaFile{LibraryID: lib.ID, Path: "/media/a.mkv", SizeBytes: 100, MtimeNS: 1, Status: FileStatusFailed}
+	mf2 := &MediaFile{LibraryID: lib.ID, Path: "/media/b.mkv", SizeBytes: 200, MtimeNS: 2, Status: FileStatusFailed}
+	mf3 := &MediaFile{LibraryID: lib.ID, Path: "/media/c.mkv", SizeBytes: 300, MtimeNS: 3, Status: FileStatusFailed}
+	_ = store.UpsertMediaFile(mf1)
+	_ = store.UpsertMediaFile(mf2)
+	_ = store.UpsertMediaFile(mf3)
+
+	now := time.Now().UTC()
+	for _, tc := range []struct {
+		id     string
+		fileID int64
+		isTest bool
+	}{
+		{"j1", mf1.ID, false},
+		{"j2", mf2.ID, false},
+		{"j3", mf3.ID, true},
+	} {
+		_ = store.CreateJob(&Job{
+			ID: tc.id, FileID: tc.fileID, LibraryID: lib.ID, IsTest: tc.isTest,
+			WorkerType: WorkerCPU, ProfileVersion: 2, Status: JobStatusFailed, QueuedAt: now,
+		})
+	}
+
+	if err := store.IgnoreJobFile("j1"); err != nil {
+		t.Fatalf("IgnoreJobFile: %v", err)
+	}
+	failedLive, _ := store.ListEnrichedJobsByStatus(JobStatusFailed, false, 10)
+	if len(failedLive) != 1 || failedLive[0].ID != "j2" {
+		t.Fatalf("expected only j2 remaining in live failures, got %+v", failedLive)
+	}
+
+	count, err := store.IgnoreAllFailed(false)
+	if err != nil {
+		t.Fatalf("IgnoreAllFailed: %v", err)
+	}
+	if count != 1 {
+		t.Fatalf("expected 1 live failed job ignored, got %d", count)
+	}
+	failedLiveAfter, _ := store.ListEnrichedJobsByStatus(JobStatusFailed, false, 10)
+	if len(failedLiveAfter) != 0 {
+		t.Fatalf("expected 0 live failures after IgnoreAllFailed, got %+v", failedLiveAfter)
+	}
+	failedTest, _ := store.ListEnrichedJobsByStatus(JobStatusFailed, true, 10)
+	if len(failedTest) != 1 || failedTest[0].ID != "j3" {
+		t.Fatalf("expected test failure j3 untouched, got %+v", failedTest)
+	}
+}
