@@ -259,7 +259,7 @@ function JobTable({ tab, mode = 'live', refreshKey = 0, onOpenHistory }: TablePr
               </td>
               {tab === 'active' && (
                 <td className="min-w-[180px] px-4 py-3">
-                  <div className="mb-1 flex items-center justify-end text-[11px] font-mono text-neutral-400 min-h-[16px]">
+                  <div className="mb-1 flex items-center justify-center text-[11px] font-mono text-neutral-400 min-h-[16px]">
                     {job.fps ? `${job.fps.toFixed(0)} fps` : ''}{job.speed ? ` · ${job.speed}` : ''}{job.eta_sec && job.eta_sec > 0 ? ` · ETA ${formatDurationSec(job.eta_sec)}` : ''}
                   </div>
                   <div className="h-2 w-full overflow-hidden rounded-full bg-neutral-800">
