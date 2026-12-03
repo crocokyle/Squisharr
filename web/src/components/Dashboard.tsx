@@ -17,7 +17,7 @@ interface DashboardProps {
 }
 
 export function Dashboard({ mode = 'live', refreshKey = 0 }: DashboardProps) {
-  const [granularity, setGranularity] = useState<'hourly' | 'daily' | 'weekly'>('daily');
+  const [granularity, setGranularity] = useState<'minute' | 'hourly' | 'daily' | 'weekly'>('daily');
   const [showSavedGB, setShowSavedGB] = useState(true);
   const [stats, setStats] = useState<DashboardStats | null>(null);
 
@@ -131,7 +131,7 @@ export function Dashboard({ mode = 'live', refreshKey = 0 }: DashboardProps) {
               Overlay Space Saved (GB)
             </label>
             <div className="inline-flex rounded-lg border border-neutral-800 bg-black p-0.5 text-xs">
-              {(['hourly', 'daily', 'weekly'] as const).map((g) => (
+              {(['minute', 'hourly', 'daily', 'weekly'] as const).map((g) => (
                 <button
                   key={g}
                   onClick={() => setGranularity(g)}

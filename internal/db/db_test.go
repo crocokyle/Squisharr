@@ -147,6 +147,14 @@ func TestThroughputStatsDecreasesWhenFileGrows(t *testing.T) {
 	if pts[0].SavedGB >= 0 {
 		t.Fatalf("expected negative SavedGB, got %v", pts[0].SavedGB)
 	}
+
+	minPts, err := store.GetThroughputStats("minute", false)
+	if err != nil {
+		t.Fatalf("GetThroughputStats(minute): %v", err)
+	}
+	if len(minPts) != 1 || len(minPts[0].Bucket) != len("2006-01-02 15:04") {
+		t.Fatalf("expected minute bucket format YYYY-MM-DD HH:MM, got %+v", minPts)
+	}
 }
 
 func TestMarkJobStartedWithWorker(t *testing.T) {

@@ -791,10 +791,12 @@ func (d *DB) GetTotalSpaceSaved(isTest bool) (savedBytes int64, completedCount i
 	return savedBytes, completedCount, err
 }
 
-// GetThroughputStats aggregates completed transcodes by hour, day, or week for the given mode.
+// GetThroughputStats aggregates completed transcodes by minute, hour, day, or week for the given mode.
 func (d *DB) GetThroughputStats(granularity string, isTest bool) ([]ThroughputPoint, error) {
 	fmtStr := "%Y-%m-%d"
 	switch granularity {
+	case "minute":
+		fmtStr = "%Y-%m-%d %H:%M"
 	case "hourly":
 		fmtStr = "%Y-%m-%d %H:00"
 	case "weekly":
