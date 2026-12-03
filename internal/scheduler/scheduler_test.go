@@ -9,6 +9,7 @@ import (
 
 	"github.com/crocokyle/Squisharr/internal/config"
 	"github.com/crocokyle/Squisharr/internal/db"
+	"github.com/crocokyle/Squisharr/internal/profile"
 )
 
 func TestRecoverOnStartup(t *testing.T) {
@@ -87,5 +88,28 @@ func TestVerifyAndReplaceWithExtensionChange(t *testing.T) {
 	}
 	if _, err := os.Stat(finalPath); err != nil {
 		t.Fatalf("expected new .mp4 file to exist: %v", err)
+	}
+}
+
+func TestWorkerOverflowFillInOnlyWhenNativeIdle(t *testing.T) {
+	sched := profile.SchedulingSpec{AllowCPUForGPU: true, AllowGPUForCPU: true}
+
+	// While native CPU jobs exist, CPU workers must NOT steal GPU jobs.
+	if _, _, ok := PickOverflowSlot(db.WorkerGPU, sched, true, true); ok {
+		t.Fatal("expected no CPU overflow while native CPU jobs are queued")
+	}
+	// Once native CPU jobs are empty, CPU worker fills in for GPU job with forceCPU=true.
+	slot, forceCPU, ok := PickOverflowSlot(db.WorkerGPU, sched, false, true)
+	if !ok || slot != db.WorkerCPU || !forceCPU {
+		t.Fatalf("expected CPU overflow with forceCPU=true, got slot=%s forceCPU=%v ok=%v", slot, forceCPU, ok)
+	}
+	// While native GPU jobs exist, GPU workers must NOT steal CPU jobs.
+	if _, _, ok := PickOverflowSlot(db.WorkerCPU, sched, true, true); ok {
+		t.Fatal("expected no GPU overflow while native GPU jobs are queued")
+	}
+	// Once native GPU jobs are empty, GPU worker fills in for CPU job.
+	slot2, forceCPU2, ok2 := PickOverflowSlot(db.WorkerCPU, sched, true, false)
+	if !ok2 || slot2 != db.WorkerGPU || forceCPU2 {
+		t.Fatalf("expected GPU overflow with forceCPU=false, got slot=%s forceCPU=%v ok=%v", slot2, forceCPU2, ok2)
 	}
 }

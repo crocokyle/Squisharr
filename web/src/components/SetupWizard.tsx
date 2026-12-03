@@ -169,6 +169,8 @@ export function SetupWizard() {
   const [audioLangs, setAudioLangs] = useState('eng, jpn');
   const [audioCodec, setAudioCodec] = useState('aac');
   const [requireSmaller, setRequireSmaller] = useState(true);
+  const [allowCPUForGPU, setAllowCPUForGPU] = useState(false);
+  const [allowGPUForCPU, setAllowGPUForCPU] = useState(false);
 
   // Library creator state
   const [libName, setLibName] = useState('');
@@ -204,6 +206,8 @@ export function SetupWizard() {
     setAudioLangs('eng, jpn');
     setAudioCodec('aac');
     setRequireSmaller(true);
+    setAllowCPUForGPU(false);
+    setAllowGPUForCPU(false);
   };
 
   const loadProfileIntoEditor = (p: TargetProfile) => {
@@ -221,6 +225,8 @@ export function SetupWizard() {
       setAudioLangs(Array.isArray(cfg.audio?.keep_languages) ? cfg.audio.keep_languages.join(', ') : '');
       setAudioCodec(cfg.audio?.codec || 'aac');
       setRequireSmaller(cfg.guardrail?.require_smaller ?? true);
+      setAllowCPUForGPU(cfg.scheduling?.allow_cpu_for_gpu ?? false);
+      setAllowGPUForCPU(cfg.scheduling?.allow_gpu_for_cpu ?? false);
     } catch {
       // Keep current form defaults if JSON is empty/malformed.
     }
@@ -243,6 +249,7 @@ export function SetupWizard() {
       },
       subtitles: { mode: 'ignore' },
       guardrail: { require_smaller: requireSmaller, max_size_ratio: 0.98 },
+      scheduling: { allow_cpu_for_gpu: allowCPUForGPU, allow_gpu_for_cpu: allowGPUForCPU },
     });
 
   const handleSaveProfile = async (e: React.FormEvent) => {
@@ -475,6 +482,14 @@ export function SetupWizard() {
             <label className="flex items-center gap-2">
               <input type="checkbox" checked={requireSmaller} onChange={(e) => setRequireSmaller(e.target.checked)} />
               Output must be smaller than original (&lt; 98%)
+            </label>
+            <label className="flex items-center gap-2">
+              <input type="checkbox" checked={allowCPUForGPU} onChange={(e) => setAllowCPUForGPU(e.target.checked)} />
+              Allow CPU workers to fill in for GPU tasks when idle
+            </label>
+            <label className="flex items-center gap-2">
+              <input type="checkbox" checked={allowGPUForCPU} onChange={(e) => setAllowGPUForCPU(e.target.checked)} />
+              Allow GPU workers to fill in for CPU tasks when idle
             </label>
           </div>
           <button type="submit" className="rounded-lg bg-sky-500 px-4 py-2 text-sm font-medium text-slate-950 hover:bg-sky-400">

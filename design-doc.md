@@ -35,6 +35,7 @@ Users configure **multiple Libraries**, each with one or more root paths, an ena
 | **Audio Streams** | Language filter (Keep only: \[eng, jpn\], I don't care; **safety fallback:** if zero tracks match, keep original audio and log a warning), Codec (aac, eac3, opus, copy), Channel layout cap (e.g., downmix \>5.1 to 5.1 or 2.0). |
 | **Subtitles** | Language filter (Keep only: \[...\], Strip all, I don't care), Format conversion (e.g., mov\_text for MP4, or keep srt/ass/pgs). |
 | **Safety Guardrail** | Optional checkbox: **"Output must be smaller than original"** (configurable threshold, e.g., reject if new file is \>= 98% of original size). |
+| **Worker Overflow** | Optional toggles: **Allow CPU workers to pick up GPU tasks** and **Allow GPU workers to pick up CPU tasks** (only fills in when a worker type has no native tasks queued). |
 
 ### **3.2 Step 2: "How Should It Run?" (Execution Mode)**
 

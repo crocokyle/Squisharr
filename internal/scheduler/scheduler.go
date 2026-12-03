@@ -294,43 +294,97 @@ func (s *Scheduler) Start(ctx context.Context) {
 			}
 			limits := s.GetWorkerCounts()
 
+			// Track whether native jobs exist for each worker type before allowing overflow fill-in.
+			hasNativeQueued := map[db.WorkerType]bool{}
 			for i := range queued {
-				j := queued[i]
+				activeMu.Lock()
+				alreadyRunning := inFlight[queued[i].ID]
+				activeMu.Unlock()
+				if !alreadyRunning {
+					hasNativeQueued[queued[i].WorkerType] = true
+				}
+			}
+
+			tryDispatch := func(j db.Job, slotType db.WorkerType, forceCPU bool) bool {
 				activeMu.Lock()
 				if inFlight[j.ID] {
 					activeMu.Unlock()
-					continue
+					return false
 				}
 				limit := limits.IO
-				switch j.WorkerType {
+				switch slotType {
 				case db.WorkerGPU:
 					limit = limits.GPU
 				case db.WorkerCPU:
 					limit = limits.CPU
 				}
-				if activeCounts[j.WorkerType] >= limit {
+				if activeCounts[slotType] >= limit {
 					activeMu.Unlock()
-					continue
+					return false
 				}
-				activeCounts[j.WorkerType]++
+				activeCounts[slotType]++
 				inFlight[j.ID] = true
 				activeMu.Unlock()
 
-				go func(job db.Job) {
+				go func(job db.Job, slot db.WorkerType, useCPU bool) {
 					defer func() {
 						activeMu.Lock()
-						activeCounts[job.WorkerType]--
+						activeCounts[slot]--
 						delete(inFlight, job.ID)
 						activeMu.Unlock()
 					}()
-					s.dispatchJob(ctx, &job)
-				}(j)
+					s.dispatchJob(ctx, &job, useCPU)
+				}(j, slotType, forceCPU)
+				return true
+			}
+
+			// Pass 1: Dispatch native jobs to their matching worker type.
+			for i := range queued {
+				tryDispatch(queued[i], queued[i].WorkerType, false)
+			}
+
+			// Pass 2: Overflow fill-in only when a worker type has no native jobs queued.
+			for i := range queued {
+				j := queued[i]
+				schedSpec := s.loadProfileScheduling(j.LibraryID)
+				if j.WorkerType == db.WorkerGPU && schedSpec.AllowCPUForGPU && !hasNativeQueued[db.WorkerCPU] {
+					tryDispatch(j, db.WorkerCPU, true)
+				} else if j.WorkerType == db.WorkerCPU && schedSpec.AllowGPUForCPU && !hasNativeQueued[db.WorkerGPU] {
+					tryDispatch(j, db.WorkerGPU, false)
+				}
 			}
 		}
 	}
 }
 
-func (s *Scheduler) dispatchJob(ctx context.Context, job *db.Job) {
+func (s *Scheduler) loadProfileScheduling(libraryID int64) profile.SchedulingSpec {
+	lib, err := s.store.GetLibrary(libraryID)
+	if err != nil {
+		return profile.SchedulingSpec{}
+	}
+	prof, err := s.store.GetProfile(lib.ProfileID)
+	if err != nil {
+		return profile.SchedulingSpec{}
+	}
+	spec, err := profile.ParseSpec(prof.ConfigJSON)
+	if err != nil {
+		return profile.SchedulingSpec{}
+	}
+	return spec.Scheduling
+}
+
+// PickOverflowSlot determines if a queued job can overflow to an idle non-native worker slot.
+func PickOverflowSlot(jobType db.WorkerType, sched profile.SchedulingSpec, hasNativeCPU, hasNativeGPU bool) (slot db.WorkerType, forceCPU bool, ok bool) {
+	if jobType == db.WorkerGPU && sched.AllowCPUForGPU && !hasNativeCPU {
+		return db.WorkerCPU, true, true
+	}
+	if jobType == db.WorkerCPU && sched.AllowGPUForCPU && !hasNativeGPU {
+		return db.WorkerGPU, false, true
+	}
+	return "", false, false
+}
+
+func (s *Scheduler) dispatchJob(ctx context.Context, job *db.Job, forceCPU bool) {
 	lib, err := s.store.GetLibrary(job.LibraryID)
 	if err != nil {
 		return
@@ -361,6 +415,10 @@ func (s *Scheduler) dispatchJob(ctx context.Context, job *db.Job) {
 	_ = json.Unmarshal([]byte(mf.FFprobeJSON), &probe)
 	diff := profile.Evaluate(spec, &probe, mf.Path)
 	tempOut := filepath.Join(s.cfg.CacheDir, fmt.Sprintf("%s.squisharr.tmp.%s", job.ID, diff.TargetContainer))
-	compiled := compiler.Compile(diff, spec, &probe, s.encoder, mf.Path, tempOut)
+	enc := s.encoder
+	if forceCPU {
+		enc = compiler.CPUProvider{}
+	}
+	compiled := compiler.Compile(diff, spec, &probe, enc, mf.Path, tempOut)
 	_ = s.ExecuteJob(ctx, job, *mf, *lib, spec, compiled)
 }

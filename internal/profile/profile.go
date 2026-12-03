@@ -56,6 +56,12 @@ type TargetProfileSpec struct {
 	Audio      AudioSpec      `json:"audio"`
 	Subtitles  SubtitleSpec   `json:"subtitles"`
 	Guardrail  GuardrailSpec  `json:"guardrail"`
+	Scheduling SchedulingSpec `json:"scheduling"`
+}
+
+type SchedulingSpec struct {
+	AllowCPUForGPU bool `json:"allow_cpu_for_gpu"`
+	AllowGPUForCPU bool `json:"allow_gpu_for_cpu"`
 }
 
 type ContainerSpec struct {
