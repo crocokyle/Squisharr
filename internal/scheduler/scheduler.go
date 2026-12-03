@@ -281,7 +281,7 @@ func (s *Scheduler) ExecuteJob(ctx context.Context, job *db.Job, mf db.MediaFile
 	if inputPath != "" && inputPath != mf.Path {
 		stagedInput = inputPath
 		if s.Tracker != nil {
-			s.Tracker.SetStage(job.ID, "Copying to cache (SHA-256)")
+			s.Tracker.SetStage(job.ID, "Copy to cache")
 		}
 		fmt.Fprintf(&logBuf, "[orchestration] staging_input=%s -> %s\n", mf.Path, stagedInput)
 		var copyErr error
@@ -295,7 +295,7 @@ func (s *Scheduler) ExecuteJob(ctx context.Context, job *db.Job, mf db.MediaFile
 				copyBackEst := float64(total) * 0.5 / rate
 				stageETA = float64(total-copied)/rate + copyBackEst + 1.0
 			}
-			s.Tracker.SetStageProgress(job.ID, "Copying to cache (SHA-256)", pct, stageETA)
+			s.Tracker.SetStageProgress(job.ID, "Copy to cache", pct, stageETA)
 		})
 		if copyErr != nil {
 			_ = os.Remove(stagedInput)
@@ -401,7 +401,7 @@ func (s *Scheduler) ExecuteJob(ctx context.Context, job *db.Job, mf db.MediaFile
 				if rate > 0 {
 					eta = float64(total-copied) / rate
 				}
-				s.Tracker.SetStageProgress(job.ID, "Copying back (SHA-256)", pct, eta)
+				s.Tracker.SetStageProgress(job.ID, "Copy to library", pct, eta)
 			}
 		}
 		finalPath, ver, verErr := VerifyAndDeliverWithCallbacks(
