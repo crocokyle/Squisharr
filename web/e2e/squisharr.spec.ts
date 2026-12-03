@@ -489,6 +489,8 @@ test.describe('Squisharr Web UI', () => {
     const errors = trackErrors(page);
     let updatePushed = false;
     let autoUpdate = true;
+    let runOnStartup = false;
+    let runMode: 'windowed' | 'tray' = 'windowed';
 
     await page.route('**/api/nodes', async (route) => {
       await route.fulfill({
@@ -519,6 +521,8 @@ test.describe('Squisharr Web UI', () => {
             arch: 'amd64',
             incompatible: true,
             auto_update: autoUpdate,
+            run_on_startup: runOnStartup,
+            run_mode: runMode,
             update_pending: updatePushed,
             is_local: false,
             cpu_cores: 16,
@@ -542,6 +546,17 @@ test.describe('Squisharr Web UI', () => {
         status: 200,
         contentType: 'application/json',
         body: JSON.stringify({ node_id: 'anuhea', auto_update: autoUpdate }),
+      });
+    });
+
+    await page.route('**/api/nodes/anuhea/launch-settings', async (route) => {
+      const payload = route.request().postDataJSON() as { run_on_startup: boolean; run_mode: 'windowed' | 'tray' };
+      runOnStartup = payload.run_on_startup;
+      runMode = payload.run_mode;
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ node_id: 'anuhea', run_on_startup: runOnStartup, run_mode: runMode }),
       });
     });
 
@@ -573,9 +588,21 @@ test.describe('Squisharr Web UI', () => {
     await autoSwitch.click();
     await expect(autoSwitch).toHaveAttribute('aria-checked', 'false');
 
+    const startupSwitch = dialog.getByRole('switch', { name: 'Enable on startup' });
+    await expect(startupSwitch).toHaveAttribute('aria-checked', 'false');
+    await startupSwitch.click();
+    await expect(startupSwitch).toHaveAttribute('aria-checked', 'true');
+
+    await dialog.getByRole('button', { name: 'Run in tray' }).click();
+
     await dialog.getByRole('button', { name: 'Force Update' }).click();
     await expect(dialog.getByText(/Update queued/)).toBeVisible();
     await dialog.getByRole('button', { name: 'Save' }).click();
+    await expect.poll(() => ({ runOnStartup, runMode, autoUpdate })).toEqual({
+      runOnStartup: true,
+      runMode: 'tray',
+      autoUpdate: false,
+    });
 
     await page.getByRole('link', { name: 'Nodes' }).click();
     await expect(page.getByRole('button', { name: /Generate Pairing Token/i })).toHaveCount(0);

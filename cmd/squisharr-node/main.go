@@ -109,6 +109,25 @@ func main() {
 	activeByType := map[string]int{}
 	jobCancels := map[string]context.CancelFunc{}
 	updating := false
+	var appliedStartup *bool
+	appliedRunMode := ""
+	applyLaunch := func(startup *bool, runMode string) {
+		if startup != nil && (appliedStartup == nil || *appliedStartup != *startup) {
+			v := *startup
+			appliedStartup = &v
+			if err := setStartupEnabled(v); err != nil {
+				log.Printf("startup setting warning: %v", err)
+			} else {
+				log.Printf("Node run-on-startup set to %v", v)
+			}
+		}
+		if runMode != "" && runMode != appliedRunMode {
+			appliedRunMode = runMode
+			applyRunMode(runMode, nodeID, stop)
+			log.Printf("Node run mode set to %s", runMode)
+		}
+	}
+	applyLaunch(regResp.RunOnStartup, regResp.RunMode)
 	workers := nodegrpc.NodeWorkers{CPU: 1, IO: 1}
 	if hasNVENC {
 		workers.GPU = 1
@@ -172,6 +191,7 @@ func main() {
 					workers = *hbResp.Workers
 					activeMu.Unlock()
 				}
+				applyLaunch(hbResp.RunOnStartup, hbResp.RunMode)
 				if len(hbResp.CancelledJobIDs) > 0 {
 					activeMu.Lock()
 					for _, cid := range hbResp.CancelledJobIDs {

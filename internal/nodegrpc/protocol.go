@@ -48,6 +48,8 @@ type RegisterResponse struct {
 	Compatible           bool         `json:"compatible"`
 	HeartbeatIntervalSec int          `json:"heartbeat_interval_sec"`
 	Workers              *NodeWorkers `json:"workers,omitempty"`
+	RunOnStartup         *bool        `json:"run_on_startup,omitempty"`
+	RunMode              string       `json:"run_mode,omitempty"`
 }
 
 // HeartbeatRequest is sent periodically by each remote node.
@@ -76,6 +78,8 @@ type HeartbeatResponse struct {
 	UpdateFilename  string       `json:"update_filename,omitempty"`
 	UpdatePath      string       `json:"update_path,omitempty"`
 	HTTPPort        int          `json:"http_port,omitempty"`
+	RunOnStartup    *bool        `json:"run_on_startup,omitempty"`
+	RunMode         string       `json:"run_mode,omitempty"`
 }
 
 // ClaimJobRequest is sent by a remote node polling for queued work.

@@ -36,6 +36,8 @@ type RemoteNode struct {
 	Arch                  string      `json:"arch,omitempty"`
 	Incompatible          bool        `json:"incompatible"`
 	AutoUpdate            bool        `json:"auto_update"`
+	RunOnStartup          bool        `json:"run_on_startup"`
+	RunMode               string      `json:"run_mode"`
 	UpdatePending         bool        `json:"update_pending,omitempty"`
 	pendingUpdateFilename string
 	IsLocal               bool        `json:"is_local"`
@@ -115,6 +117,8 @@ func (h *Hub) SetStore(store *db.DB) {
 				NVENCCodecs:   r.NVENCCodecs,
 				CacheDir:      r.CacheDir,
 				AutoUpdate:    r.AutoUpdate,
+				RunOnStartup:  r.RunOnStartup,
+				RunMode:       r.RunMode,
 				Online:        false,
 				Paused:        true,
 				Workers:       NodeWorkers{GPU: r.GPUWorkers, CPU: r.CPUWorkers, IO: r.IOWorkers},
@@ -206,6 +210,27 @@ func (h *Hub) SetNodeAutoUpdate(nodeID string, autoUpdate bool) error {
 	h.mu.Unlock()
 	if store != nil {
 		_ = store.UpdateRemoteNodeAutoUpdate(nodeID, autoUpdate)
+	}
+	return nil
+}
+
+// SetNodeLaunchSettings updates and persists a remote node's startup and tray/windowed preferences.
+func (h *Hub) SetNodeLaunchSettings(nodeID string, runOnStartup bool, runMode string) error {
+	if runMode != "tray" {
+		runMode = "windowed"
+	}
+	h.mu.Lock()
+	n, ok := h.nodes[nodeID]
+	if !ok {
+		h.mu.Unlock()
+		return fmt.Errorf("node %q not found", nodeID)
+	}
+	n.RunOnStartup = runOnStartup
+	n.RunMode = runMode
+	store := h.store
+	h.mu.Unlock()
+	if store != nil {
+		_ = store.UpdateRemoteNodeLaunchSettings(nodeID, runOnStartup, runMode)
 	}
 	return nil
 }
@@ -376,12 +401,18 @@ func (h *Hub) RegisterNode(_ context.Context, req *RegisterRequest) (*RegisterRe
 	existing := h.nodes[req.NodeID]
 	paused := true
 	autoUpdate := true
+	runOnStartup := false
+	runMode := "windowed"
 	workers := NodeWorkers{GPU: gpuDefault, CPU: 1, IO: 1}
 	cacheDir := req.CacheDir
 	hostname := req.Hostname
 	if existing != nil {
 		paused = existing.Paused
 		autoUpdate = existing.AutoUpdate
+		runOnStartup = existing.RunOnStartup
+		if existing.RunMode == "tray" {
+			runMode = "tray"
+		}
 		workers = existing.Workers
 		if existing.Hostname != "" {
 			hostname = existing.Hostname
@@ -407,6 +438,8 @@ func (h *Hub) RegisterNode(_ context.Context, req *RegisterRequest) (*RegisterRe
 		Arch:                  req.Arch,
 		Incompatible:          !compatible,
 		AutoUpdate:            autoUpdate,
+		RunOnStartup:          runOnStartup,
+		RunMode:               runMode,
 		UpdatePending:         updatePending,
 		pendingUpdateFilename: pendingFilename,
 		CPUCores:              req.CPUCores,
@@ -435,16 +468,21 @@ func (h *Hub) RegisterNode(_ context.Context, req *RegisterRequest) (*RegisterRe
 			CPUWorkers:    node.Workers.CPU,
 			IOWorkers:     node.Workers.IO,
 			AutoUpdate:    node.AutoUpdate,
+			RunOnStartup:  node.RunOnStartup,
+			RunMode:       node.RunMode,
 			LastHeartbeat: node.LastHeartbeat,
 		})
 	}
 	wCopy := node.Workers
+	startupCopy := node.RunOnStartup
 	return &RegisterResponse{
 		Accepted:             true,
 		ServerVersion:        version.Version,
 		Compatible:           compatible,
 		HeartbeatIntervalSec: 5,
 		Workers:              &wCopy,
+		RunOnStartup:         &startupCopy,
+		RunMode:              node.RunMode,
 	}, nil
 }
 
@@ -589,6 +627,8 @@ func (h *Hub) Heartbeat(_ context.Context, req *HeartbeatRequest) (*HeartbeatRes
 	var wCopy NodeWorkers
 	var updateFilename string
 	var httpPort int
+	var runOnStartup bool
+	var runMode string
 	if ok {
 		n.Online = true
 		n.LastHeartbeat = time.Now()
@@ -616,6 +656,11 @@ func (h *Hub) Heartbeat(_ context.Context, req *HeartbeatRequest) (*HeartbeatRes
 		n.IOWaitPercent = req.IOWaitPercent
 		cacheDir = n.CacheDir
 		wCopy = n.Workers
+		runOnStartup = n.RunOnStartup
+		runMode = n.RunMode
+		if runMode != "tray" {
+			runMode = "windowed"
+		}
 		if n.UpdatePending && n.pendingUpdateFilename != "" {
 			updateFilename = n.pendingUpdateFilename
 			httpPort = h.httpPort
@@ -635,7 +680,14 @@ func (h *Hub) Heartbeat(_ context.Context, req *HeartbeatRequest) (*HeartbeatRes
 		}
 		h.cancelMu.RUnlock()
 	}
-	resp := &HeartbeatResponse{OK: true, CacheDir: cacheDir, Workers: &wCopy, CancelledJobIDs: cancelledIDs}
+	resp := &HeartbeatResponse{
+		OK:              true,
+		CacheDir:        cacheDir,
+		Workers:         &wCopy,
+		CancelledJobIDs: cancelledIDs,
+		RunOnStartup:    &runOnStartup,
+		RunMode:         runMode,
+	}
 	if updateFilename != "" {
 		resp.UpdateAvailable = true
 		resp.UpdateVersion = version.Version

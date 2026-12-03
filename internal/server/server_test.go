@@ -688,6 +688,18 @@ func TestNodeVersioningAndPushUpdateAPI(t *testing.T) {
 		t.Fatalf("expected old-node AutoUpdate=false, got %+v (ok=%v)", nodeSnap, ok)
 	}
 
+	// Update launch settings (enable on startup + run in tray) via PUT /api/nodes/{id}/launch-settings.
+	launchBody, _ := json.Marshal(map[string]any{"run_on_startup": true, "run_mode": "tray"})
+	recLaunch := httptest.NewRecorder()
+	handler.ServeHTTP(recLaunch, httptest.NewRequest(http.MethodPut, "/api/nodes/old-node/launch-settings", bytes.NewReader(launchBody)))
+	if recLaunch.Code != http.StatusOK {
+		t.Fatalf("expected 200 updating launch settings, got %d: %s", recLaunch.Code, recLaunch.Body.String())
+	}
+	nodeSnap, ok = hub.GetNode("old-node")
+	if !ok || !nodeSnap.RunOnStartup || nodeSnap.RunMode != "tray" {
+		t.Fatalf("expected old-node RunOnStartup=true RunMode=tray, got %+v (ok=%v)", nodeSnap, ok)
+	}
+
 	// Download update binary from public node-update endpoint.
 	recDL := httptest.NewRecorder()
 	handler.ServeHTTP(recDL, httptest.NewRequest(http.MethodGet, "/api/node-update/squisharr-node-linux-amd64", nil))

@@ -37,6 +37,8 @@ export function Dashboard({ mode = 'live', refreshKey = 0, onStats, onNodesChang
   const [cacheDraft, setCacheDraft] = useState('');
   const [cacheInputDraft, setCacheInputDraft] = useState(false);
   const [autoUpdateDraft, setAutoUpdateDraft] = useState(true);
+  const [runOnStartupDraft, setRunOnStartupDraft] = useState(false);
+  const [runModeDraft, setRunModeDraft] = useState<'windowed' | 'tray'>('windowed');
   const [settingsErr, setSettingsErr] = useState('');
   const [util, setUtil] = useState<NodeUtilizationResponse>({ nodes: [], series: [] });
 
@@ -86,6 +88,8 @@ export function Dashboard({ mode = 'live', refreshKey = 0, onStats, onNodesChang
     setCacheDraft(node.cache_dir || '');
     setCacheInputDraft(Boolean(node.cache_input));
     setAutoUpdateDraft(node.auto_update !== false);
+    setRunOnStartupDraft(Boolean(node.run_on_startup));
+    setRunModeDraft(node.run_mode === 'tray' ? 'tray' : 'windowed');
     setSettingsErr('');
     setUpdateStatus('');
   };
@@ -125,6 +129,8 @@ export function Dashboard({ mode = 'live', refreshKey = 0, onStats, onNodesChang
       let nextCacheDir = editingNode.cache_dir;
       let nextCacheInput = Boolean(editingNode.cache_input);
       let nextAutoUpdate = editingNode.auto_update !== false;
+      let nextRunOnStartup = Boolean(editingNode.run_on_startup);
+      let nextRunMode: 'windowed' | 'tray' = editingNode.run_mode === 'tray' ? 'tray' : 'windowed';
       if (trimmedName !== (editingNode.hostname || editingNode.node_id)) {
         const res = await api.renameNode(editingNode.node_id, trimmedName);
         nextHostname = res.name;
@@ -141,10 +147,30 @@ export function Dashboard({ mode = 'live', refreshKey = 0, onStats, onNodesChang
         const res = await api.setNodeAutoUpdate(editingNode.node_id, autoUpdateDraft);
         nextAutoUpdate = res.auto_update;
       }
+      if (
+        !editingNode.is_local &&
+        (runOnStartupDraft !== Boolean(editingNode.run_on_startup) ||
+          runModeDraft !== (editingNode.run_mode === 'tray' ? 'tray' : 'windowed'))
+      ) {
+        const res = await api.setNodeLaunchSettings(editingNode.node_id, {
+          run_on_startup: runOnStartupDraft,
+          run_mode: runModeDraft,
+        });
+        nextRunOnStartup = res.run_on_startup;
+        nextRunMode = res.run_mode;
+      }
       setNodes((prev) =>
         prev.map((n) =>
           n.node_id === editingNode.node_id
-            ? { ...n, hostname: nextHostname, cache_dir: nextCacheDir, cache_input: nextCacheInput, auto_update: nextAutoUpdate }
+            ? {
+                ...n,
+                hostname: nextHostname,
+                cache_dir: nextCacheDir,
+                cache_input: nextCacheInput,
+                auto_update: nextAutoUpdate,
+                run_on_startup: nextRunOnStartup,
+                run_mode: nextRunMode,
+              }
             : n,
         ),
       );
@@ -365,6 +391,63 @@ export function Dashboard({ mode = 'live', refreshKey = 0, onStats, onNodesChang
                   />
                 </button>
               </div>
+            )}
+            {!editingNode.is_local && (
+              <>
+                <div className="flex items-center justify-between gap-3 rounded-lg border border-neutral-800/80 bg-black/60 px-3 py-2.5 text-xs">
+                  <div>
+                    <div className="font-medium text-neutral-200">Enable on startup</div>
+                    <div className="text-[11px] text-neutral-500">
+                      Start this node automatically when the host machine logs in
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={runOnStartupDraft}
+                    aria-label="Enable on startup"
+                    onClick={() => setRunOnStartupDraft((v) => !v)}
+                    className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors ${
+                      runOnStartupDraft
+                        ? 'border-emerald-500/60 bg-emerald-600'
+                        : 'border-neutral-700 bg-neutral-800'
+                    }`}
+                  >
+                    <span
+                      className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white transition-transform ${
+                        runOnStartupDraft ? 'translate-x-4' : 'translate-x-0.5'
+                      }`}
+                    />
+                  </button>
+                </div>
+                <div className="flex items-center justify-between gap-3 rounded-lg border border-neutral-800/80 bg-black/60 px-3 py-2.5 text-xs">
+                  <div>
+                    <div className="font-medium text-neutral-200">Display mode</div>
+                    <div className="text-[11px] text-neutral-500">
+                      Run in system tray or keep console window visible
+                    </div>
+                  </div>
+                  <div className="inline-flex rounded-lg border border-neutral-800 bg-neutral-950 p-0.5">
+                    {([
+                      { value: 'windowed', label: 'Run windowed' },
+                      { value: 'tray', label: 'Run in tray' },
+                    ] as const).map((opt) => (
+                      <button
+                        key={opt.value}
+                        type="button"
+                        onClick={() => setRunModeDraft(opt.value)}
+                        className={`rounded-md px-2.5 py-1 text-[11px] font-medium transition-colors ${
+                          runModeDraft === opt.value
+                            ? 'bg-sky-500/20 text-sky-300'
+                            : 'text-neutral-400 hover:text-neutral-200'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </>
             )}
             <div className="rounded-lg border border-neutral-800/80 bg-black/60 px-3 py-2 text-xs text-neutral-400 space-y-1">
               <div className="flex items-center justify-between">

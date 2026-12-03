@@ -210,6 +210,7 @@ func (s *Server) Handler() http.Handler {
 	api.HandleFunc("PUT /api/nodes/{id}/name", s.handleRenameNode)
 	api.HandleFunc("DELETE /api/nodes/{id}", s.handleDeleteNode)
 	api.HandleFunc("PUT /api/nodes/{id}/auto-update", s.handleSetNodeAutoUpdate)
+	api.HandleFunc("PUT /api/nodes/{id}/launch-settings", s.handleSetNodeLaunchSettings)
 	api.HandleFunc("POST /api/nodes/{id}/update", s.handlePushNodeUpdate)
 	api.HandleFunc("GET /api/downloads", s.handleListDownloads)
 	api.HandleFunc("GET /api/downloads/{filename}", s.handleDownloadBinary)
@@ -1698,6 +1699,38 @@ func (s *Server) handleSetNodeAutoUpdate(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"node_id": id, "auto_update": req.AutoUpdate})
+}
+
+func (s *Server) handleSetNodeLaunchSettings(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if id == "" || id == "local" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "cannot configure launch settings on local node"})
+		return
+	}
+	var req struct {
+		RunOnStartup bool   `json:"run_on_startup"`
+		RunMode      string `json:"run_mode"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json"})
+		return
+	}
+	if req.RunMode != "tray" {
+		req.RunMode = "windowed"
+	}
+	if s.hub == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "node hub unavailable"})
+		return
+	}
+	if err := s.hub.SetNodeLaunchSettings(id, req.RunOnStartup, req.RunMode); err != nil {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"node_id":        id,
+		"run_on_startup": req.RunOnStartup,
+		"run_mode":       req.RunMode,
+	})
 }
 
 func (s *Server) handlePushNodeUpdate(w http.ResponseWriter, r *http.Request) {
