@@ -41,6 +41,7 @@ test.describe('Squisharr Web UI', () => {
 
     await page.goto('/');
     await expect(page.getByText('Declarative Media Transcoder')).toHaveCount(0);
+    await expect(page.locator('header').getByText(/^v\d+\.\d+\.\d+$/)).toBeVisible();
 
     // Icon-only Nodes & Agent Downloads link in header
     const nodesNavLink = page.getByRole('link', { name: 'Nodes & Agent Downloads' });

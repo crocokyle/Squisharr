@@ -38,6 +38,7 @@ export default function App() {
   const [liveJobCounts, setLiveJobCounts] = useState<JobStatusCounts | undefined>();
   const [scanStatus, setScanStatus] = useState<ScanStatus | null>(null);
   const [dismissedScanAt, setDismissedScanAt] = useState<string>('');
+  const [appVersion, setAppVersion] = useState<string>('');
 
   const navigate = (next: NavTab) => {
     setTab(next);
@@ -59,6 +60,7 @@ export default function App() {
 
   useEffect(() => {
     checkAuth();
+    api.health().then((h) => { if (h.version) setAppVersion(h.version); }).catch(() => {});
     const syncWorkers = () =>
       api.getWorkers().then((w) => setWorkersPaused(Boolean(w.paused))).catch(() => {});
     syncWorkers();
@@ -214,8 +216,13 @@ export default function App() {
             <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-sky-500/20 font-bold text-sky-400">
               S
             </div>
-            <div>
+            <div className="flex items-center gap-2">
               <h1 className="text-base font-bold tracking-tight text-white">Squisharr</h1>
+              {appVersion && (
+                <span className="rounded bg-neutral-900 px-1.5 py-0.5 font-mono text-[10px] font-medium text-neutral-400">
+                  v{appVersion}
+                </span>
+              )}
             </div>
           </a>
 
