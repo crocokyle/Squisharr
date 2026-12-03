@@ -117,6 +117,7 @@ export const api = {
     req<Library>('/api/libraries', { method: 'POST', body: JSON.stringify(lib) }),
   updateLibrary: (lib: Library) =>
     req<Library>(`/api/libraries/${lib.id}`, { method: 'PUT', body: JSON.stringify(lib) }),
+  deleteLibrary: (id: number) => req(`/api/libraries/${id}`, { method: 'DELETE' }),
   scanLibrary: (id: number) => req(`/api/libraries/${id}/scan`, { method: 'POST' }),
   testModeSignatures: (libraryId: number) =>
     req<{ library_id: number; unique_signatures: number; probed_files: number }>(
