@@ -328,7 +328,7 @@ func (s *Scheduler) Start(ctx context.Context) {
 			if s.IsPaused() {
 				continue
 			}
-			queued, err := s.store.ListJobsByStatus(db.JobStatusQueued, 50)
+			queued, err := s.store.ListJobsByStatus(db.JobStatusQueued, 500)
 			if err != nil || len(queued) == 0 {
 				continue
 			}
