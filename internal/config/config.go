@@ -13,6 +13,7 @@ type Config struct {
 	NodeToken            string
 	ConfigDir            string
 	CacheDir             string
+	HostCacheDir         string
 	LogsDir              string
 	DBPath               string
 	LogRetentionMaxBytes int64
@@ -36,6 +37,7 @@ func Load() Config {
 		NodeToken:            getEnv("SQUISHARR_NODE_TOKEN", ""),
 		ConfigDir:            configDir,
 		CacheDir:             cacheDir,
+		HostCacheDir:         getEnv("SQUISHARR_HOST_CACHE_DIR", ""),
 		LogsDir:              getEnv("SQUISHARR_LOGS_DIR", filepath.Join(configDir, "logs")),
 		DBPath:               getEnv("SQUISHARR_DB_PATH", filepath.Join(configDir, "squisharr.db")),
 		LogRetentionMaxBytes: getEnvInt64("SQUISHARR_LOG_RETENTION_MAX_BYTES", 10*1024*1024*1024), // 10 GiB

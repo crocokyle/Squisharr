@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { FlaskConical, RefreshCw, Trash2 } from 'lucide-react';
+import { FlaskConical, RefreshCw, Trash2, FolderOpen } from 'lucide-react';
 import { api, Library, TargetProfile } from '../api';
 import { ActiveJobsCard, JobTabsCard } from './JobsView';
 
@@ -66,6 +66,20 @@ export function TestMode({ onOpenHistory }: Props) {
     setRefreshKey((k) => k + 1);
   };
 
+  const handleOpenOutput = async () => {
+    try {
+      const res = await api.openTestOutput(outputDir);
+      if (res.opened) {
+        setStatusMsg(`Opened ${res.host_path} in Explorer.`);
+      } else {
+        await navigator.clipboard?.writeText(res.host_path).catch(() => {});
+        setStatusMsg(`Host output path copied to clipboard: ${res.host_path} (paste into Explorer address bar — container cannot launch host GUI directly).`);
+      }
+    } catch (err) {
+      setErrMsg(err instanceof Error ? err.message : 'Failed to resolve output directory');
+    }
+  };
+
   return (
     <div className="space-y-6">
       <div className="rounded-xl border border-neutral-800/80 bg-neutral-950 p-5">
@@ -128,13 +142,22 @@ export function TestMode({ onOpenHistory }: Props) {
               </button>
             )}
           </div>
-          <button
-            type="button"
-            onClick={handleClear}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-neutral-800 bg-black px-3 py-2 text-xs font-medium text-neutral-400 hover:bg-neutral-900 hover:text-neutral-200"
-          >
-            <Trash2 className="h-3.5 w-3.5" /> Clear Test History
-          </button>
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              onClick={handleOpenOutput}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-neutral-800 bg-black px-3 py-2 text-xs font-medium text-neutral-300 hover:bg-neutral-900 hover:text-white"
+            >
+              <FolderOpen className="h-3.5 w-3.5" /> Open Output Folder
+            </button>
+            <button
+              type="button"
+              onClick={handleClear}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-neutral-800 bg-black px-3 py-2 text-xs font-medium text-neutral-400 hover:bg-neutral-900 hover:text-neutral-200"
+            >
+              <Trash2 className="h-3.5 w-3.5" /> Clear Test History
+            </button>
+          </div>
         </div>
       </div>
 

@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -115,6 +116,7 @@ func (s *Server) Handler() http.Handler {
 	api.HandleFunc("GET /api/test-mode/signatures", s.handleTestModeSignatures)
 	api.HandleFunc("POST /api/test-mode/run", s.handleTestModeRun)
 	api.HandleFunc("POST /api/test-mode/clear", s.handleTestModeClear)
+	api.HandleFunc("POST /api/test-mode/open-output", s.handleTestModeOpenOutput)
 	api.HandleFunc("GET /api/test-mode/stats", s.handleTestModeStats)
 	api.HandleFunc("GET /api/test-mode/jobs/queue", s.handleJobsByStatus(db.JobStatusQueued, true))
 	api.HandleFunc("GET /api/test-mode/jobs/active", s.handleJobsByStatus(db.JobStatusRunning, true))
@@ -783,6 +785,42 @@ func (s *Server) handleTestModeClear(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"status": "cleared"})
+}
+
+func (s *Server) handleTestModeOpenOutput(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		OutputDir string `json:"output_dir"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&req)
+	dir := req.OutputDir
+	if dir == "" {
+		dir = filepath.Join(s.cfg.CacheDir, "test-output")
+	}
+
+	hostPath := dir
+	if s.cfg.HostCacheDir != "" && strings.HasPrefix(dir, s.cfg.CacheDir) {
+		rel := strings.TrimPrefix(dir, s.cfg.CacheDir)
+		rel = strings.TrimPrefix(rel, "/")
+		rel = strings.ReplaceAll(rel, "/", `\`)
+		hostPath = strings.TrimRight(s.cfg.HostCacheDir, `\`) + `\` + rel
+	}
+
+	opened := false
+	switch runtime.GOOS {
+	case "windows":
+		if err := exec.Command("explorer", hostPath).Start(); err == nil {
+			opened = true
+		}
+	case "darwin":
+		if err := exec.Command("open", hostPath).Start(); err == nil {
+			opened = true
+		}
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"opened":    opened,
+		"host_path": hostPath,
+	})
 }
 
 func (s *Server) handleTestModeStats(w http.ResponseWriter, r *http.Request) {
