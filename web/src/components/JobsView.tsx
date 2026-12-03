@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { RotateCcw, EyeOff, History, XCircle } from 'lucide-react';
 import { api, EnrichedJob, formatBytes, formatDurationSec } from '../api';
 
@@ -12,39 +12,51 @@ interface TableProps {
 function JobTable({ tab, mode = 'live', refreshKey = 0, onOpenHistory }: TableProps) {
   const [jobs, setJobs] = useState<EnrichedJob[]>([]);
   const [loading, setLoading] = useState(true);
+  const fetchSeqRef = useRef(0);
 
-  const load = () => {
-    setLoading(true);
+  const load = (showSpinner = false) => {
+    const seq = ++fetchSeqRef.current;
+    if (showSpinner) setLoading(true);
     api.jobsByTab(tab, mode)
-      .then(setJobs)
-      .finally(() => setLoading(false));
+      .then((data) => {
+        if (seq === fetchSeqRef.current) setJobs(data);
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (showSpinner && seq === fetchSeqRef.current) setLoading(false);
+      });
   };
 
   useEffect(() => {
-    load();
+    load(true);
     if (tab !== 'active' && mode !== 'test') return;
     const timer = setInterval(() => {
-      api.jobsByTab(tab, mode).then(setJobs).catch(() => {});
+      load(false);
     }, 2000);
     return () => clearInterval(timer);
   }, [tab, mode, refreshKey]);
 
   const handleRequeue = async (e: React.MouseEvent, id: string) => {
     e.stopPropagation();
+    fetchSeqRef.current++;
     await api.requeueJob(id);
-    load();
+    load(false);
   };
 
   const handleCancel = async (e: React.MouseEvent, id: string) => {
     e.stopPropagation();
+    fetchSeqRef.current++;
+    setJobs((prev) => prev.filter((j) => j.id !== id));
     await api.cancelJob(id);
-    load();
+    load(false);
   };
 
   const handleIgnore = async (e: React.MouseEvent, id: string) => {
     e.stopPropagation();
+    fetchSeqRef.current++;
+    setJobs((prev) => prev.filter((j) => j.id !== id));
     await api.ignoreJob(id);
-    load();
+    load(false);
   };
 
   if (loading) {

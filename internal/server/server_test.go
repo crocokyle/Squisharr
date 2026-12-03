@@ -83,4 +83,25 @@ func TestOptionalAuthAndFailuresStatusColumn(t *testing.T) {
 	if len(failures) != 1 || failures[0].FailureStatus != "Rejected: output not smaller than original" {
 		t.Fatalf("unexpected failure status: %+v", failures)
 	}
+
+	// Seed a running test job and verify POST /api/jobs/{id}/cancel moves it out of active into failures.
+	_ = store.CreateJob(&db.Job{
+		ID: "run-1", FileID: mf.ID, LibraryID: lib.ID, IsTest: true,
+		WorkerType: db.WorkerGPU, ProfileVersion: 1, Status: db.JobStatusRunning,
+		OriginalSizeBytes: 1000,
+	})
+	cancelReq := httptest.NewRequest(http.MethodPost, "/api/jobs/run-1/cancel", nil)
+	cancelReq.AddCookie(cookies[0])
+	cancelRec := httptest.NewRecorder()
+	handler.ServeHTTP(cancelRec, cancelReq)
+	if cancelRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on cancel, got %d: %s", cancelRec.Code, cancelRec.Body.String())
+	}
+	active, err := store.ListEnrichedJobsByStatus(db.JobStatusRunning, true, 10)
+	if err != nil {
+		t.Fatalf("ListEnrichedJobsByStatus: %v", err)
+	}
+	if len(active) != 0 {
+		t.Fatalf("expected 0 active test jobs after cancel, got %+v", active)
+	}
 }
