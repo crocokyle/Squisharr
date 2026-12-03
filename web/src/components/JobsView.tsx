@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState } from 'react';
-import { RotateCcw, EyeOff, History, XCircle, Cpu, Zap } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { RotateCcw, EyeOff, History, XCircle, Cpu, Zap, ArrowUp, ArrowDown, ArrowUpDown } from 'lucide-react';
 import { api, EnrichedJob, formatBytes, formatDurationSec } from '../api';
 
 interface TableProps {
@@ -131,10 +131,66 @@ function getWorkerCriteriaBadges(job: EnrichedJob): { label: string; title: stri
   return badges;
 }
 
+type SortKey = 'file' | 'tasks' | 'progress' | 'eta' | 'status' | 'original' | 'output' | 'ratio' | 'time';
+
 function JobTable({ tab, mode = 'live', refreshKey = 0, onOpenHistory }: TableProps) {
   const [jobs, setJobs] = useState<EnrichedJob[]>([]);
   const [loading, setLoading] = useState(true);
+  const [sortKey, setSortKey] = useState<SortKey | null>(null);
+  const [sortDir, setSortDir] = useState<'asc' | 'desc'>('asc');
   const fetchSeqRef = useRef(0);
+
+  const toggleSort = (key: SortKey) => {
+    if (sortKey === key) {
+      setSortDir((d) => (d === 'asc' ? 'desc' : 'asc'));
+    } else {
+      setSortKey(key);
+      setSortDir('asc');
+    }
+  };
+
+  const sortedJobs = useMemo(() => {
+    if (!sortKey) return jobs;
+    const copy = [...jobs];
+    const dir = sortDir === 'asc' ? 1 : -1;
+    copy.sort((a, b) => {
+      switch (sortKey) {
+        case 'file':
+          return dir * a.file_path.localeCompare(b.file_path);
+        case 'tasks': {
+          const ta = getWorkerCriteriaBadges(a).map((x) => x.label).join(',');
+          const tb = getWorkerCriteriaBadges(b).map((x) => x.label).join(',');
+          return dir * ta.localeCompare(tb);
+        }
+        case 'progress':
+          return dir * ((a.progress_percent ?? 0) - (b.progress_percent ?? 0));
+        case 'eta': {
+          const ea = a.eta_sec && a.eta_sec > 0 ? a.eta_sec : Number.MAX_SAFE_INTEGER;
+          const eb = b.eta_sec && b.eta_sec > 0 ? b.eta_sec : Number.MAX_SAFE_INTEGER;
+          return dir * (ea - eb);
+        }
+        case 'status': {
+          const sa = a.failure_status || a.error_summary || 'Failed';
+          const sb = b.failure_status || b.error_summary || 'Failed';
+          return dir * sa.localeCompare(sb);
+        }
+        case 'original':
+          return dir * (a.original_size_bytes - b.original_size_bytes);
+        case 'output':
+          return dir * ((a.output_size_bytes ?? 0) - (b.output_size_bytes ?? 0));
+        case 'ratio': {
+          const ra = a.output_size_bytes && a.original_size_bytes > 0 ? a.output_size_bytes / a.original_size_bytes : Number.MAX_SAFE_INTEGER;
+          const rb = b.output_size_bytes && b.original_size_bytes > 0 ? b.output_size_bytes / b.original_size_bytes : Number.MAX_SAFE_INTEGER;
+          return dir * (ra - rb);
+        }
+        case 'time':
+          return dir * (new Date(a.finished_at || a.queued_at).getTime() - new Date(b.finished_at || b.queued_at).getTime());
+        default:
+          return 0;
+      }
+    });
+    return copy;
+  }, [jobs, sortKey, sortDir]);
 
   const load = (showSpinner = false) => {
     const seq = ++fetchSeqRef.current;
@@ -188,24 +244,44 @@ function JobTable({ tab, mode = 'live', refreshKey = 0, onOpenHistory }: TablePr
     return <div className="p-6 text-center text-sm text-neutral-500">No jobs in {tab}.</div>;
   }
 
+  const renderSortHeader = (key: SortKey, label: string, extraClass = '') => {
+    const active = sortKey === key;
+    return (
+      <th
+        onClick={() => toggleSort(key)}
+        className={`cursor-pointer select-none px-4 py-3 transition-colors hover:text-neutral-200 ${extraClass}`}
+      >
+        <span className="inline-flex items-center gap-1">
+          {label}
+          {active ? (
+            sortDir === 'asc' ? <ArrowUp className="h-3 w-3 text-sky-400" /> : <ArrowDown className="h-3 w-3 text-sky-400" />
+          ) : (
+            <ArrowUpDown className="h-3 w-3 opacity-35" />
+          )}
+        </span>
+      </th>
+    );
+  };
+
   return (
     <div className="overflow-x-auto">
       <table className="w-full text-left text-sm">
         <thead className="border-b border-neutral-800/80 bg-black text-xs uppercase text-neutral-400">
           <tr>
-            <th className="px-4 py-3">File</th>
-            <th className="px-4 py-3">Tasks</th>
-            {tab === 'active' && <th className="px-4 py-3">Progress</th>}
-            {tab === 'failures' && <th className="px-4 py-3">Status</th>}
-            <th className="px-4 py-3">Original</th>
-            {tab === 'success' && <th className="px-4 py-3">Output</th>}
-            {tab === 'success' && <th className="px-4 py-3">Ratio</th>}
-            {tab !== 'active' && <th className="px-4 py-3">Time</th>}
+            {renderSortHeader('file', 'File')}
+            {renderSortHeader('tasks', 'Tasks')}
+            {tab === 'active' && renderSortHeader('progress', 'Progress')}
+            {tab === 'active' && renderSortHeader('eta', 'ETA')}
+            {tab === 'failures' && renderSortHeader('status', 'Status')}
+            {renderSortHeader('original', 'Original')}
+            {tab === 'success' && renderSortHeader('output', 'Output')}
+            {tab === 'success' && renderSortHeader('ratio', 'Ratio')}
+            {tab !== 'active' && renderSortHeader('time', 'Time')}
             <th className="px-4 py-3 text-right">Actions</th>
           </tr>
         </thead>
         <tbody className="divide-y divide-neutral-800/60">
-          {jobs.map((job) => {
+          {sortedJobs.map((job) => {
             const workerRowClass =
               tab === 'active'
                 ? job.worker_type === 'gpu'
@@ -270,7 +346,7 @@ function JobTable({ tab, mode = 'live', refreshKey = 0, onOpenHistory }: TablePr
               {tab === 'active' && (
                 <td className="min-w-[180px] px-4 py-3">
                   <div className="mb-1 flex items-center justify-center text-[11px] font-mono text-neutral-400 min-h-[16px]">
-                    {job.fps ? `${job.fps.toFixed(0)} fps` : ''}{job.speed ? ` · ${job.speed}` : ''}{job.eta_sec && job.eta_sec > 0 ? ` · ETA ${formatDurationSec(job.eta_sec)}` : ''}
+                    {job.fps ? `${job.fps.toFixed(0)} fps` : ''}{job.speed ? ` · ${job.speed}` : ''}
                   </div>
                   <div className="h-2 w-full overflow-hidden rounded-full bg-neutral-800">
                     <div
@@ -281,6 +357,11 @@ function JobTable({ tab, mode = 'live', refreshKey = 0, onOpenHistory }: TablePr
                   <div className="mt-1 text-center text-[11px] font-mono text-neutral-300">
                     {(job.progress_percent ?? 0).toFixed(1)}%
                   </div>
+                </td>
+              )}
+              {tab === 'active' && (
+                <td className="px-4 py-3 font-mono text-xs text-neutral-300 whitespace-nowrap">
+                  {job.eta_sec && job.eta_sec > 0 ? formatDurationSec(job.eta_sec) : '—'}
                 </td>
               )}
               {tab === 'failures' && (
