@@ -1,11 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { RotateCcw, EyeOff, History, XCircle, Cpu, Zap, ArrowUp, ArrowDown, ArrowUpDown } from 'lucide-react';
-import { api, EnrichedJob, formatBytes, formatDurationSec, JobStatusCounts } from '../api';
+import { api, EnrichedJob, formatBytes, formatDurationSec, JobStatusCounts, RemoteNode } from '../api';
 
 interface TableProps {
   tab: 'queue' | 'active' | 'success' | 'failures';
   mode?: 'live' | 'test';
   refreshKey?: number;
+  nodeFilter?: string;
   onOpenHistory: (fileId: number, filePath: string) => void;
 }
 
@@ -133,7 +134,7 @@ function getWorkerCriteriaBadges(job: EnrichedJob): { label: string; title: stri
 
 type SortKey = 'file' | 'tasks' | 'progress' | 'eta' | 'status' | 'original' | 'output' | 'ratio' | 'time';
 
-function JobTable({ tab, mode = 'live', refreshKey = 0, onOpenHistory }: TableProps) {
+function JobTable({ tab, mode = 'live', refreshKey = 0, nodeFilter = 'all', onOpenHistory }: TableProps) {
   const [jobs, setJobs] = useState<EnrichedJob[]>([]);
   const [loading, setLoading] = useState(true);
   const [pageIndex, setPageIndex] = useState(0);
@@ -151,9 +152,14 @@ function JobTable({ tab, mode = 'live', refreshKey = 0, onOpenHistory }: TablePr
     }
   };
 
+  const filteredJobs = useMemo(
+    () => (nodeFilter === 'all' ? jobs : jobs.filter((j) => (j.node_id || 'local') === nodeFilter)),
+    [jobs, nodeFilter],
+  );
+
   const sortedJobs = useMemo(() => {
-    if (!sortKey) return jobs;
-    const copy = [...jobs];
+    if (!sortKey) return filteredJobs;
+    const copy = [...filteredJobs];
     const dir = sortDir === 'asc' ? 1 : -1;
     copy.sort((a, b) => {
       switch (sortKey) {
@@ -192,7 +198,7 @@ function JobTable({ tab, mode = 'live', refreshKey = 0, onOpenHistory }: TablePr
       }
     });
     return copy;
-  }, [jobs, sortKey, sortDir]);
+  }, [filteredJobs, sortKey, sortDir]);
 
   const load = (showSpinner = false) => {
     const seq = ++fetchSeqRef.current;
@@ -249,7 +255,7 @@ function JobTable({ tab, mode = 'live', refreshKey = 0, onOpenHistory }: TablePr
   if (loading) {
     return <div className="p-6 text-sm text-neutral-400">Loading...</div>;
   }
-  if (jobs.length === 0) {
+  if (filteredJobs.length === 0) {
     return <div className="p-6 text-center text-sm text-neutral-500">No jobs in {tab}.</div>;
   }
 
@@ -490,12 +496,51 @@ export function ActiveJobsCard({
   refreshKey?: number;
   onOpenHistory: (fileId: number, filePath: string) => void;
 }) {
+  const [nodes, setNodes] = useState<RemoteNode[]>([]);
+  const [selectedNode, setSelectedNode] = useState<string>('all');
+
+  useEffect(() => {
+    if (mode === 'test') return;
+    const loadNodes = () => api.listNodes().then(setNodes).catch(() => {});
+    loadNodes();
+    const t = setInterval(loadNodes, 5000);
+    return () => clearInterval(t);
+  }, [mode]);
+
+  const nodeTabs =
+    mode === 'test'
+      ? [{ id: 'all', label: 'All Nodes' }, { id: 'local', label: 'Host (local)' }]
+      : [
+          { id: 'all', label: 'All Nodes' },
+          ...nodes.map((n) => ({
+            id: n.node_id,
+            label: n.is_local ? 'Host (local)' : n.node_id,
+          })),
+        ];
+
   return (
     <div className="rounded-xl border border-neutral-800/80 bg-neutral-950 overflow-hidden">
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-neutral-800/80 px-5 py-3.5">
-        <h2 className="text-sm font-semibold uppercase tracking-wider text-neutral-300">
-          {mode === 'test' ? 'Active Test Transcodes' : 'Active Transcodes'}
-        </h2>
+        <div className="flex flex-wrap items-center gap-3">
+          <h2 className="text-sm font-semibold uppercase tracking-wider text-neutral-300">
+            {mode === 'test' ? 'Active Test Transcodes' : 'Active Transcodes'}
+          </h2>
+          <div className="inline-flex rounded-lg border border-neutral-800 bg-black p-0.5 text-xs">
+            {nodeTabs.map((t) => (
+              <button
+                key={t.id}
+                onClick={() => setSelectedNode(t.id)}
+                className={`rounded-md px-2.5 py-1 font-medium transition-colors ${
+                  selectedNode === t.id
+                    ? 'bg-sky-500/20 text-sky-300'
+                    : 'text-neutral-400 hover:text-neutral-200'
+                }`}
+              >
+                {t.label}
+              </button>
+            ))}
+          </div>
+        </div>
         <div className="flex items-center gap-4 text-xs text-neutral-400">
           <span className="inline-flex items-center gap-1.5">
             <span className="h-2.5 w-2.5 rounded-full bg-emerald-500" /> GPU
@@ -508,7 +553,7 @@ export function ActiveJobsCard({
           </span>
         </div>
       </div>
-      <JobTable tab="active" mode={mode} refreshKey={refreshKey} onOpenHistory={onOpenHistory} />
+      <JobTable tab="active" mode={mode} refreshKey={refreshKey} nodeFilter={selectedNode} onOpenHistory={onOpenHistory} />
     </div>
   );
 }
