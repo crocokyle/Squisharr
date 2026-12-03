@@ -64,6 +64,9 @@ type Server struct {
 	utilMu      sync.RWMutex
 	utilHistory []map[string]any
 	cpuSampler  metrics.CPUSampler
+
+	sampleLibMu   sync.RWMutex
+	sampleLibProg testmode.SampleLibraryProgress
 }
 
 // New constructs a Server with all API routes and embedded SPA handler.
@@ -145,6 +148,8 @@ func (s *Server) Handler() http.Handler {
 	api.HandleFunc("POST /api/test-mode/run", s.handleTestModeRun)
 	api.HandleFunc("POST /api/test-mode/stop", s.handleTestModeStop)
 	api.HandleFunc("POST /api/test-mode/clear", s.handleTestModeClear)
+	api.HandleFunc("GET /api/test-mode/sample-library", s.handleSampleLibraryStatus)
+	api.HandleFunc("POST /api/test-mode/sample-library", s.handleGenerateSampleLibrary)
 	api.HandleFunc("GET /api/test-mode/stats", s.handleDashboardStatsForMode(true))
 	api.HandleFunc("GET /api/test-mode/workers", s.handleGetTestWorkers)
 	api.HandleFunc("PUT /api/test-mode/workers", s.handleSetTestWorkers)
@@ -1218,6 +1223,73 @@ func (s *Server) handleTestModeClear(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"status": "cleared"})
+}
+
+func (s *Server) handleSampleLibraryStatus(w http.ResponseWriter, r *http.Request) {
+	s.sampleLibMu.RLock()
+	prog := s.sampleLibProg
+	s.sampleLibMu.RUnlock()
+	writeJSON(w, http.StatusOK, prog)
+}
+
+func (s *Server) handleGenerateSampleLibrary(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Dir         string `json:"dir"`
+		DurationSec int    `json:"duration_sec"`
+		TotalCount  int    `json:"total_count"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || strings.TrimSpace(req.Dir) == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "dir is required"})
+		return
+	}
+	dir := strings.TrimSpace(req.Dir)
+	durationSec := req.DurationSec
+	if durationSec <= 0 {
+		durationSec = 1800
+	}
+	totalCount := req.TotalCount
+	if totalCount <= 0 {
+		totalCount = 240
+	}
+
+	s.sampleLibMu.Lock()
+	if s.sampleLibProg.Running {
+		s.sampleLibMu.Unlock()
+		writeJSON(w, http.StatusConflict, map[string]string{"error": "sample library generation already running"})
+		return
+	}
+	s.sampleLibProg = testmode.SampleLibraryProgress{
+		Running: true,
+		Dir:     dir,
+		Total:   totalCount,
+	}
+	prog := s.sampleLibProg
+	s.sampleLibMu.Unlock()
+
+	go func() {
+		created, err := testmode.GenerateSampleLibrary(context.Background(), testmode.SampleLibraryOptions{
+			OutDir:      dir,
+			DurationSec: durationSec,
+			TotalCount:  totalCount,
+			MaxParallel: 6,
+		}, func(completed, total int) {
+			s.sampleLibMu.Lock()
+			s.sampleLibProg.Completed = completed
+			s.sampleLibProg.Total = total
+			s.sampleLibMu.Unlock()
+		})
+		s.sampleLibMu.Lock()
+		s.sampleLibProg.Running = false
+		s.sampleLibProg.Completed = created
+		if err != nil {
+			s.sampleLibProg.Error = err.Error()
+		} else {
+			s.sampleLibProg.Error = ""
+		}
+		s.sampleLibMu.Unlock()
+	}()
+
+	writeJSON(w, http.StatusAccepted, prog)
 }
 
 func (s *Server) handleListNodes(w http.ResponseWriter, r *http.Request) {

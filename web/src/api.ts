@@ -183,6 +183,12 @@ export const api = {
     }),
   stopTestMode: () => req<{ stopped: boolean; stopped_jobs: number }>('/api/test-mode/stop', { method: 'POST' }),
   clearTestJobs: () => req('/api/test-mode/clear', { method: 'POST' }),
+  sampleLibraryStatus: () => req<SampleLibraryProgress>('/api/test-mode/sample-library'),
+  generateSampleLibrary: (dir: string, duration_sec?: number, total_count?: number) =>
+    req<SampleLibraryProgress>('/api/test-mode/sample-library', {
+      method: 'POST',
+      body: JSON.stringify({ dir, duration_sec, total_count }),
+    }),
   listNodes: () => req<RemoteNode[]>('/api/nodes'),
   setNodeWorkers: (id: string, counts: WorkerCounts) =>
     req<WorkerCounts>(`/api/nodes/${encodeURIComponent(id)}/workers`, {
@@ -238,6 +244,14 @@ export interface DownloadsResponse {
 export interface NodeUtilizationResponse {
   nodes: { node_id: string; label: string }[];
   series: Record<string, string | number>[];
+}
+
+export interface SampleLibraryProgress {
+  running: boolean;
+  dir: string;
+  completed: number;
+  total: number;
+  error?: string;
 }
 
 export interface TestSampleResult {

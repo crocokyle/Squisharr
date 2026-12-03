@@ -254,3 +254,49 @@ func TestToggleLibraryEnabledAPIAndScanSkip(t *testing.T) {
 		t.Fatalf("expected library to be enabled in DB after toggle on")
 	}
 }
+
+func TestGenerateSampleLibraryAPIValidationAndStatus(t *testing.T) {
+	cfg := config.Config{
+		Port:        8484,
+		ConfigDir:   t.TempDir(),
+		CacheDir:    t.TempDir(),
+		LogsDir:     t.TempDir(),
+		AuthEnabled: false,
+	}
+	store, err := db.Open(filepath.Join(cfg.ConfigDir, "test.db"))
+	if err != nil {
+		t.Fatalf("db.Open: %v", err)
+	}
+	defer store.Close()
+
+	logStore, err := logs.NewStore(cfg.LogsDir)
+	if err != nil {
+		t.Fatalf("logs.NewStore: %v", err)
+	}
+	sched := scheduler.New(store, logStore, cfg, compiler.CPUProvider{}, "ffmpeg", "ffprobe")
+	srv := New(cfg, store, logStore, sched, compiler.CPUProvider{})
+	handler := srv.Handler()
+
+	// Empty dir should return 400.
+	recBad := httptest.NewRecorder()
+	handler.ServeHTTP(recBad, httptest.NewRequest(http.MethodPost, "/api/test-mode/sample-library", bytes.NewReader([]byte(`{"dir":"   "}`))))
+	if recBad.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for empty dir, got %d: %s", recBad.Code, recBad.Body.String())
+	}
+
+	// GET status when idle should return 200 with running=false.
+	recStatus := httptest.NewRecorder()
+	handler.ServeHTTP(recStatus, httptest.NewRequest(http.MethodGet, "/api/test-mode/sample-library", nil))
+	if recStatus.Code != http.StatusOK {
+		t.Fatalf("expected 200 on GET sample-library status, got %d", recStatus.Code)
+	}
+	var st struct {
+		Running bool `json:"running"`
+	}
+	if err := json.Unmarshal(recStatus.Body.Bytes(), &st); err != nil {
+		t.Fatalf("unmarshal status: %v", err)
+	}
+	if st.Running {
+		t.Fatalf("expected running=false initially")
+	}
+}

@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
-import { FlaskConical, RefreshCw, Trash2, Square } from 'lucide-react';
-import { api, Library, TargetProfile } from '../api';
+import { FlaskConical, FolderPlus, RefreshCw, Trash2, Square } from 'lucide-react';
+import { api, Library, SampleLibraryProgress, TargetProfile } from '../api';
 import { Dashboard } from './Dashboard';
 import { ActiveJobsCard, JobTabsCard } from './JobsView';
 
@@ -21,6 +21,9 @@ export function TestMode({ onOpenHistory }: Props) {
   const [refreshKey, setRefreshKey] = useState(0);
   const [statusMsg, setStatusMsg] = useState('');
   const [errMsg, setErrMsg] = useState('');
+  const [showSamplePrompt, setShowSamplePrompt] = useState(false);
+  const [sampleDir, setSampleDir] = useState('/media');
+  const [sampleProgress, setSampleProgress] = useState<SampleLibraryProgress | null>(null);
 
   useEffect(() => {
     Promise.all([api.listLibraries(), api.listProfiles()]).then(([l, p]) => {
@@ -74,6 +77,49 @@ export function TestMode({ onOpenHistory }: Props) {
     setRefreshKey((k) => k + 1);
   };
 
+  useEffect(() => {
+    if (!sampleProgress?.running) return;
+    const timer = window.setInterval(() => {
+      api.sampleLibraryStatus().then((st) => {
+        setSampleProgress(st);
+        if (!st.running) {
+          if (st.error) {
+            setErrMsg(`Sample library generation failed: ${st.error}`);
+          } else {
+            setStatusMsg(`Generated ${st.completed} sample media files in ${st.dir}.`);
+          }
+        }
+      }).catch(() => {});
+    }, 1500);
+    return () => window.clearInterval(timer);
+  }, [sampleProgress?.running]);
+
+  const openSamplePrompt = () => {
+    const selectedLib = libraries.find((l) => l.id === libraryId);
+    setSampleDir(selectedLib?.paths[0] || '/media');
+    setShowSamplePrompt(true);
+    setErrMsg('');
+  };
+
+  const handleGenerateSampleLibrary = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const dir = sampleDir.trim();
+    if (!dir) {
+      setErrMsg('Library directory is required.');
+      return;
+    }
+    setErrMsg('');
+    setStatusMsg('');
+    try {
+      const st = await api.generateSampleLibrary(dir);
+      setSampleProgress(st);
+      setShowSamplePrompt(false);
+      setStatusMsg(`Generating sample library in ${dir}...`);
+    } catch (err) {
+      setErrMsg(err instanceof Error ? err.message : 'Failed to start sample library generation');
+    }
+  };
+
   return (
     <div className="space-y-6">
       <div className="rounded-xl border border-neutral-800/80 bg-neutral-950 p-5">
@@ -115,6 +161,41 @@ export function TestMode({ onOpenHistory }: Props) {
 
         {statusMsg && <p className="mt-3 rounded-lg bg-sky-500/15 px-3 py-2 text-xs text-sky-300">{statusMsg}</p>}
         {errMsg && <p className="mt-3 rounded-lg bg-rose-500/15 px-3 py-2 text-xs text-rose-300">{errMsg}</p>}
+        {sampleProgress?.running && (
+          <p className="mt-3 rounded-lg bg-amber-500/15 px-3 py-2 text-xs text-amber-300">
+            Generating sample library in {sampleProgress.dir}... ({sampleProgress.completed}/{sampleProgress.total} files)
+          </p>
+        )}
+
+        {showSamplePrompt && (
+          <form onSubmit={handleGenerateSampleLibrary} className="mt-4 flex flex-wrap items-end gap-3 rounded-lg border border-neutral-800 bg-black p-3">
+            <label htmlFor="sample-library-dir" className="min-w-[240px] flex-1 text-xs text-neutral-300">
+              Library Directory
+              <input
+                id="sample-library-dir"
+                name="sample-library-dir"
+                value={sampleDir}
+                onChange={(e) => setSampleDir(e.target.value)}
+                placeholder="/media"
+                className="mt-1 w-full rounded-lg border border-neutral-800 bg-neutral-950 px-3 py-2 text-sm text-white"
+                autoFocus
+              />
+            </label>
+            <button
+              type="submit"
+              className="rounded-lg bg-emerald-500 px-4 py-2 text-sm font-semibold text-black hover:bg-emerald-400"
+            >
+              Generate
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowSamplePrompt(false)}
+              className="rounded-lg bg-neutral-800 px-3 py-2 text-sm text-neutral-300 hover:bg-neutral-700"
+            >
+              Cancel
+            </button>
+          </form>
+        )}
 
         <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap gap-3">
@@ -145,6 +226,14 @@ export function TestMode({ onOpenHistory }: Props) {
             )}
           </div>
           <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              disabled={Boolean(sampleProgress?.running)}
+              onClick={openSamplePrompt}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-neutral-800 bg-black px-3 py-2 text-xs font-medium text-neutral-300 hover:bg-neutral-900 hover:text-white disabled:opacity-50"
+            >
+              <FolderPlus className="h-3.5 w-3.5" /> Generate Sample Library
+            </button>
             <button
               type="button"
               onClick={handleClear}

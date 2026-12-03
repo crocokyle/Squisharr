@@ -108,6 +108,55 @@ test.describe('Squisharr Web UI', () => {
     expect(errors).toEqual([]);
   });
 
+  test('Test Mode Generate Sample Library prompts for directory and submits request', async ({ page }) => {
+    const errors = trackErrors(page);
+
+    await page.goto('/test-mode');
+    const genBtn = page.getByRole('button', { name: 'Generate Sample Library' });
+    await expect(genBtn).toBeVisible();
+
+    // Open prompt, verify input & cancel
+    await genBtn.click();
+    const dirInput = page.getByLabel('Library Directory');
+    await expect(dirInput).toBeVisible();
+    await page.getByRole('button', { name: 'Cancel' }).click();
+    await expect(dirInput).toHaveCount(0);
+
+    // Re-open, validate empty directory error
+    await genBtn.click();
+    await dirInput.fill('   ');
+    await page.getByRole('button', { name: 'Generate', exact: true }).click();
+    await expect(page.getByText('Library directory is required.')).toBeVisible();
+
+    // Mock backend generation endpoint to avoid generating 240x30m videos during E2E
+    let postedDir = '';
+    await page.route('**/api/test-mode/sample-library', async (route) => {
+      if (route.request().method() === 'POST') {
+        const body = route.request().postDataJSON() as { dir?: string };
+        postedDir = body.dir || '';
+        await route.fulfill({
+          status: 202,
+          contentType: 'application/json',
+          body: JSON.stringify({ running: true, dir: postedDir, completed: 0, total: 240 }),
+        });
+      } else {
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({ running: false, dir: postedDir, completed: 240, total: 240 }),
+        });
+      }
+    });
+
+    await dirInput.fill('/media/e2e-sample');
+    await page.getByRole('button', { name: 'Generate', exact: true }).click();
+    await expect.poll(() => postedDir).toBe('/media/e2e-sample');
+    await expect(page.getByText('Generating sample library in /media/e2e-sample... (0/240 files)')).toBeVisible();
+    await expect(page.getByText('Generated 240 sample media files in /media/e2e-sample.')).toBeVisible({ timeout: 5000 });
+
+    expect(errors).toEqual([]);
+  });
+
   test('Test Mode runs, shows ETA/Tasks/legend, sorts, opens/closes history, cancels, and stops', async ({ page }) => {
     const errors = trackErrors(page);
 
