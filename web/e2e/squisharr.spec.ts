@@ -55,6 +55,21 @@ test.describe('Squisharr Web UI', () => {
     await page.getByRole('button', { name: 'Cancel' }).first().click();
     await expect(page.getByRole('heading', { name: /^Edit Profile:/ })).toHaveCount(0);
 
+    // Library editor should also be hidden until New Library or Edit is clicked
+    await expect(page.getByRole('heading', { name: 'Libraries', exact: true })).toBeVisible();
+    await expect(page.getByRole('heading', { name: /Add Library|Edit Library:/ })).toHaveCount(0);
+
+    await page.getByRole('button', { name: 'New Library' }).click();
+    await expect(page.getByRole('heading', { name: 'Add Library' })).toBeVisible();
+    await page.getByRole('button', { name: 'Cancel' }).first().click();
+    await expect(page.getByRole('heading', { name: 'Add Library' })).toHaveCount(0);
+
+    const libsCard = page.locator('.rounded-xl', { has: page.getByRole('heading', { name: 'Libraries', exact: true }) }).first();
+    await libsCard.getByRole('button', { name: 'Edit' }).first().click();
+    await expect(page.getByRole('heading', { name: /^Edit Library:/ })).toBeVisible();
+    await page.getByRole('button', { name: 'Cancel' }).first().click();
+    await expect(page.getByRole('heading', { name: /^Edit Library:/ })).toHaveCount(0);
+
     expect(errors).toEqual([]);
   });
 

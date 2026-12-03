@@ -2,157 +2,6 @@ import { useEffect, useState } from 'react';
 import { AlertTriangle, FolderPlus, Play, Trash2, Pencil, Plus, Save } from 'lucide-react';
 import { api, Library, TargetProfile } from '../api';
 
-interface LibraryCardProps {
-  library: Library;
-  profiles: TargetProfile[];
-  onSave: (updated: Library) => Promise<void>;
-  onDelete: (library: Library) => Promise<void>;
-  onScan: (id: number) => Promise<void>;
-  onRequestAutoDelete: (library: Library) => void;
-}
-
-function LibraryCard({ library, profiles, onSave, onDelete, onScan, onRequestAutoDelete }: LibraryCardProps) {
-  const [name, setName] = useState(library.name);
-  const [pathsText, setPathsText] = useState(library.paths.join(', '));
-  const [profileId, setProfileId] = useState(library.profile_id);
-  const [enabled, setEnabled] = useState(library.enabled);
-  const [saving, setSaving] = useState(false);
-
-  useEffect(() => {
-    setName(library.name);
-    setPathsText(library.paths.join(', '));
-    setProfileId(library.profile_id);
-    setEnabled(library.enabled);
-  }, [library]);
-
-  const handleSave = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const paths = pathsText.split(',').map((s) => s.trim()).filter(Boolean);
-    if (!name.trim() || paths.length === 0) return;
-    setSaving(true);
-    try {
-      await onSave({
-        ...library,
-        name: name.trim(),
-        paths,
-        profile_id: profileId,
-        enabled,
-      });
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  return (
-    <form onSubmit={handleSave} className="space-y-4 rounded-xl border border-neutral-800/80 bg-neutral-950 p-5">
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-neutral-800/80 pb-3">
-        <div className="flex items-center gap-2">
-          <h3 className="text-base font-semibold text-white">{library.name}</h3>
-          <span className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${
-            library.enabled ? 'bg-emerald-500/15 text-emerald-400' : 'bg-neutral-800 text-neutral-400'
-          }`}>
-            {library.enabled ? 'Enabled' : 'Paused'}
-          </span>
-        </div>
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={() => onScan(library.id)}
-            className="inline-flex items-center gap-1 rounded-lg bg-sky-500/20 px-3 py-1.5 text-xs font-medium text-sky-300 hover:bg-sky-500/30"
-          >
-            <Play className="h-3.5 w-3.5" /> Scan Now
-          </button>
-          <button
-            type="button"
-            onClick={() => onDelete(library)}
-            className="inline-flex items-center gap-1 rounded-lg bg-rose-500/15 px-2.5 py-1.5 text-xs font-medium text-rose-300 hover:bg-rose-500/25"
-            title="Delete Library"
-          >
-            <Trash2 className="h-3.5 w-3.5" />
-          </button>
-        </div>
-      </div>
-
-      <div className="grid gap-3 sm:grid-cols-2">
-        <label className="text-xs text-neutral-300">
-          Library Name
-          <input
-            value={name}
-            onChange={(e) => setName(e.target.value)}
-            className="mt-1 w-full rounded-lg border border-neutral-800 bg-black px-3 py-2 text-sm text-white"
-          />
-        </label>
-        <label className="text-xs text-neutral-300">
-          Target Profile
-          <select
-            value={profileId}
-            onChange={(e) => setProfileId(Number(e.target.value))}
-            className="mt-1 w-full rounded-lg border border-neutral-800 bg-black px-3 py-2 text-sm text-white"
-          >
-            {profiles.map((p) => (
-              <option key={p.id} value={p.id}>{p.name}</option>
-            ))}
-          </select>
-        </label>
-      </div>
-
-      <label className="block text-xs text-neutral-300">
-        Root Paths (comma-separated)
-        <input
-          value={pathsText}
-          onChange={(e) => setPathsText(e.target.value)}
-          className="mt-1 w-full rounded-lg border border-neutral-800 bg-black px-3 py-2 text-sm text-white"
-        />
-      </label>
-
-      <div className="space-y-3 rounded-lg border border-neutral-800/80 bg-black p-3.5">
-        <label className="flex items-center gap-2.5 text-xs text-neutral-200">
-          <input
-            type="checkbox"
-            checked={enabled}
-            onChange={(e) => setEnabled(e.target.checked)}
-          />
-          Enable watching &amp; automatic scanning for this library
-        </label>
-
-        <div className="border-t border-neutral-800/80 pt-3">
-          <label className="flex items-start gap-2.5 text-xs">
-            <input
-              type="checkbox"
-              checked={library.auto_delete_failures}
-              onChange={() => {
-                if (library.auto_delete_failures) {
-                  void onSave({ ...library, auto_delete_failures: false });
-                } else {
-                  onRequestAutoDelete(library);
-                }
-              }}
-              className="mt-0.5"
-            />
-            <span>
-              <span className="font-semibold text-rose-300">Auto-Delete Failed Files</span>
-              <span className="block text-neutral-400">
-                Off by default. Permanently deletes source files when a transcode or verification fails.
-              </span>
-            </span>
-          </label>
-        </div>
-      </div>
-
-      <div className="flex justify-end">
-        <button
-          type="submit"
-          disabled={saving}
-          className="inline-flex items-center gap-1.5 rounded-lg bg-sky-500 px-4 py-2 text-xs font-semibold text-slate-950 hover:bg-sky-400 disabled:opacity-50"
-        >
-          <Save className="h-3.5 w-3.5" />
-          {saving ? 'Saving...' : 'Save Library Settings'}
-        </button>
-      </div>
-    </form>
-  );
-}
-
 export function SetupWizard() {
   const [profiles, setProfiles] = useState<TargetProfile[]>([]);
   const [libraries, setLibraries] = useState<Library[]>([]);
@@ -188,10 +37,15 @@ export function SetupWizard() {
   const [allowCPUForGPU, setAllowCPUForGPU] = useState(false);
   const [allowGPUForCPU, setAllowGPUForCPU] = useState(false);
 
-  // Library creator state
+  // Library editor state
+  const [showLibraryEditor, setShowLibraryEditor] = useState(false);
+  const [editingLibraryId, setEditingLibraryId] = useState<number | null>(null);
+  const [renamingLibraryId, setRenamingLibraryId] = useState<number | null>(null);
+  const [renameLibDraft, setRenameLibDraft] = useState('');
   const [libName, setLibName] = useState('');
   const [libPath, setLibPath] = useState('/media');
   const [selectedProfileId, setSelectedProfileId] = useState<number>(0);
+  const [libEnabled, setLibEnabled] = useState(true);
 
   // Auto-delete confirmation modal
   const [confirmAutoDeleteLib, setConfirmAutoDeleteLib] = useState<Library | null>(null);
@@ -395,30 +249,98 @@ export function SetupWizard() {
     }
   };
 
-  const handleCreateLibrary = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const paths = libPath.split(',').map((s) => s.trim()).filter(Boolean);
-    if (!libName.trim() || paths.length === 0 || !selectedProfileId) return;
-    await api.createLibrary({
-      name: libName.trim(),
-      paths,
-      enabled: true,
-      profile_id: selectedProfileId,
-      auto_delete_failures: false,
-    });
+  const resetLibraryToNew = () => {
+    setShowLibraryEditor(true);
+    setEditingLibraryId(null);
     setLibName('');
-    setStatusMsg(`Added library "${libName.trim()}"`);
-    await load();
+    setLibPath('/media');
+    setLibEnabled(true);
+    if (profiles.length > 0 && selectedProfileId === 0) {
+      setSelectedProfileId(profiles[0].id);
+    }
+    setErrMsg('');
   };
 
-  const handleUpdateLibrary = async (updated: Library) => {
-    await api.updateLibrary(updated);
-    setStatusMsg(`Saved settings for "${updated.name}"`);
-    await load();
+  const loadLibraryIntoEditor = (lib: Library) => {
+    setShowLibraryEditor(true);
+    setEditingLibraryId(lib.id);
+    setLibName(lib.name);
+    setLibPath(lib.paths.join(', '));
+    setSelectedProfileId(lib.profile_id);
+    setLibEnabled(lib.enabled);
+    setErrMsg('');
+  };
+
+  const startRenameLibrary = (lib: Library) => {
+    setRenamingLibraryId(lib.id);
+    setRenameLibDraft(lib.name);
+    setErrMsg('');
+  };
+
+  const submitRenameLibrary = async (lib: Library) => {
+    const trimmed = renameLibDraft.trim();
+    if (!trimmed || trimmed === lib.name) {
+      setRenamingLibraryId(null);
+      return;
+    }
+    setErrMsg('');
+    try {
+      await api.updateLibrary({ ...lib, name: trimmed });
+      if (editingLibraryId === lib.id) {
+        setLibName(trimmed);
+      }
+      setRenamingLibraryId(null);
+      setStatusMsg(`Renamed library to "${trimmed}"`);
+      await load();
+    } catch (err) {
+      setErrMsg(err instanceof Error ? err.message : 'Failed to rename library');
+    }
+  };
+
+  const handleSaveLibrary = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setErrMsg('');
+    setStatusMsg('');
+    const paths = libPath.split(',').map((s) => s.trim()).filter(Boolean);
+    if (!libName.trim() || paths.length === 0 || !selectedProfileId) {
+      setErrMsg('Library name, root paths, and target profile are required.');
+      return;
+    }
+    try {
+      if (editingLibraryId !== null) {
+        const existing = libraries.find((l) => l.id === editingLibraryId);
+        await api.updateLibrary({
+          id: editingLibraryId,
+          name: libName.trim(),
+          paths,
+          enabled: libEnabled,
+          profile_id: selectedProfileId,
+          auto_delete_failures: existing?.auto_delete_failures ?? false,
+        });
+        setStatusMsg(`Saved settings for "${libName.trim()}"`);
+      } else {
+        await api.createLibrary({
+          name: libName.trim(),
+          paths,
+          enabled: libEnabled,
+          profile_id: selectedProfileId,
+          auto_delete_failures: false,
+        });
+        setStatusMsg(`Added library "${libName.trim()}"`);
+      }
+      setShowLibraryEditor(false);
+      await load();
+    } catch (err) {
+      setErrMsg(err instanceof Error ? err.message : 'Failed to save library');
+    }
   };
 
   const handleDeleteLibrary = async (lib: Library) => {
     await api.deleteLibrary(lib.id);
+    if (editingLibraryId === lib.id) {
+      setShowLibraryEditor(false);
+      setEditingLibraryId(null);
+    }
     setStatusMsg(`Deleted library "${lib.name}"`);
     await load();
   };
@@ -435,9 +357,15 @@ export function SetupWizard() {
     await load();
   };
 
+  const editingLibrary = editingLibraryId !== null ? libraries.find((l) => l.id === editingLibraryId) ?? null : null;
+
   return (
-    <div className="grid gap-6 lg:grid-cols-2">
-      <div className="space-y-6">
+    <div className="space-y-6">
+      {statusMsg && <p className="rounded-lg bg-sky-500/15 px-4 py-2.5 text-xs text-sky-300">{statusMsg}</p>}
+      {errMsg && <p className="rounded-lg bg-rose-500/15 px-4 py-2.5 text-xs text-rose-300">{errMsg}</p>}
+
+      {/* Top row: Profiles list on left, profile details editor on right */}
+      <div className="grid items-start gap-6 lg:grid-cols-2">
         <div className="space-y-3 rounded-xl border border-neutral-800/80 bg-neutral-950 p-5">
           <div className="flex items-center justify-between">
             <h2 className="text-base font-semibold text-white">Target Profiles</h2>
@@ -449,8 +377,6 @@ export function SetupWizard() {
               <Plus className="h-3.5 w-3.5" /> New Profile
             </button>
           </div>
-          {statusMsg && <p className="rounded-lg bg-sky-500/15 px-3 py-2 text-xs text-sky-300">{statusMsg}</p>}
-          {errMsg && <p className="rounded-lg bg-rose-500/15 px-3 py-2 text-xs text-rose-300">{errMsg}</p>}
 
           <div className="space-y-2">
             {profiles.length === 0 && <p className="text-xs text-neutral-500">No profiles yet. Create one below.</p>}
@@ -534,8 +460,9 @@ export function SetupWizard() {
           </div>
         </div>
 
-        {showProfileEditor && (
-        <form onSubmit={handleSaveProfile} className="space-y-5 rounded-xl border border-neutral-800/80 bg-neutral-950 p-5">
+        <div>
+          {showProfileEditor && (
+          <form onSubmit={handleSaveProfile} className="space-y-5 rounded-xl border border-neutral-800/80 bg-neutral-950 p-5">
           <div className="flex items-center justify-between">
             <h2 className="text-base font-semibold text-white">
               {editingProfileId !== null ? `Edit Profile: ${profName}` : 'Create Target Profile'}
@@ -780,68 +707,227 @@ export function SetupWizard() {
           </div>
         </form>
         )}
+        </div>
       </div>
 
-      <div className="space-y-6">
-        <form onSubmit={handleCreateLibrary} className="space-y-4 rounded-xl border border-neutral-800/80 bg-neutral-950 p-5">
-          <h2 className="text-base font-semibold text-white">Add Library</h2>
-          <div className="grid gap-3 sm:grid-cols-2">
-            <label htmlFor="add-lib-name" className="text-xs text-neutral-300">
-              Library Name
-              <input
-                id="add-lib-name"
-                name="add-lib-name"
-                placeholder="e.g. Movies"
-                value={libName}
-                onChange={(e) => setLibName(e.target.value)}
-                className="mt-1 w-full rounded-lg border border-neutral-800 bg-black px-3 py-2 text-sm text-white"
-              />
-            </label>
-            <label htmlFor="add-lib-profile" className="text-xs text-neutral-300">
-              Target Profile
-              <select
-                id="add-lib-profile"
-                name="add-lib-profile"
-                value={selectedProfileId}
-                onChange={(e) => setSelectedProfileId(Number(e.target.value))}
-                className="mt-1 w-full rounded-lg border border-neutral-800 bg-black px-3 py-2 text-sm text-white"
-              >
-                {profiles.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
-              </select>
-            </label>
-          </div>
-          <label htmlFor="add-lib-paths" className="block text-xs text-neutral-300">
-            Root Paths (comma-separated)
-            <input
-              id="add-lib-paths"
-              name="add-lib-paths"
-              placeholder="/media/movies"
-              value={libPath}
-              onChange={(e) => setLibPath(e.target.value)}
-              className="mt-1 w-full rounded-lg border border-neutral-800 bg-black px-3 py-2 text-sm text-white"
-            />
-          </label>
-          <div className="flex justify-end">
+      {/* Bottom row: Libraries list on left, library details editor on right */}
+      <div className="grid items-start gap-6 lg:grid-cols-2">
+        <div className="space-y-3 rounded-xl border border-neutral-800/80 bg-neutral-950 p-5">
+          <div className="flex items-center justify-between">
+            <h2 className="text-base font-semibold text-white">Libraries</h2>
             <button
-              type="submit"
-              className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-500 px-4 py-2 text-sm font-medium text-slate-950 hover:bg-emerald-400"
+              type="button"
+              onClick={resetLibraryToNew}
+              className="inline-flex items-center gap-1 rounded-lg bg-emerald-500/20 px-3 py-1.5 text-xs font-medium text-emerald-300 hover:bg-emerald-500/30"
             >
-              <FolderPlus className="h-4 w-4" /> Add Library
+              <Plus className="h-3.5 w-3.5" /> New Library
             </button>
           </div>
-        </form>
 
-        {libraries.map((lib) => (
-          <LibraryCard
-            key={lib.id}
-            library={lib}
-            profiles={profiles}
-            onSave={handleUpdateLibrary}
-            onDelete={handleDeleteLibrary}
-            onScan={handleScan}
-            onRequestAutoDelete={setConfirmAutoDeleteLib}
-          />
-        ))}
+          <div className="space-y-2">
+            {libraries.length === 0 && <p className="text-xs text-neutral-500">No libraries yet. Click New Library to add one.</p>}
+            {libraries.map((lib) => (
+              <div
+                key={lib.id}
+                className={`flex flex-wrap items-center justify-between gap-2 rounded-lg border p-3 ${
+                  showLibraryEditor && editingLibraryId === lib.id
+                    ? 'border-emerald-500/50 bg-emerald-500/5'
+                    : 'border-neutral-800 bg-black'
+                }`}
+              >
+                {renamingLibraryId === lib.id ? (
+                  <div className="flex flex-1 flex-wrap items-center gap-2">
+                    <input
+                      id={`rename-library-${lib.id}`}
+                      name={`rename-library-${lib.id}`}
+                      aria-label="New library name"
+                      value={renameLibDraft}
+                      onChange={(e) => setRenameLibDraft(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          void submitRenameLibrary(lib);
+                        } else if (e.key === 'Escape') {
+                          setRenamingLibraryId(null);
+                        }
+                      }}
+                      className="min-w-[160px] flex-1 rounded-md border border-neutral-700 bg-neutral-950 px-2.5 py-1 text-sm text-white"
+                      autoFocus
+                    />
+                    <button
+                      type="button"
+                      onClick={() => submitRenameLibrary(lib)}
+                      className="rounded-md bg-emerald-500 px-2.5 py-1 text-xs font-medium text-slate-950 hover:bg-emerald-400"
+                    >
+                      Save
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setRenamingLibraryId(null)}
+                      className="rounded-md bg-neutral-800 px-2.5 py-1 text-xs text-neutral-300 hover:bg-neutral-700"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                ) : (
+                  <>
+                    <div className="text-sm font-medium text-white">{lib.name}</div>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => startRenameLibrary(lib)}
+                        className="rounded-md bg-neutral-800 px-2.5 py-1 text-xs text-neutral-300 hover:bg-neutral-700"
+                      >
+                        Rename
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => loadLibraryIntoEditor(lib)}
+                        className="inline-flex items-center gap-1 rounded-md bg-sky-500/15 px-2.5 py-1 text-xs text-sky-300 hover:bg-sky-500/25"
+                      >
+                        <Pencil className="h-3 w-3" /> Edit
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteLibrary(lib)}
+                        className="inline-flex items-center gap-1 rounded-md bg-rose-500/15 px-2.5 py-1 text-xs text-rose-300 hover:bg-rose-500/25"
+                        title="Delete Library"
+                        aria-label={`Delete ${lib.name}`}
+                      >
+                        <Trash2 className="h-3 w-3" />
+                      </button>
+                    </div>
+                  </>
+                )}
+              </div>
+            ))}
+          </div>
+        </div>
+
+        <div>
+          {showLibraryEditor && (
+            <form onSubmit={handleSaveLibrary} className="space-y-4 rounded-xl border border-neutral-800/80 bg-neutral-950 p-5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h2 className="text-base font-semibold text-white">
+                  {editingLibrary ? `Edit Library: ${editingLibrary.name}` : 'Add Library'}
+                </h2>
+                <div className="flex items-center gap-2">
+                  {editingLibrary && (
+                    <button
+                      type="button"
+                      onClick={() => handleScan(editingLibrary.id)}
+                      className="inline-flex items-center gap-1 rounded-lg bg-sky-500/20 px-3 py-1.5 text-xs font-medium text-sky-300 hover:bg-sky-500/30"
+                    >
+                      <Play className="h-3.5 w-3.5" /> Scan Now
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setShowLibraryEditor(false)}
+                    className="rounded-lg border border-neutral-800 bg-black px-2.5 py-1 text-xs text-neutral-400 hover:text-white"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </div>
+
+              <div className="grid gap-3 sm:grid-cols-2">
+                <label htmlFor="lib-name" className="text-xs text-neutral-300">
+                  Library Name
+                  <input
+                    id="lib-name"
+                    name="lib-name"
+                    placeholder="e.g. Movies"
+                    value={libName}
+                    onChange={(e) => setLibName(e.target.value)}
+                    className="mt-1 w-full rounded-lg border border-neutral-800 bg-black px-3 py-2 text-sm text-white"
+                  />
+                </label>
+                <label htmlFor="lib-profile" className="text-xs text-neutral-300">
+                  Target Profile
+                  <select
+                    id="lib-profile"
+                    name="lib-profile"
+                    value={selectedProfileId}
+                    onChange={(e) => setSelectedProfileId(Number(e.target.value))}
+                    className="mt-1 w-full rounded-lg border border-neutral-800 bg-black px-3 py-2 text-sm text-white"
+                  >
+                    {profiles.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+                  </select>
+                </label>
+              </div>
+
+              <label htmlFor="lib-paths" className="block text-xs text-neutral-300">
+                Root Paths (comma-separated)
+                <input
+                  id="lib-paths"
+                  name="lib-paths"
+                  placeholder="/media/movies"
+                  value={libPath}
+                  onChange={(e) => setLibPath(e.target.value)}
+                  className="mt-1 w-full rounded-lg border border-neutral-800 bg-black px-3 py-2 text-sm text-white"
+                />
+              </label>
+
+              <div className="space-y-3 rounded-lg border border-neutral-800/80 bg-black p-3.5">
+                <label htmlFor="lib-enabled" className="flex items-center gap-2.5 text-xs text-neutral-200">
+                  <input
+                    id="lib-enabled"
+                    name="lib-enabled"
+                    type="checkbox"
+                    checked={libEnabled}
+                    onChange={(e) => setLibEnabled(e.target.checked)}
+                  />
+                  Enable watching &amp; automatic scanning for this library
+                </label>
+
+                {editingLibrary && (
+                  <div className="border-t border-neutral-800/80 pt-3">
+                    <label htmlFor="lib-autodelete" className="flex items-start gap-2.5 text-xs">
+                      <input
+                        id="lib-autodelete"
+                        name="lib-autodelete"
+                        type="checkbox"
+                        checked={editingLibrary.auto_delete_failures}
+                        onChange={() => {
+                          if (editingLibrary.auto_delete_failures) {
+                            void api.updateLibrary({ ...editingLibrary, auto_delete_failures: false }).then(load);
+                          } else {
+                            setConfirmAutoDeleteLib(editingLibrary);
+                          }
+                        }}
+                        className="mt-0.5"
+                      />
+                      <span>
+                        <span className="font-semibold text-rose-300">Auto-Delete Failed Files</span>
+                        <span className="block text-neutral-400">
+                          Off by default. Permanently deletes source files when a transcode or verification fails.
+                        </span>
+                      </span>
+                    </label>
+                  </div>
+                )}
+              </div>
+
+              <div className="flex items-center gap-3">
+                <button
+                  type="submit"
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-500 px-4 py-2 text-sm font-medium text-slate-950 hover:bg-emerald-400"
+                >
+                  {editingLibrary ? <Save className="h-4 w-4" /> : <FolderPlus className="h-4 w-4" />}
+                  {editingLibrary ? 'Save Library Settings' : 'Add Library'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowLibraryEditor(false)}
+                  className="rounded-lg border border-neutral-800 bg-black px-4 py-2 text-sm font-medium text-neutral-300 hover:bg-neutral-900"
+                >
+                  Cancel
+                </button>
+              </div>
+            </form>
+          )}
+        </div>
       </div>
 
       {confirmAutoDeleteLib && (
