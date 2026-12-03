@@ -97,6 +97,7 @@ func main() {
 	var activeMu sync.Mutex
 	activeJobIDs := map[string]string{}
 	activeByType := map[string]int{}
+	jobCancels := map[string]context.CancelFunc{}
 	workers := nodegrpc.NodeWorkers{CPU: 1, IO: 1}
 	if hasNVENC {
 		workers.GPU = 1
@@ -157,6 +158,16 @@ func main() {
 					workers = *hbResp.Workers
 					activeMu.Unlock()
 				}
+				if len(hbResp.CancelledJobIDs) > 0 {
+					activeMu.Lock()
+					for _, cid := range hbResp.CancelledJobIDs {
+						if cancel, ok := jobCancels[cid]; ok && cancel != nil {
+							log.Printf("Cancelling active job %s per server heartbeat", cid)
+							cancel()
+						}
+					}
+					activeMu.Unlock()
+				}
 			}
 		case <-pollTicker.C:
 			for {
@@ -183,20 +194,24 @@ func main() {
 				if wt == "" {
 					wt = "cpu"
 				}
+				jobCtx, jobCancel := context.WithCancel(ctx)
 				activeMu.Lock()
 				activeJobIDs[claimResp.JobID] = wt
 				activeByType[wt]++
+				jobCancels[claimResp.JobID] = jobCancel
 				activeMu.Unlock()
 
-				go func(job nodegrpc.ClaimJobResponse, workerType string) {
+				go func(job nodegrpc.ClaimJobResponse, workerType string, jCtx context.Context, jCancel context.CancelFunc) {
 					var slotMu sync.Mutex
 					heldType := workerType
 					defer func() {
+						jCancel()
 						slotMu.Lock()
 						ht := heldType
 						slotMu.Unlock()
 						activeMu.Lock()
 						delete(activeJobIDs, job.JobID)
+						delete(jobCancels, job.JobID)
 						if ht != "" && activeByType[ht] > 0 {
 							activeByType[ht]--
 						}
@@ -248,8 +263,8 @@ func main() {
 							}
 						}
 					}
-					runRemoteJob(ctx, conn, serverAddr, nodeID, cacheDir, ffmpegPath, job, onTranscodeDone)
-				}(claimResp, wt)
+					runRemoteJob(jCtx, ctx, jCancel, conn, serverAddr, nodeID, cacheDir, ffmpegPath, job, onTranscodeDone)
+				}(claimResp, wt, jobCtx, jobCancel)
 			}
 		}
 	}
@@ -266,7 +281,8 @@ func buildHTTPStreamURL(serverAddr, streamPath string, httpPort int) string {
 	return fmt.Sprintf("http://%s:%d%s", host, httpPort, streamPath)
 }
 
-func runRemoteJob(ctx context.Context, conn *grpc.ClientConn, serverAddr, nodeID, cacheDir, ffmpegPath string, job nodegrpc.ClaimJobResponse, onTranscodeDone func()) {
+func runRemoteJob(jobCtx, rootCtx context.Context, jobCancel context.CancelFunc, conn *grpc.ClientConn, serverAddr, nodeID, cacheDir, ffmpegPath string, job nodegrpc.ClaimJobResponse, onTranscodeDone func()) {
+	ctx := jobCtx
 	log.Printf("Claimed job %s (%s): %s", job.JobID, job.WorkerType, job.InputPath)
 	start := time.Now()
 	var logBuf bytes.Buffer
@@ -379,7 +395,7 @@ func runRemoteJob(ctx context.Context, conn *grpc.ClientConn, serverAddr, nodeID
 					bn = bnTracker.Update("Transcoding", procCPU, inIOWait, metrics.SampleGPU())
 				}
 				var resp nodegrpc.JobProgressResponse
-				_ = conn.Invoke(ctx, "/"+nodegrpc.ServiceName+"/ReportJobProgress", &nodegrpc.JobProgressRequest{
+				if err := conn.Invoke(rootCtx, "/"+nodegrpc.ServiceName+"/ReportJobProgress", &nodegrpc.JobProgressRequest{
 					JobID:      job.JobID,
 					NodeID:     nodeID,
 					Percent:    info.Percent,
@@ -390,7 +406,10 @@ func runRemoteJob(ctx context.Context, conn *grpc.ClientConn, serverAddr, nodeID
 					Stage:      "Transcoding",
 					Bottleneck: bn,
 					LogText:    logBuf.String() + "\n--- FFMPEG STDERR (LIVE) ---\n" + stderr.String(),
-				}, &resp)
+				}, &resp); err == nil && resp.Cancelled {
+					log.Printf("Job %s cancelled by server; terminating ffmpeg", job.JobID)
+					jobCancel()
+				}
 			}
 		}
 	}()
@@ -401,6 +420,11 @@ func runRemoteJob(ctx context.Context, conn *grpc.ClientConn, serverAddr, nodeID
 	close(progDone)
 	fmt.Fprintf(&logBuf, "--- FFMPEG STDOUT ---\n%s\n--- FFMPEG STDERR ---\n%s\n", stdout.String(), stderr.String())
 
+	if jobCtx.Err() != nil && rootCtx.Err() == nil {
+		log.Printf("Job %s cancelled by user", job.JobID)
+		reportCompletion(rootCtx, conn, nodeID, job.JobID, -1, "cancelled by user", logBuf.String(), time.Since(start))
+		return
+	}
 	if err != nil {
 		exitCode := 1
 		if cmd.ProcessState != nil {

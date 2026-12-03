@@ -712,6 +712,9 @@ func (s *Server) handleCancelJob(w http.ResponseWriter, r *http.Request) {
 		}
 		s.testMu.Unlock()
 	}
+	if s.hub != nil {
+		s.hub.RequestCancelJob(id)
+	}
 	if err := s.store.MarkJobCancelled(id); err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return

@@ -60,9 +60,10 @@ type HeartbeatRequest struct {
 
 // HeartbeatResponse is returned by the central server.
 type HeartbeatResponse struct {
-	OK       bool         `json:"ok"`
-	CacheDir string       `json:"cache_dir,omitempty"`
-	Workers  *NodeWorkers `json:"workers,omitempty"`
+	OK              bool         `json:"ok"`
+	CacheDir        string       `json:"cache_dir,omitempty"`
+	Workers         *NodeWorkers `json:"workers,omitempty"`
+	CancelledJobIDs []string     `json:"cancelled_job_ids,omitempty"`
 }
 
 // ClaimJobRequest is sent by a remote node polling for queued work.
@@ -119,7 +120,8 @@ type JobProgressRequest struct {
 
 // JobProgressResponse acknowledges live progress receipt.
 type JobProgressResponse struct {
-	OK bool `json:"ok"`
+	OK        bool `json:"ok"`
+	Cancelled bool `json:"cancelled,omitempty"`
 }
 
 // FileChunk carries a chunk of a media file over gRPC streaming.

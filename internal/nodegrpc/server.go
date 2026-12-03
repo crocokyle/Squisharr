@@ -70,6 +70,8 @@ type Hub struct {
 	httpPort      int
 	streamMu      sync.RWMutex
 	streamTokens  map[string]streamTokenEntry
+	cancelMu      sync.RWMutex
+	cancelledJobs map[string]bool
 	onNodeTimeout func(nodeID string)
 	onClaimJob    func(ctx context.Context, req *ClaimJobRequest) (*ClaimJobResponse, error)
 	onCompleteJob func(ctx context.Context, req *CompleteJobRequest) (*CompleteJobResponse, error)
@@ -135,6 +137,7 @@ func NewHub(staticToken, cacheDir string, onNodeTimeout func(nodeID string)) *Hu
 		nodes:         make(map[string]*RemoteNode),
 		cacheDir:      cacheDir,
 		streamTokens:  make(map[string]streamTokenEntry),
+		cancelledJobs: make(map[string]bool),
 		onNodeTimeout: onNodeTimeout,
 	}
 }
@@ -185,6 +188,31 @@ func (h *Hub) RevokeStreamToken(jobID string) {
 	h.streamMu.Lock()
 	delete(h.streamTokens, jobID)
 	h.streamMu.Unlock()
+}
+
+// RequestCancelJob marks a remote job ID as cancelled so the node kills it on the next progress/heartbeat.
+func (h *Hub) RequestCancelJob(jobID string) {
+	if jobID == "" {
+		return
+	}
+	h.RevokeStreamToken(jobID)
+	h.cancelMu.Lock()
+	if h.cancelledJobs == nil {
+		h.cancelledJobs = make(map[string]bool)
+	}
+	h.cancelledJobs[jobID] = true
+	h.cancelMu.Unlock()
+}
+
+// IsJobCancelled reports whether jobID has been cancelled by the user.
+func (h *Hub) IsJobCancelled(jobID string) bool {
+	if jobID == "" {
+		return false
+	}
+	h.cancelMu.RLock()
+	cancelled := h.cancelledJobs[jobID]
+	h.cancelMu.RUnlock()
+	return cancelled
 }
 
 // GeneratePairingToken creates a pairing token valid for ttl and persists it when a store is configured.
@@ -496,7 +524,17 @@ func (h *Hub) Heartbeat(_ context.Context, req *HeartbeatRequest) (*HeartbeatRes
 	if !ok {
 		return nil, status.Errorf(codes.NotFound, "node %q not registered", req.NodeID)
 	}
-	return &HeartbeatResponse{OK: true, CacheDir: cacheDir, Workers: &wCopy}, nil
+	var cancelledIDs []string
+	if len(req.ActiveJobIDs) > 0 {
+		h.cancelMu.RLock()
+		for _, id := range req.ActiveJobIDs {
+			if h.cancelledJobs[id] {
+				cancelledIDs = append(cancelledIDs, id)
+			}
+		}
+		h.cancelMu.RUnlock()
+	}
+	return &HeartbeatResponse{OK: true, CacheDir: cacheDir, Workers: &wCopy, CancelledJobIDs: cancelledIDs}, nil
 }
 
 func (h *Hub) ClaimJob(ctx context.Context, req *ClaimJobRequest) (*ClaimJobResponse, error) {
@@ -536,6 +574,9 @@ func (h *Hub) ClaimJob(ctx context.Context, req *ClaimJobRequest) (*ClaimJobResp
 
 func (h *Hub) CompleteJob(ctx context.Context, req *CompleteJobRequest) (*CompleteJobResponse, error) {
 	h.RevokeStreamToken(req.JobID)
+	h.cancelMu.Lock()
+	delete(h.cancelledJobs, req.JobID)
+	h.cancelMu.Unlock()
 	h.mu.RLock()
 	cb := h.onCompleteJob
 	h.mu.RUnlock()
@@ -546,13 +587,18 @@ func (h *Hub) CompleteJob(ctx context.Context, req *CompleteJobRequest) (*Comple
 }
 
 func (h *Hub) ReportJobProgress(ctx context.Context, req *JobProgressRequest) (*JobProgressResponse, error) {
+	cancelled := h.IsJobCancelled(req.JobID)
 	h.mu.RLock()
 	cb := h.onProgress
 	h.mu.RUnlock()
 	if cb == nil {
-		return &JobProgressResponse{OK: false}, nil
+		return &JobProgressResponse{OK: false, Cancelled: cancelled}, nil
 	}
-	return cb(ctx, req)
+	resp, err := cb(ctx, req)
+	if err == nil && resp != nil {
+		resp.Cancelled = cancelled
+	}
+	return resp, err
 }
 
 // StreamFile handles bidirectional chunked file streaming between server and remote node.

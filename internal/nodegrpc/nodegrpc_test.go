@@ -193,3 +193,41 @@ func TestStreamTokenLifecycle(t *testing.T) {
 		t.Fatal("expected revoked token to fail")
 	}
 }
+
+func TestRemoteJobCancellationPropagation(t *testing.T) {
+	hub := NewHub("tok", t.TempDir(), nil)
+	hub.SetJobCallbacks(nil, func(_ context.Context, req *CompleteJobRequest) (*CompleteJobResponse, error) {
+		return &CompleteJobResponse{OK: true}, nil
+	})
+	hub.SetProgressCallback(func(_ context.Context, req *JobProgressRequest) (*JobProgressResponse, error) {
+		return &JobProgressResponse{OK: true}, nil
+	})
+
+	_, _ = hub.RegisterNode(context.Background(), &RegisterRequest{NodeID: "node-1", Token: "tok", CPUCores: 4})
+	hub.RequestCancelJob("remote-job-1")
+
+	hbResp, err := hub.Heartbeat(context.Background(), &HeartbeatRequest{
+		NodeID:       "node-1",
+		ActiveJobIDs: []string{"remote-job-1", "other-job"},
+	})
+	if err != nil {
+		t.Fatalf("Heartbeat: %v", err)
+	}
+	if len(hbResp.CancelledJobIDs) != 1 || hbResp.CancelledJobIDs[0] != "remote-job-1" {
+		t.Fatalf("expected CancelledJobIDs=[remote-job-1], got %v", hbResp.CancelledJobIDs)
+	}
+
+	progResp, err := hub.ReportJobProgress(context.Background(), &JobProgressRequest{
+		JobID:  "remote-job-1",
+		NodeID: "node-1",
+		Stage:  "Transcoding",
+	})
+	if err != nil || !progResp.Cancelled {
+		t.Fatalf("expected ReportJobProgress Cancelled=true, got %+v err=%v", progResp, err)
+	}
+
+	_, _ = hub.CompleteJob(context.Background(), &CompleteJobRequest{JobID: "remote-job-1", NodeID: "node-1"})
+	if hub.IsJobCancelled("remote-job-1") {
+		t.Fatal("expected cancelled state to clear on CompleteJob")
+	}
+}
