@@ -791,3 +791,52 @@ func TestPersistentNodePausedStateAcrossRestart(t *testing.T) {
 		t.Fatalf("expected node-2 to remain paused after restart, got %+v (ok=%v)", n2, ok2)
 	}
 }
+
+func TestLibraryScanStatusAPI(t *testing.T) {
+	cfg := config.Config{
+		Port:        8484,
+		ConfigDir:   t.TempDir(),
+		CacheDir:    t.TempDir(),
+		LogsDir:     t.TempDir(),
+		AuthEnabled: false,
+	}
+	store, err := db.Open(filepath.Join(cfg.ConfigDir, "test.db"))
+	if err != nil {
+		t.Fatalf("db.Open: %v", err)
+	}
+	defer store.Close()
+
+	logStore, _ := logs.NewStore(cfg.LogsDir)
+	sched := scheduler.New(store, logStore, cfg, compiler.CPUProvider{}, "ffmpeg", "ffprobe")
+	srv := New(cfg, store, logStore, sched, compiler.CPUProvider{})
+	handler := srv.Handler()
+
+	prof, _ := store.CreateProfile("P", `{}`)
+	libDir := t.TempDir()
+	lib, _ := store.CreateLibrary("Movies", []string{libDir}, prof.ID, true, false)
+
+	recScan := httptest.NewRecorder()
+	handler.ServeHTTP(recScan, httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/libraries/%d/scan", lib.ID), nil))
+	if recScan.Code != http.StatusOK {
+		t.Fatalf("POST scan status=%d: %s", recScan.Code, recScan.Body.String())
+	}
+
+	// Poll scan-status until background scan finishes.
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		recSt := httptest.NewRecorder()
+		handler.ServeHTTP(recSt, httptest.NewRequest(http.MethodGet, "/api/libraries/scan-status", nil))
+		if recSt.Code != http.StatusOK {
+			t.Fatalf("GET scan-status code=%d", recSt.Code)
+		}
+		var st ScanState
+		if err := json.Unmarshal(recSt.Body.Bytes(), &st); err != nil {
+			t.Fatalf("decode scan-status: %v", err)
+		}
+		if st.Done && st.LibraryID == lib.ID && st.LibraryName == "Movies" {
+			return
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	t.Fatal("expected background scan-status to reach Done=true")
+}

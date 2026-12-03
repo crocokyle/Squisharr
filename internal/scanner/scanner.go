@@ -44,11 +44,42 @@ type ScanStats struct {
 	Errors     int
 }
 
+// ScanProgress reports live progress during a library scan.
+type ScanProgress struct {
+	Scanned     int
+	Total       int
+	Probed      int
+	Cached      int
+	Errors      int
+	CurrentFile string
+}
+
 // ScanLibrary walks all root paths of lib, probes new or modified media files, and caches metadata in SQLite.
 func ScanLibrary(ctx context.Context, store *db.DB, lib db.Library, ffprobePath string) (ScanStats, error) {
+	return ScanLibraryWithProgress(ctx, store, lib, ffprobePath, nil)
+}
+
+// ScanLibraryWithProgress walks all root paths of lib and invokes onProgress after each file.
+func ScanLibraryWithProgress(ctx context.Context, store *db.DB, lib db.Library, ffprobePath string, onProgress func(ScanProgress)) (ScanStats, error) {
 	var stats ScanStats
 	if !lib.Enabled {
 		return stats, nil
+	}
+
+	total := 0
+	if onProgress != nil {
+		for _, root := range lib.Paths {
+			if ctx.Err() != nil {
+				return stats, ctx.Err()
+			}
+			_ = filepath.WalkDir(root, func(path string, d fs.DirEntry, walkErr error) error {
+				if walkErr == nil && !d.IsDir() && IsMediaFile(path) {
+					total++
+				}
+				return nil
+			})
+		}
+		onProgress(ScanProgress{Total: total})
 	}
 
 	for _, root := range lib.Paths {
@@ -89,6 +120,9 @@ func ScanLibrary(ctx context.Context, store *db.DB, lib db.Library, ffprobePath 
 					}
 				}
 				stats.Cached++
+				if onProgress != nil {
+					onProgress(ScanProgress{Scanned: stats.Scanned, Total: total, Probed: stats.Probed, Cached: stats.Cached, Errors: stats.Errors, CurrentFile: filepath.Base(path)})
+				}
 				return nil
 			}
 
@@ -131,9 +165,15 @@ func ScanLibrary(ctx context.Context, store *db.DB, lib db.Library, ffprobePath 
 			}
 			if err := store.UpsertMediaFile(mf); err != nil {
 				stats.Errors++
+				if onProgress != nil {
+					onProgress(ScanProgress{Scanned: stats.Scanned, Total: total, Probed: stats.Probed, Cached: stats.Cached, Errors: stats.Errors, CurrentFile: filepath.Base(path)})
+				}
 				return nil
 			}
 			stats.Probed++
+			if onProgress != nil {
+				onProgress(ScanProgress{Scanned: stats.Scanned, Total: total, Probed: stats.Probed, Cached: stats.Cached, Errors: stats.Errors, CurrentFile: filepath.Base(path)})
+			}
 			return nil
 		})
 		if err != nil && !os.IsNotExist(err) {

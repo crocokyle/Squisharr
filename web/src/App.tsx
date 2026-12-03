@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
-import { Activity, Sliders, LogOut, Lock, FlaskConical, Server } from 'lucide-react';
-import { api, AuthStatus, JobStatusCounts } from './api';
+import { Activity, Sliders, LogOut, Lock, FlaskConical, Server, Loader2, CheckCircle2, AlertCircle, X } from 'lucide-react';
+import { api, AuthStatus, JobStatusCounts, ScanStatus } from './api';
 import { Dashboard } from './components/Dashboard';
 import { ActiveJobsCard, JobTabsCard } from './components/JobsView';
 import { SetupWizard } from './components/SetupWizard';
@@ -36,6 +36,8 @@ export default function App() {
   const [workersPaused, setWorkersPaused] = useState<boolean>(true);
   const [nodesRefreshKey, setNodesRefreshKey] = useState<number>(0);
   const [liveJobCounts, setLiveJobCounts] = useState<JobStatusCounts | undefined>();
+  const [scanStatus, setScanStatus] = useState<ScanStatus | null>(null);
+  const [dismissedScanAt, setDismissedScanAt] = useState<string>('');
 
   const navigate = (next: NavTab) => {
     setTab(next);
@@ -63,6 +65,15 @@ export default function App() {
     const t = setInterval(syncWorkers, 5000);
     return () => clearInterval(t);
   }, []);
+
+  useEffect(() => {
+    if (auth?.enabled && !auth.authenticated) return;
+    const pollScan = () =>
+      api.getScanStatus().then((st) => setScanStatus(st)).catch(() => {});
+    pollScan();
+    const t = setInterval(pollScan, 1000);
+    return () => clearInterval(t);
+  }, [auth?.enabled, auth?.authenticated]);
 
   const setPaused = async (paused: boolean) => {
     const res = await api.setWorkersPaused(paused);
@@ -120,8 +131,76 @@ export default function App() {
   const openHistory = (id: number, path: string, mode: 'live' | 'test' = 'live') =>
     setHistoryTarget({ id, path, mode });
 
+  const showScanToast =
+    scanStatus &&
+    (scanStatus.active || (scanStatus.done && scanStatus.updated_at !== dismissedScanAt));
+  const scanPct =
+    scanStatus && scanStatus.total > 0
+      ? Math.min(100, Math.round((scanStatus.scanned / scanStatus.total) * 100))
+      : 0;
+
   return (
     <div className="min-h-screen bg-black text-neutral-100">
+      {showScanToast && scanStatus && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="fixed top-4 left-1/2 z-50 w-[min(92vw,32rem)] -translate-x-1/2 rounded-xl border border-neutral-800 bg-neutral-950/95 px-4 py-3 shadow-2xl ring-1 ring-white/5 backdrop-blur-sm"
+        >
+          <div className="flex items-start justify-between gap-3">
+            <div className="flex min-w-0 items-center gap-2.5">
+              {scanStatus.active ? (
+                <Loader2 className="h-4 w-4 shrink-0 animate-spin text-sky-400" />
+              ) : scanStatus.error ? (
+                <AlertCircle className="h-4 w-4 shrink-0 text-rose-400" />
+              ) : (
+                <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-400" />
+              )}
+              <div className="min-w-0">
+                <div className="truncate text-xs font-semibold text-white">
+                  {scanStatus.active
+                    ? `Scanning ${scanStatus.library_name || 'library'}...`
+                    : scanStatus.error
+                      ? `Scan failed: ${scanStatus.library_name || 'library'}`
+                      : `Scan complete: ${scanStatus.library_name || 'library'}`}
+                </div>
+                <div className="truncate text-[11px] text-neutral-400">
+                  {scanStatus.active ? (
+                    <>
+                      {scanStatus.total > 0
+                        ? `${scanStatus.scanned} / ${scanStatus.total} files (${scanPct}%)`
+                        : `${scanStatus.scanned} files scanned`}
+                      {scanStatus.current_file ? ` · ${scanStatus.current_file}` : ''}
+                    </>
+                  ) : scanStatus.error ? (
+                    scanStatus.error
+                  ) : (
+                    `${scanStatus.scanned} files scanned · ${scanStatus.queued} queued`
+                  )}
+                </div>
+              </div>
+            </div>
+            {!scanStatus.active && (
+              <button
+                type="button"
+                aria-label="Dismiss scan notification"
+                onClick={() => setDismissedScanAt(scanStatus.updated_at)}
+                className="rounded-md p-1 text-neutral-500 hover:bg-neutral-900 hover:text-white"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            )}
+          </div>
+          {scanStatus.active && (
+            <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-neutral-800">
+              <div
+                className="h-full rounded-full bg-sky-500 transition-all duration-300"
+                style={{ width: `${scanStatus.total > 0 ? scanPct : 100}%` }}
+              />
+            </div>
+          )}
+        </div>
+      )}
       <header className="border-b border-neutral-800/80 bg-black/90 backdrop-blur-xs">
         <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-4 px-6 py-3.5">
           <a

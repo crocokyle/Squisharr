@@ -175,7 +175,8 @@ export const api = {
   updateLibrary: (lib: Library) =>
     req<Library>(`/api/libraries/${lib.id}`, { method: 'PUT', body: JSON.stringify(lib) }),
   deleteLibrary: (id: number) => req(`/api/libraries/${id}`, { method: 'DELETE' }),
-  scanLibrary: (id: number) => req(`/api/libraries/${id}/scan`, { method: 'POST' }),
+  scanLibrary: (id: number) => req<{ status: string; library_id: number }>(`/api/libraries/${id}/scan`, { method: 'POST' }),
+  getScanStatus: () => req<ScanStatus>('/api/libraries/scan-status'),
   testModeSignatures: (libraryId: number) =>
     req<{ library_id: number; unique_signatures: number; probed_files: number }>(
       `/api/test-mode/signatures?library_id=${libraryId}`,
@@ -303,6 +304,22 @@ export interface DownloadsResponse {
 export interface NodeUtilizationResponse {
   nodes: { node_id: string; label: string }[];
   series: Record<string, string | number>[];
+}
+
+export interface ScanStatus {
+  active: boolean;
+  library_id: number;
+  library_name: string;
+  scanned: number;
+  total: number;
+  probed: number;
+  cached: number;
+  errors: number;
+  queued: number;
+  current_file?: string;
+  done?: boolean;
+  error?: string;
+  updated_at: string;
 }
 
 export interface SampleLibraryProgress {

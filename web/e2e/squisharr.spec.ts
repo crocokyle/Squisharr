@@ -680,4 +680,45 @@ test.describe('Squisharr Web UI', () => {
 
     expect(errors).toEqual([]);
   });
+
+  test('Library scan toast displays progress at the top and stays visible across page switches', async ({ page }) => {
+    const errors = trackErrors(page);
+
+    await page.route('**/api/libraries/scan-status', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          active: true,
+          library_id: 1,
+          library_name: 'Cyberpunk',
+          scanned: 3,
+          total: 10,
+          probed: 2,
+          cached: 1,
+          errors: 0,
+          queued: 0,
+          current_file: 'S02E03.mkv',
+          updated_at: new Date().toISOString(),
+        }),
+      });
+    });
+
+    await page.goto('/');
+    const toast = page.getByRole('status');
+    await expect(toast).toBeVisible();
+    await expect(toast).toContainText('Scanning Cyberpunk...');
+    await expect(toast).toContainText('3 / 10 files (30%)');
+    await expect(toast).toContainText('S02E03.mkv');
+
+    // Switch pages and verify toast remains visible.
+    await page.getByRole('link', { name: 'Libraries & Profiles' }).click();
+    await expect(toast).toBeVisible();
+    await expect(toast).toContainText('Scanning Cyberpunk...');
+
+    await page.getByRole('link', { name: 'Test Mode' }).click();
+    await expect(toast).toBeVisible();
+
+    expect(errors).toEqual([]);
+  });
 });

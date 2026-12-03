@@ -71,6 +71,26 @@ type Server struct {
 
 	onLibsMu           sync.RWMutex
 	onLibrariesChanged func()
+
+	scanMu    sync.RWMutex
+	scanState ScanState
+}
+
+// ScanState describes the current or recently completed background library scan.
+type ScanState struct {
+	Active      bool      `json:"active"`
+	LibraryID   int64     `json:"library_id"`
+	LibraryName string    `json:"library_name"`
+	Scanned     int       `json:"scanned"`
+	Total       int       `json:"total"`
+	Probed      int       `json:"probed"`
+	Cached      int       `json:"cached"`
+	Errors      int       `json:"errors"`
+	Queued      int       `json:"queued"`
+	CurrentFile string    `json:"current_file,omitempty"`
+	Done        bool      `json:"done,omitempty"`
+	Error       string    `json:"error,omitempty"`
+	UpdatedAt   time.Time `json:"updated_at"`
 }
 
 // SetOnLibrariesChanged registers a callback invoked whenever libraries are created, updated, or deleted.
@@ -88,13 +108,61 @@ func (s *Server) notifyLibrariesChanged(scanLib *db.Library) {
 		fn()
 	}
 	if scanLib != nil && scanLib.Enabled && s.store != nil && s.sched != nil {
-		libCopy := *scanLib
-		go func() {
-			if _, err := scanner.ScanLibrary(context.Background(), s.store, libCopy, "ffprobe"); err == nil {
-				_, _ = s.sched.EnqueueLibrary(libCopy)
-			}
-		}()
+		s.startLibraryScan(*scanLib)
 	}
+}
+
+func (s *Server) startLibraryScan(lib db.Library) {
+	if s.store == nil || s.sched == nil || !lib.Enabled {
+		return
+	}
+	s.scanMu.Lock()
+	s.scanState = ScanState{
+		Active:      true,
+		LibraryID:   lib.ID,
+		LibraryName: lib.Name,
+		UpdatedAt:   time.Now().UTC(),
+	}
+	s.scanMu.Unlock()
+
+	go func() {
+		stats, err := scanner.ScanLibraryWithProgress(context.Background(), s.store, lib, "ffprobe", func(p scanner.ScanProgress) {
+			s.scanMu.Lock()
+			s.scanState.Scanned = p.Scanned
+			s.scanState.Total = p.Total
+			s.scanState.Probed = p.Probed
+			s.scanState.Cached = p.Cached
+			s.scanState.Errors = p.Errors
+			s.scanState.CurrentFile = p.CurrentFile
+			s.scanState.UpdatedAt = time.Now().UTC()
+			s.scanMu.Unlock()
+		})
+		queued := 0
+		var errMsg string
+		if err != nil {
+			errMsg = err.Error()
+		} else if q, qErr := s.sched.EnqueueLibrary(lib); qErr != nil {
+			errMsg = qErr.Error()
+		} else {
+			queued = q
+		}
+		s.scanMu.Lock()
+		s.scanState = ScanState{
+			Active:      false,
+			Done:        true,
+			LibraryID:   lib.ID,
+			LibraryName: lib.Name,
+			Scanned:     stats.Scanned,
+			Total:       s.scanState.Total,
+			Probed:      stats.Probed,
+			Cached:      stats.Cached,
+			Errors:      stats.Errors,
+			Queued:      queued,
+			Error:       errMsg,
+			UpdatedAt:   time.Now().UTC(),
+		}
+		s.scanMu.Unlock()
+	}()
 }
 
 // New constructs a Server with all API routes and embedded SPA handler.
@@ -167,6 +235,7 @@ func (s *Server) Handler() http.Handler {
 	api.HandleFunc("PUT /api/libraries/{id}", s.handleUpdateLibrary)
 	api.HandleFunc("DELETE /api/libraries/{id}", s.handleDeleteLibrary)
 	api.HandleFunc("POST /api/libraries/{id}/scan", s.handleScanLibrary)
+	api.HandleFunc("GET /api/libraries/scan-status", s.handleGetScanStatus)
 
 	api.HandleFunc("GET /api/workers", s.handleGetWorkers)
 	api.HandleFunc("PUT /api/workers", s.handleSetWorkers)
@@ -495,20 +564,21 @@ func (s *Server) handleScanLibrary(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "library not found"})
 		return
 	}
-	stats, err := scanner.ScanLibrary(r.Context(), s.store, *lib, "ffprobe")
-	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
-		return
-	}
-	queued, err := s.sched.EnqueueLibrary(*lib)
-	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
-		return
-	}
+	s.startLibraryScan(*lib)
 	writeJSON(w, http.StatusOK, map[string]any{
-		"scan":   stats,
-		"queued": queued,
+		"status":     "scanning",
+		"library_id": lib.ID,
 	})
+}
+
+func (s *Server) handleGetScanStatus(w http.ResponseWriter, r *http.Request) {
+	s.scanMu.RLock()
+	st := s.scanState
+	s.scanMu.RUnlock()
+	if !st.Active && st.Done && !st.UpdatedAt.IsZero() && time.Since(st.UpdatedAt) > 6*time.Second {
+		st = ScanState{}
+	}
+	writeJSON(w, http.StatusOK, st)
 }
 
 func (s *Server) handleGetWorkers(w http.ResponseWriter, r *http.Request) {
