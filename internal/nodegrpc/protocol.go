@@ -34,6 +34,7 @@ type RegisterRequest struct {
 	CPUCores       int      `json:"cpu_cores"`
 	HasNVENC       bool     `json:"has_nvenc"`
 	NVENCCodecs    []string `json:"nvenc_codecs,omitempty"`
+	CacheDir       string   `json:"cache_dir,omitempty"`
 	CacheFreeBytes int64    `json:"cache_free_bytes"`
 }
 
@@ -53,7 +54,8 @@ type HeartbeatRequest struct {
 
 // HeartbeatResponse is returned by the central server.
 type HeartbeatResponse struct {
-	OK bool `json:"ok"`
+	OK       bool   `json:"ok"`
+	CacheDir string `json:"cache_dir,omitempty"`
 }
 
 // ClaimJobRequest is sent by a remote node polling for queued work.

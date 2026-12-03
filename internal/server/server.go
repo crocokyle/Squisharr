@@ -147,6 +147,7 @@ func (s *Server) Handler() http.Handler {
 	api.HandleFunc("GET /api/nodes", s.handleListNodes)
 	api.HandleFunc("PUT /api/nodes/{id}/workers", s.handleSetNodeWorkers)
 	api.HandleFunc("POST /api/nodes/{id}/paused", s.handleSetNodePaused)
+	api.HandleFunc("PUT /api/nodes/{id}/cache-dir", s.handleSetNodeCacheDir)
 	api.HandleFunc("POST /api/nodes/pairing-token", s.handlePairingToken)
 	api.HandleFunc("GET /api/downloads", s.handleListDownloads)
 	api.HandleFunc("GET /api/downloads/{filename}", s.handleDownloadBinary)
@@ -1207,6 +1208,7 @@ func (s *Server) handleListNodes(w http.ResponseWriter, r *http.Request) {
 		IsLocal:  true,
 		CPUCores: runtime.NumCPU(),
 		HasNVENC: s.encoder != nil && s.encoder.Name() == "nvenc",
+		CacheDir: s.sched.GetCacheDir(),
 		Online:   true,
 		Paused:   s.sched.IsPaused(),
 		Workers: nodegrpc.NodeWorkers{
@@ -1269,6 +1271,32 @@ func (s *Server) handleSetNodePaused(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"node_id": id, "paused": req.Paused})
+}
+
+func (s *Server) handleSetNodeCacheDir(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	var req struct {
+		CacheDir string `json:"cache_dir"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json"})
+		return
+	}
+	dir := strings.TrimSpace(req.CacheDir)
+	if id == "local" {
+		s.sched.SetCacheDir(dir)
+		writeJSON(w, http.StatusOK, map[string]any{"node_id": "local", "cache_dir": s.sched.GetCacheDir()})
+		return
+	}
+	if s.hub == nil {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "node hub unavailable"})
+		return
+	}
+	if err := s.hub.SetNodeCacheDir(id, dir); err != nil {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"node_id": id, "cache_dir": dir})
 }
 
 func (s *Server) handlePairingToken(w http.ResponseWriter, r *http.Request) {

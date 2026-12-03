@@ -33,6 +33,7 @@ type RemoteNode struct {
 	CPUCores       int         `json:"cpu_cores"`
 	HasNVENC       bool        `json:"has_nvenc"`
 	NVENCCodecs    []string    `json:"nvenc_codecs,omitempty"`
+	CacheDir       string      `json:"cache_dir"`
 	CacheFreeBytes int64       `json:"cache_free_bytes"`
 	Online         bool        `json:"online"`
 	Paused         bool        `json:"paused"`
@@ -177,6 +178,7 @@ func (h *Hub) RegisterNode(_ context.Context, req *RegisterRequest) (*RegisterRe
 		CPUCores:       req.CPUCores,
 		HasNVENC:       req.HasNVENC,
 		NVENCCodecs:    req.NVENCCodecs,
+		CacheDir:       req.CacheDir,
 		CacheFreeBytes: req.CacheFreeBytes,
 		Online:         true,
 		Paused:         true,
@@ -220,19 +222,33 @@ func (h *Hub) SetNodeWorkers(nodeID string, w NodeWorkers) error {
 	return nil
 }
 
+// SetNodeCacheDir updates the cache directory for a remote node.
+func (h *Hub) SetNodeCacheDir(nodeID, cacheDir string) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	n, ok := h.nodes[nodeID]
+	if !ok {
+		return fmt.Errorf("node %q not found", nodeID)
+	}
+	n.CacheDir = cacheDir
+	return nil
+}
+
 func (h *Hub) Heartbeat(_ context.Context, req *HeartbeatRequest) (*HeartbeatResponse, error) {
 	h.mu.Lock()
 	n, ok := h.nodes[req.NodeID]
+	var cacheDir string
 	if ok {
 		n.Online = true
 		n.LastHeartbeat = time.Now()
 		n.CacheFreeBytes = req.CacheFreeBytes
+		cacheDir = n.CacheDir
 	}
 	h.mu.Unlock()
 	if !ok {
 		return nil, status.Errorf(codes.NotFound, "node %q not registered", req.NodeID)
 	}
-	return &HeartbeatResponse{OK: true}, nil
+	return &HeartbeatResponse{OK: true, CacheDir: cacheDir}, nil
 }
 
 func (h *Hub) ClaimJob(ctx context.Context, req *ClaimJobRequest) (*ClaimJobResponse, error) {

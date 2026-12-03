@@ -43,6 +43,7 @@ type Scheduler struct {
 	mu            sync.RWMutex
 	counts        WorkerCounts
 	paused        bool
+	localCacheDir string
 	cancelMu      sync.Mutex
 	activeCancels map[string]context.CancelFunc
 	claimMu       sync.Mutex
@@ -75,6 +76,7 @@ func New(store *db.DB, logStore *logs.Store, cfg config.Config, encoder compiler
 		ffprobePath:   ffprobePath,
 		counts:        counts,
 		paused:        true,
+		localCacheDir: cfg.CacheDir,
 		activeCancels: make(map[string]context.CancelFunc),
 	}
 }
@@ -129,6 +131,20 @@ func (s *Scheduler) IsPaused() bool {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return s.paused
+}
+
+// GetCacheDir returns the host node's configured cache directory.
+func (s *Scheduler) GetCacheDir() string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.localCacheDir
+}
+
+// SetCacheDir updates the host node's cache directory for subsequent jobs.
+func (s *Scheduler) SetCacheDir(dir string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.localCacheDir = strings.TrimSpace(dir)
 }
 
 // RecoverOnStartup marks interrupted running jobs as failed and purges orphaned cache temp files.
@@ -499,7 +515,7 @@ func (s *Scheduler) dispatchJob(ctx context.Context, job *db.Job, forceCPU bool)
 	}
 	cacheDir := strings.TrimSpace(lib.CacheDir)
 	if cacheDir == "" {
-		cacheDir = s.cfg.CacheDir
+		cacheDir = s.GetCacheDir()
 	}
 	inputPath := mf.Path
 	if cacheDir != "" {
@@ -593,7 +609,7 @@ func (s *Scheduler) CompleteRemoteJob(ctx context.Context, req *nodegrpc.Complet
 		}
 	}
 
-	remoteOut := filepath.Join(s.cfg.CacheDir, fmt.Sprintf("%s.remote.out", job.ID))
+	remoteOut := filepath.Join(s.GetCacheDir(), fmt.Sprintf("%s.remote.out", job.ID))
 	defer os.Remove(remoteOut)
 
 	if req.ExitCode != 0 {

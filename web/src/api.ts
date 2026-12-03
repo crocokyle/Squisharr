@@ -190,6 +190,11 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ paused }),
     }),
+  setNodeCacheDir: (id: string, cache_dir: string) =>
+    req<{ node_id: string; cache_dir: string }>(`/api/nodes/${encodeURIComponent(id)}/cache-dir`, {
+      method: 'PUT',
+      body: JSON.stringify({ cache_dir }),
+    }),
   createPairingToken: () => req<{ token: string; expires_in_sec: number }>('/api/nodes/pairing-token', { method: 'POST' }),
   listDownloads: () => req<DownloadsResponse>('/api/downloads'),
 };
@@ -201,6 +206,7 @@ export interface RemoteNode {
   cpu_cores: number;
   has_nvenc: boolean;
   nvenc_codecs?: string[];
+  cache_dir?: string;
   cache_free_bytes: number;
   online: boolean;
   paused: boolean;

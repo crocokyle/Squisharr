@@ -8,8 +8,9 @@ import {
   Tooltip,
   CartesianGrid,
 } from 'recharts';
-import { Cpu, HardDrive, Zap, Minus, Plus, Clock, Database, Server, Play, Pause } from 'lucide-react';
+import { Cpu, HardDrive, Zap, Minus, Plus, Clock, Database, Server } from 'lucide-react';
 import { api, DashboardStats, formatBytes, formatDurationSec, RemoteNode, WorkerCounts } from '../api';
+import { RunPauseControl } from './RunPauseControl';
 
 interface DashboardProps {
   mode?: 'live' | 'test';
@@ -22,6 +23,7 @@ export function Dashboard({ mode = 'live', refreshKey = 0, onStats }: DashboardP
   const [showSavedGB, setShowSavedGB] = useState(true);
   const [stats, setStats] = useState<DashboardStats | null>(null);
   const [nodes, setNodes] = useState<RemoteNode[]>([]);
+  const [cacheDrafts, setCacheDrafts] = useState<Record<string, string>>({});
 
   const load = () => {
     api.dashboardStats(granularity, mode)
@@ -50,10 +52,20 @@ export function Dashboard({ mode = 'live', refreshKey = 0, onStats }: DashboardP
     setNodes((prev) => prev.map((n) => (n.node_id === node.node_id ? { ...n, workers: next } : n)));
   };
 
-  const toggleNodePaused = async (node: RemoteNode) => {
-    const nextPaused = !node.paused;
+  const setNodePaused = async (node: RemoteNode, nextPaused: boolean) => {
     await api.setNodePaused(node.node_id, nextPaused);
     setNodes((prev) => prev.map((n) => (n.node_id === node.node_id ? { ...n, paused: nextPaused } : n)));
+  };
+
+  const saveNodeCacheDir = async (node: RemoteNode) => {
+    const dir = (cacheDrafts[node.node_id] ?? node.cache_dir ?? '').trim();
+    const res = await api.setNodeCacheDir(node.node_id, dir);
+    setNodes((prev) => prev.map((n) => (n.node_id === node.node_id ? { ...n, cache_dir: res.cache_dir } : n)));
+    setCacheDrafts((prev) => {
+      const next = { ...prev };
+      delete next[node.node_id];
+      return next;
+    });
   };
 
   const totalQueued = stats?.queue_buckets.reduce((acc, b) => acc + b.queued_count, 0) ?? 0;
@@ -127,7 +139,29 @@ export function Dashboard({ mode = 'live', refreshKey = 0, onStats }: DashboardP
                   </div>
                 </div>
 
-                <div className="flex flex-wrap items-center gap-4">
+                <div className="flex flex-wrap items-center gap-3">
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-[11px] text-neutral-400">Cache</span>
+                    <input
+                      type="text"
+                      value={cacheDrafts[node.node_id] ?? node.cache_dir ?? ''}
+                      onChange={(e) => setCacheDrafts((prev) => ({ ...prev, [node.node_id]: e.target.value }))}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') saveNodeCacheDir(node);
+                      }}
+                      placeholder="/cache"
+                      className="w-36 rounded-lg border border-neutral-800 bg-black px-2.5 py-1 font-mono text-xs text-white placeholder:text-neutral-600 focus:border-sky-500 focus:outline-none"
+                    />
+                    {cacheDrafts[node.node_id] !== undefined && cacheDrafts[node.node_id] !== (node.cache_dir ?? '') && (
+                      <button
+                        onClick={() => saveNodeCacheDir(node)}
+                        className="rounded-lg bg-sky-500/20 px-2.5 py-1 text-xs font-medium text-sky-300 hover:bg-sky-500/30"
+                      >
+                        Save
+                      </button>
+                    )}
+                  </div>
+
                   {([
                     { key: 'gpu', label: 'GPU', icon: Zap, color: 'text-emerald-400' },
                     { key: 'cpu', label: 'CPU', icon: Cpu, color: 'text-amber-400' },
@@ -156,17 +190,7 @@ export function Dashboard({ mode = 'live', refreshKey = 0, onStats }: DashboardP
                     </div>
                   ))}
 
-                  <button
-                    onClick={() => toggleNodePaused(node)}
-                    className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition-colors ${
-                      node.paused
-                        ? 'bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25'
-                        : 'bg-amber-500/15 text-amber-300 hover:bg-amber-500/25'
-                    }`}
-                  >
-                    {node.paused ? <Play className="h-3.5 w-3.5" /> : <Pause className="h-3.5 w-3.5" />}
-                    {node.paused ? 'Start' : 'Pause'}
-                  </button>
+                  <RunPauseControl compact paused={node.paused} onSetPaused={(p) => setNodePaused(node, p)} />
                 </div>
               </div>
             ))}

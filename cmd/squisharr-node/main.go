@@ -69,6 +69,7 @@ func main() {
 		CPUCores:    runtime.NumCPU(),
 		HasNVENC:    hasNVENC,
 		NVENCCodecs: nvCaps.Codecs,
+		CacheDir:    cacheDir,
 	}, &regResp)
 	if err != nil || !regResp.Accepted {
 		log.Fatalf("node registration failed (err=%v, reason=%s)", err, regResp.Reason)
@@ -106,6 +107,11 @@ func main() {
 				ActiveJobIDs: ids,
 			}, &hbResp); err != nil {
 				log.Printf("heartbeat warning: %v", err)
+			} else if hbResp.CacheDir != "" && hbResp.CacheDir != cacheDir {
+				if err := os.MkdirAll(hbResp.CacheDir, 0o755); err == nil {
+					cacheDir = hbResp.CacheDir
+					log.Printf("Updated node cache directory to %s", cacheDir)
+				}
 			}
 		case <-pollTicker.C:
 			activeMu.Lock()
