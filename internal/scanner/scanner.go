@@ -5,9 +5,11 @@ import (
 	"database/sql"
 	"errors"
 	"io/fs"
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/crocokyle/Squisharr/internal/db"
@@ -66,32 +68,43 @@ func ScanLibraryWithProgress(ctx context.Context, store *db.DB, lib db.Library, 
 		return stats, nil
 	}
 
-	total := 0
+	var total atomic.Int64
 	if onProgress != nil {
-		for _, root := range lib.Paths {
-			if ctx.Err() != nil {
-				return stats, ctx.Err()
-			}
-			_ = filepath.WalkDir(root, func(path string, d fs.DirEntry, walkErr error) error {
-				if walkErr == nil && !d.IsDir() && IsMediaFile(path) {
-					total++
+		countCtx, cancelCount := context.WithCancel(ctx)
+		defer cancelCount()
+		go func() {
+			var counted int64
+			for _, root := range lib.Paths {
+				if countCtx.Err() != nil {
+					return
 				}
-				return nil
-			})
-		}
-		onProgress(ScanProgress{Total: total})
+				_ = filepath.WalkDir(root, func(path string, d fs.DirEntry, walkErr error) error {
+					if countCtx.Err() != nil {
+						return countCtx.Err()
+					}
+					if walkErr == nil && !d.IsDir() && IsMediaFile(path) {
+						counted++
+					}
+					return nil
+				})
+			}
+			total.Store(counted)
+		}()
 	}
 
+	lastProgressLog := time.Now()
 	for _, root := range lib.Paths {
 		if ctx.Err() != nil {
 			return stats, ctx.Err()
 		}
+		log.Printf("Scanning library %q (id=%d) root %s", lib.Name, lib.ID, root)
 		err := filepath.WalkDir(root, func(path string, d fs.DirEntry, walkErr error) error {
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
 			if walkErr != nil {
 				stats.Errors++
+				log.Printf("Library %q scan walk error at %q: %v", lib.Name, path, walkErr)
 				return nil
 			}
 			if d.IsDir() || !IsMediaFile(path) {
@@ -102,6 +115,7 @@ func ScanLibraryWithProgress(ctx context.Context, store *db.DB, lib db.Library, 
 			info, err := d.Info()
 			if err != nil {
 				stats.Errors++
+				log.Printf("Library %q stat error for %q: %v", lib.Name, path, err)
 				return nil
 			}
 			size := info.Size()
@@ -110,6 +124,7 @@ func ScanLibraryWithProgress(ctx context.Context, store *db.DB, lib db.Library, 
 			existing, err := store.GetMediaFileByPath(path)
 			if err != nil && !errors.Is(err, sql.ErrNoRows) {
 				stats.Errors++
+				log.Printf("Library %q DB lookup error for %q: %v", lib.Name, path, err)
 				return nil
 			}
 			if existing != nil && existing.SizeBytes == size && existing.MtimeNS == mtimeNS && existing.FFprobeJSON != "" {
@@ -120,8 +135,13 @@ func ScanLibraryWithProgress(ctx context.Context, store *db.DB, lib db.Library, 
 					}
 				}
 				stats.Cached++
+				if stats.Scanned%100 == 0 || time.Since(lastProgressLog) >= 15*time.Second {
+					lastProgressLog = time.Now()
+					log.Printf("Library %q scan progress: scanned=%d probed=%d cached=%d errors=%d current=%s",
+						lib.Name, stats.Scanned, stats.Probed, stats.Cached, stats.Errors, filepath.Base(path))
+				}
 				if onProgress != nil {
-					onProgress(ScanProgress{Scanned: stats.Scanned, Total: total, Probed: stats.Probed, Cached: stats.Cached, Errors: stats.Errors, CurrentFile: filepath.Base(path)})
+					onProgress(ScanProgress{Scanned: stats.Scanned, Total: int(total.Load()), Probed: stats.Probed, Cached: stats.Cached, Errors: stats.Errors, CurrentFile: filepath.Base(path)})
 				}
 				return nil
 			}
@@ -146,6 +166,10 @@ func ScanLibraryWithProgress(ctx context.Context, store *db.DB, lib db.Library, 
 			_, rawJSON, err := Probe(ctx, ffprobePath, path)
 			if err != nil {
 				stats.Errors++
+				log.Printf("Library %q ffprobe error for %q: %v", lib.Name, path, err)
+				if onProgress != nil {
+					onProgress(ScanProgress{Scanned: stats.Scanned, Total: int(total.Load()), Probed: stats.Probed, Cached: stats.Cached, Errors: stats.Errors, CurrentFile: filepath.Base(path)})
+				}
 				return nil
 			}
 
@@ -165,14 +189,20 @@ func ScanLibraryWithProgress(ctx context.Context, store *db.DB, lib db.Library, 
 			}
 			if err := store.UpsertMediaFile(mf); err != nil {
 				stats.Errors++
+				log.Printf("Library %q DB upsert error for %q: %v", lib.Name, path, err)
 				if onProgress != nil {
-					onProgress(ScanProgress{Scanned: stats.Scanned, Total: total, Probed: stats.Probed, Cached: stats.Cached, Errors: stats.Errors, CurrentFile: filepath.Base(path)})
+					onProgress(ScanProgress{Scanned: stats.Scanned, Total: int(total.Load()), Probed: stats.Probed, Cached: stats.Cached, Errors: stats.Errors, CurrentFile: filepath.Base(path)})
 				}
 				return nil
 			}
 			stats.Probed++
+			if stats.Scanned%100 == 0 || time.Since(lastProgressLog) >= 15*time.Second {
+				lastProgressLog = time.Now()
+				log.Printf("Library %q scan progress: scanned=%d probed=%d cached=%d errors=%d current=%s",
+					lib.Name, stats.Scanned, stats.Probed, stats.Cached, stats.Errors, filepath.Base(path))
+			}
 			if onProgress != nil {
-				onProgress(ScanProgress{Scanned: stats.Scanned, Total: total, Probed: stats.Probed, Cached: stats.Cached, Errors: stats.Errors, CurrentFile: filepath.Base(path)})
+				onProgress(ScanProgress{Scanned: stats.Scanned, Total: int(total.Load()), Probed: stats.Probed, Cached: stats.Cached, Errors: stats.Errors, CurrentFile: filepath.Base(path)})
 			}
 			return nil
 		})

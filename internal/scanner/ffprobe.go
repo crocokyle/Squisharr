@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // ProbeResult represents the JSON output of ffprobe -show_format -show_streams.
@@ -53,8 +54,10 @@ func Probe(ctx context.Context, ffprobePath, filePath string) (*ProbeResult, str
 	if ffprobePath == "" {
 		ffprobePath = "ffprobe"
 	}
+	probeCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
+	defer cancel()
 	cmd := exec.CommandContext(
-		ctx,
+		probeCtx,
 		ffprobePath,
 		"-v", "quiet",
 		"-print_format", "json",
