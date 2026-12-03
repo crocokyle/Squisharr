@@ -676,6 +676,18 @@ func TestNodeVersioningAndPushUpdateAPI(t *testing.T) {
 		t.Fatalf("expected 200 pushing update, got %d: %s", recPush.Code, recPush.Body.String())
 	}
 
+	// Toggle automatic updates off via PUT /api/nodes/{id}/auto-update.
+	autoBody, _ := json.Marshal(map[string]bool{"auto_update": false})
+	recAuto := httptest.NewRecorder()
+	handler.ServeHTTP(recAuto, httptest.NewRequest(http.MethodPut, "/api/nodes/old-node/auto-update", bytes.NewReader(autoBody)))
+	if recAuto.Code != http.StatusOK {
+		t.Fatalf("expected 200 toggling auto_update, got %d: %s", recAuto.Code, recAuto.Body.String())
+	}
+	nodeSnap, ok := hub.GetNode("old-node")
+	if !ok || nodeSnap.AutoUpdate {
+		t.Fatalf("expected old-node AutoUpdate=false, got %+v (ok=%v)", nodeSnap, ok)
+	}
+
 	// Download update binary from public node-update endpoint.
 	recDL := httptest.NewRecorder()
 	handler.ServeHTTP(recDL, httptest.NewRequest(http.MethodGet, "/api/node-update/squisharr-node-linux-amd64", nil))

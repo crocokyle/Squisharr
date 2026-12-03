@@ -119,6 +119,9 @@ func New(cfg config.Config, store *db.DB, logStore *logs.Store, sched *scheduler
 			}
 		}
 	}
+	if h != nil && cfg.DownloadsDir != "" {
+		h.SetDownloadsDir(cfg.DownloadsDir)
+	}
 	srv := &Server{
 		cfg:            cfg,
 		store:          store,
@@ -206,6 +209,7 @@ func (s *Server) Handler() http.Handler {
 	api.HandleFunc("PUT /api/nodes/{id}/cache-input", s.handleSetNodeCacheInput)
 	api.HandleFunc("PUT /api/nodes/{id}/name", s.handleRenameNode)
 	api.HandleFunc("DELETE /api/nodes/{id}", s.handleDeleteNode)
+	api.HandleFunc("PUT /api/nodes/{id}/auto-update", s.handleSetNodeAutoUpdate)
 	api.HandleFunc("POST /api/nodes/{id}/update", s.handlePushNodeUpdate)
 	api.HandleFunc("GET /api/downloads", s.handleListDownloads)
 	api.HandleFunc("GET /api/downloads/{filename}", s.handleDownloadBinary)
@@ -1670,6 +1674,30 @@ func (s *Server) handleDeleteNode(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"status": "deleted"})
+}
+
+func (s *Server) handleSetNodeAutoUpdate(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if id == "" || id == "local" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "cannot configure auto-update on local node"})
+		return
+	}
+	var req struct {
+		AutoUpdate bool `json:"auto_update"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json"})
+		return
+	}
+	if s.hub == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "node hub unavailable"})
+		return
+	}
+	if err := s.hub.SetNodeAutoUpdate(id, req.AutoUpdate); err != nil {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"node_id": id, "auto_update": req.AutoUpdate})
 }
 
 func (s *Server) handlePushNodeUpdate(w http.ResponseWriter, r *http.Request) {

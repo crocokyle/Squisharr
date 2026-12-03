@@ -35,6 +35,7 @@ type RemoteNode struct {
 	OS                    string      `json:"os,omitempty"`
 	Arch                  string      `json:"arch,omitempty"`
 	Incompatible          bool        `json:"incompatible"`
+	AutoUpdate            bool        `json:"auto_update"`
 	UpdatePending         bool        `json:"update_pending,omitempty"`
 	pendingUpdateFilename string
 	IsLocal               bool        `json:"is_local"`
@@ -72,6 +73,7 @@ type Hub struct {
 	store         *db.DB
 	nodes         map[string]*RemoteNode
 	cacheDir      string
+	downloadsDir  string
 	httpPort      int
 	streamMu      sync.RWMutex
 	streamTokens  map[string]streamTokenEntry
@@ -112,6 +114,7 @@ func (h *Hub) SetStore(store *db.DB) {
 				HasNVENC:      r.HasNVENC,
 				NVENCCodecs:   r.NVENCCodecs,
 				CacheDir:      r.CacheDir,
+				AutoUpdate:    r.AutoUpdate,
 				Online:        false,
 				Paused:        true,
 				Workers:       NodeWorkers{GPU: r.GPUWorkers, CPU: r.CPUWorkers, IO: r.IOWorkers},
@@ -150,6 +153,61 @@ func (h *Hub) SetHTTPPort(port int) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.httpPort = port
+}
+
+// SetDownloadsDir configures the directory containing prebuilt squisharr-node binaries for automatic updates.
+func (h *Hub) SetDownloadsDir(dir string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.downloadsDir = dir
+}
+
+func (h *Hub) resolveNodeBinaryLocked(osName, arch string) (string, bool) {
+	if h.downloadsDir == "" {
+		return "", false
+	}
+	if osName == "" {
+		osName = "linux"
+	}
+	if arch == "" {
+		arch = "amd64"
+	}
+	var filename string
+	switch {
+	case osName == "windows" && arch == "amd64":
+		filename = "squisharr-node-windows-amd64.exe"
+	case osName == "linux" && arch == "amd64":
+		filename = "squisharr-node-linux-amd64"
+	default:
+		return "", false
+	}
+	if info, err := os.Stat(filepath.Join(h.downloadsDir, filename)); err == nil && !info.IsDir() {
+		return filename, true
+	}
+	return "", false
+}
+
+// SetNodeAutoUpdate updates and persists whether a remote node should automatically update when incompatible.
+func (h *Hub) SetNodeAutoUpdate(nodeID string, autoUpdate bool) error {
+	h.mu.Lock()
+	n, ok := h.nodes[nodeID]
+	if !ok {
+		h.mu.Unlock()
+		return fmt.Errorf("node %q not found", nodeID)
+	}
+	n.AutoUpdate = autoUpdate
+	if autoUpdate && n.Incompatible && !n.UpdatePending {
+		if fn, found := h.resolveNodeBinaryLocked(n.OS, n.Arch); found {
+			n.UpdatePending = true
+			n.pendingUpdateFilename = fn
+		}
+	}
+	store := h.store
+	h.mu.Unlock()
+	if store != nil {
+		_ = store.UpdateRemoteNodeAutoUpdate(nodeID, autoUpdate)
+	}
+	return nil
 }
 
 // IssueStreamToken generates a short-lived token granting Range-read access to filePath for jobID.
@@ -317,11 +375,13 @@ func (h *Hub) RegisterNode(_ context.Context, req *RegisterRequest) (*RegisterRe
 	h.mu.Lock()
 	existing := h.nodes[req.NodeID]
 	paused := true
+	autoUpdate := true
 	workers := NodeWorkers{GPU: gpuDefault, CPU: 1, IO: 1}
 	cacheDir := req.CacheDir
 	hostname := req.Hostname
 	if existing != nil {
 		paused = existing.Paused
+		autoUpdate = existing.AutoUpdate
 		workers = existing.Workers
 		if existing.Hostname != "" {
 			hostname = existing.Hostname
@@ -331,23 +391,33 @@ func (h *Hub) RegisterNode(_ context.Context, req *RegisterRequest) (*RegisterRe
 		}
 	}
 	compatible := version.IsCompatible(req.Version)
+	updatePending := false
+	pendingFilename := ""
+	if !compatible && autoUpdate {
+		if fn, found := h.resolveNodeBinaryLocked(req.OS, req.Arch); found {
+			updatePending = true
+			pendingFilename = fn
+		}
+	}
 	node := &RemoteNode{
-		NodeID:         req.NodeID,
-		Hostname:       hostname,
-		Version:        req.Version,
-		OS:             req.OS,
-		Arch:           req.Arch,
-		Incompatible:   !compatible,
-		UpdatePending:  false,
-		CPUCores:       req.CPUCores,
-		HasNVENC:       req.HasNVENC,
-		NVENCCodecs:    req.NVENCCodecs,
-		CacheDir:       cacheDir,
-		CacheFreeBytes: req.CacheFreeBytes,
-		Online:         true,
-		Paused:         paused,
-		Workers:        workers,
-		LastHeartbeat:  time.Now(),
+		NodeID:                req.NodeID,
+		Hostname:              hostname,
+		Version:               req.Version,
+		OS:                    req.OS,
+		Arch:                  req.Arch,
+		Incompatible:          !compatible,
+		AutoUpdate:            autoUpdate,
+		UpdatePending:         updatePending,
+		pendingUpdateFilename: pendingFilename,
+		CPUCores:              req.CPUCores,
+		HasNVENC:              req.HasNVENC,
+		NVENCCodecs:           req.NVENCCodecs,
+		CacheDir:              cacheDir,
+		CacheFreeBytes:        req.CacheFreeBytes,
+		Online:                true,
+		Paused:                paused,
+		Workers:               workers,
+		LastHeartbeat:         time.Now(),
 	}
 	h.nodes[req.NodeID] = node
 	store := h.store
@@ -364,6 +434,7 @@ func (h *Hub) RegisterNode(_ context.Context, req *RegisterRequest) (*RegisterRe
 			GPUWorkers:    node.Workers.GPU,
 			CPUWorkers:    node.Workers.CPU,
 			IOWorkers:     node.Workers.IO,
+			AutoUpdate:    node.AutoUpdate,
 			LastHeartbeat: node.LastHeartbeat,
 		})
 	}
@@ -531,6 +602,12 @@ func (h *Hub) Heartbeat(_ context.Context, req *HeartbeatRequest) (*HeartbeatRes
 			n.Arch = req.Arch
 		}
 		n.Incompatible = !version.IsCompatible(n.Version)
+		if n.Incompatible && n.AutoUpdate && !n.UpdatePending {
+			if fn, found := h.resolveNodeBinaryLocked(n.OS, n.Arch); found {
+				n.UpdatePending = true
+				n.pendingUpdateFilename = fn
+			}
+		}
 		n.CacheFreeBytes = req.CacheFreeBytes
 		n.CPUPercent = req.CPUPercent
 		n.GPUPercent = req.GPUPercent

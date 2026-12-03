@@ -227,6 +227,11 @@ export const api = {
   deleteNode: (id: string) =>
     req<{ status: string }>(`/api/nodes/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   nodesUtilization: () => req<NodeUtilizationResponse>('/api/nodes/utilization'),
+  setNodeAutoUpdate: (id: string, auto_update: boolean) =>
+    req<{ node_id: string; auto_update: boolean }>(`/api/nodes/${encodeURIComponent(id)}/auto-update`, {
+      method: 'PUT',
+      body: JSON.stringify({ auto_update }),
+    }),
   pushNodeUpdate: (id: string) =>
     req<{ status: string; node_id: string; target_version: string; filename: string }>(
       `/api/nodes/${encodeURIComponent(id)}/update`,
@@ -242,6 +247,7 @@ export interface RemoteNode {
   os?: string;
   arch?: string;
   incompatible?: boolean;
+  auto_update?: boolean;
   update_pending?: boolean;
   is_local: boolean;
   cpu_cores: number;

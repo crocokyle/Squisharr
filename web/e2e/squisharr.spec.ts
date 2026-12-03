@@ -485,9 +485,10 @@ test.describe('Squisharr Web UI', () => {
     expect(errors).toEqual([]);
   });
 
-  test('Remote node incompatibility badge, Node Settings Push Update, and tokenless Nodes page', async ({ page }) => {
+  test('Remote node incompatibility badge, Node Settings Force Update & auto-update switch, and tokenless Nodes page', async ({ page }) => {
     const errors = trackErrors(page);
     let updatePushed = false;
+    let autoUpdate = true;
 
     await page.route('**/api/nodes', async (route) => {
       await route.fulfill({
@@ -517,6 +518,7 @@ test.describe('Squisharr Web UI', () => {
             os: 'windows',
             arch: 'amd64',
             incompatible: true,
+            auto_update: autoUpdate,
             update_pending: updatePushed,
             is_local: false,
             cpu_cores: 16,
@@ -530,6 +532,16 @@ test.describe('Squisharr Web UI', () => {
             network_mbps: 0,
           },
         ]),
+      });
+    });
+
+    await page.route('**/api/nodes/anuhea/auto-update', async (route) => {
+      const payload = route.request().postDataJSON() as { auto_update: boolean };
+      autoUpdate = payload.auto_update;
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ node_id: 'anuhea', auto_update: autoUpdate }),
       });
     });
 
@@ -554,11 +566,16 @@ test.describe('Squisharr Web UI', () => {
     await page.getByLabel('Settings for Anuhea').click();
     const dialog = page.getByRole('dialog', { name: 'Node Settings' });
     await expect(dialog).toBeVisible();
-    await expect(dialog.getByText('Incompatible with server version.')).toBeVisible();
+    await expect(dialog.getByText(/Incompatible with server version\./)).toBeVisible();
 
-    await dialog.getByRole('button', { name: 'Push Update' }).click();
+    const autoSwitch = dialog.getByRole('switch', { name: 'Automatic updates' });
+    await expect(autoSwitch).toHaveAttribute('aria-checked', 'true');
+    await autoSwitch.click();
+    await expect(autoSwitch).toHaveAttribute('aria-checked', 'false');
+
+    await dialog.getByRole('button', { name: 'Force Update' }).click();
     await expect(dialog.getByText(/Update queued/)).toBeVisible();
-    await dialog.getByRole('button', { name: 'Close Node Settings' }).click();
+    await dialog.getByRole('button', { name: 'Save' }).click();
 
     await page.getByRole('link', { name: 'Nodes' }).click();
     await expect(page.getByRole('button', { name: /Generate Pairing Token/i })).toHaveCount(0);

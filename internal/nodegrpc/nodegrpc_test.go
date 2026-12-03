@@ -284,3 +284,41 @@ func TestIncompatibleNodeBlocksClaimAndReceivesUpdate(t *testing.T) {
 		t.Fatalf("expected update metadata in heartbeat response, got %+v", hbResp)
 	}
 }
+
+func TestAutomaticNodeUpdateAndDisable(t *testing.T) {
+	downloadsDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(downloadsDir, "squisharr-node-linux-amd64"), []byte("bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	hub := NewHub(t.TempDir(), nil)
+	hub.SetHTTPPort(8484)
+	hub.SetDownloadsDir(downloadsDir)
+
+	// Incompatible node with default auto_update=true automatically queues update.
+	_, _ = hub.RegisterNode(context.Background(), &RegisterRequest{
+		NodeID: "node-auto", Version: "0.0.1", OS: "linux", Arch: "amd64", CPUCores: 4,
+	})
+	hbAuto, err := hub.Heartbeat(context.Background(), &HeartbeatRequest{NodeID: "node-auto", Version: "0.0.1"})
+	if err != nil {
+		t.Fatalf("Heartbeat: %v", err)
+	}
+	if !hbAuto.UpdateAvailable || hbAuto.UpdateFilename != "squisharr-node-linux-amd64" {
+		t.Fatalf("expected automatic update queued for incompatible node, got %+v", hbAuto)
+	}
+
+	// Disable auto_update on a node: incompatible heartbeat should NOT auto-queue update.
+	_, _ = hub.RegisterNode(context.Background(), &RegisterRequest{
+		NodeID: "node-manual", Version: version.Version, OS: "linux", Arch: "amd64", CPUCores: 4,
+	})
+	if err := hub.SetNodeAutoUpdate("node-manual", false); err != nil {
+		t.Fatalf("SetNodeAutoUpdate: %v", err)
+	}
+	hbManual, err := hub.Heartbeat(context.Background(), &HeartbeatRequest{NodeID: "node-manual", Version: "0.0.1"})
+	if err != nil {
+		t.Fatalf("Heartbeat manual: %v", err)
+	}
+	if hbManual.UpdateAvailable {
+		t.Fatalf("expected no automatic update when auto_update=false, got %+v", hbManual)
+	}
+}

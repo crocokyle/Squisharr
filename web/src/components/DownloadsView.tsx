@@ -239,13 +239,13 @@ export function DownloadsView() {
                           )}
                           {!n.is_local && (
                             <>
-                              {n.incompatible && n.online && (
+                              {n.online && (
                                 <button
                                   type="button"
                                   onClick={() => api.pushNodeUpdate(n.node_id).then(load).catch(() => {})}
                                   className="inline-flex items-center gap-1 rounded-md bg-sky-500/15 px-2 py-1 text-xs font-medium text-sky-300 hover:bg-sky-500/25"
                                 >
-                                  <ArrowUpCircle className="h-3.5 w-3.5" /> Update
+                                  <ArrowUpCircle className="h-3.5 w-3.5" /> Force Update
                                 </button>
                               )}
                               <button

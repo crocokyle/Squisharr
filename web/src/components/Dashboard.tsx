@@ -36,6 +36,7 @@ export function Dashboard({ mode = 'live', refreshKey = 0, onStats, onNodesChang
   const [nameDraft, setNameDraft] = useState('');
   const [cacheDraft, setCacheDraft] = useState('');
   const [cacheInputDraft, setCacheInputDraft] = useState(false);
+  const [autoUpdateDraft, setAutoUpdateDraft] = useState(true);
   const [settingsErr, setSettingsErr] = useState('');
   const [util, setUtil] = useState<NodeUtilizationResponse>({ nodes: [], series: [] });
 
@@ -84,6 +85,7 @@ export function Dashboard({ mode = 'live', refreshKey = 0, onStats, onNodesChang
     setNameDraft(node.hostname || node.node_id);
     setCacheDraft(node.cache_dir || '');
     setCacheInputDraft(Boolean(node.cache_input));
+    setAutoUpdateDraft(node.auto_update !== false);
     setSettingsErr('');
     setUpdateStatus('');
   };
@@ -122,6 +124,7 @@ export function Dashboard({ mode = 'live', refreshKey = 0, onStats, onNodesChang
       let nextHostname = editingNode.hostname;
       let nextCacheDir = editingNode.cache_dir;
       let nextCacheInput = Boolean(editingNode.cache_input);
+      let nextAutoUpdate = editingNode.auto_update !== false;
       if (trimmedName !== (editingNode.hostname || editingNode.node_id)) {
         const res = await api.renameNode(editingNode.node_id, trimmedName);
         nextHostname = res.name;
@@ -134,10 +137,14 @@ export function Dashboard({ mode = 'live', refreshKey = 0, onStats, onNodesChang
         const res = await api.setNodeCacheInput(editingNode.node_id, cacheInputDraft);
         nextCacheInput = res.cache_input;
       }
+      if (!editingNode.is_local && autoUpdateDraft !== (editingNode.auto_update !== false)) {
+        const res = await api.setNodeAutoUpdate(editingNode.node_id, autoUpdateDraft);
+        nextAutoUpdate = res.auto_update;
+      }
       setNodes((prev) =>
         prev.map((n) =>
           n.node_id === editingNode.node_id
-            ? { ...n, hostname: nextHostname, cache_dir: nextCacheDir, cache_input: nextCacheInput }
+            ? { ...n, hostname: nextHostname, cache_dir: nextCacheDir, cache_input: nextCacheInput, auto_update: nextAutoUpdate }
             : n,
         ),
       );
@@ -331,6 +338,34 @@ export function Dashboard({ mode = 'live', refreshKey = 0, onStats, onNodesChang
                 Copy input to cache before transcoding
               </label>
             )}
+            {!editingNode.is_local && (
+              <div className="flex items-center justify-between gap-3 rounded-lg border border-neutral-800/80 bg-black/60 px-3 py-2.5 text-xs">
+                <div>
+                  <div className="font-medium text-neutral-200">Automatic updates</div>
+                  <div className="text-[11px] text-neutral-500">
+                    Automatically update this node when its version differs from the server
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={autoUpdateDraft}
+                  aria-label="Automatic updates"
+                  onClick={() => setAutoUpdateDraft((v) => !v)}
+                  className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors ${
+                    autoUpdateDraft
+                      ? 'border-emerald-500/60 bg-emerald-600'
+                      : 'border-neutral-700 bg-neutral-800'
+                  }`}
+                >
+                  <span
+                    className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white transition-transform ${
+                      autoUpdateDraft ? 'translate-x-4' : 'translate-x-0.5'
+                    }`}
+                  />
+                </button>
+              </div>
+            )}
             <div className="rounded-lg border border-neutral-800/80 bg-black/60 px-3 py-2 text-xs text-neutral-400 space-y-1">
               <div className="flex items-center justify-between">
                 <span>Node Version</span>
@@ -339,7 +374,10 @@ export function Dashboard({ mode = 'live', refreshKey = 0, onStats, onNodesChang
               {editingNode.incompatible && (
                 <div className="flex items-center gap-1.5 text-amber-300">
                   <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
-                  <span>Incompatible with server version. Push an update to sync this node.</span>
+                  <span>
+                    Incompatible with server version.{' '}
+                    {autoUpdateDraft ? 'Automatic update will run when idle, or use Force Update.' : 'Use Force Update to sync this node.'}
+                  </span>
                 </div>
               )}
             </div>
@@ -356,7 +394,7 @@ export function Dashboard({ mode = 'live', refreshKey = 0, onStats, onNodesChang
                       className="inline-flex items-center gap-1.5 rounded-lg bg-sky-500/15 px-3 py-2 text-xs font-medium text-sky-300 hover:bg-sky-500/25 disabled:opacity-40"
                     >
                       <ArrowUpCircle className="h-3.5 w-3.5" />
-                      {pushingUpdate ? 'Pushing...' : editingNode.update_pending ? 'Update Queued' : 'Push Update'}
+                      {pushingUpdate ? 'Forcing...' : editingNode.update_pending ? 'Update Queued' : 'Force Update'}
                     </button>
                     <button
                       type="button"

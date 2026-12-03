@@ -147,6 +147,7 @@ CREATE TABLE IF NOT EXISTS remote_nodes (
 	gpu_workers INTEGER NOT NULL DEFAULT 1,
 	cpu_workers INTEGER NOT NULL DEFAULT 1,
 	io_workers INTEGER NOT NULL DEFAULT 1,
+	auto_update INTEGER NOT NULL DEFAULT 1,
 	last_heartbeat DATETIME NOT NULL
 );
 `
@@ -158,6 +159,7 @@ CREATE TABLE IF NOT EXISTS remote_nodes (
 	_, _ = d.sql.Exec(`ALTER TABLE libraries ADD COLUMN output_dir TEXT NOT NULL DEFAULT '';`)
 	_, _ = d.sql.Exec(`ALTER TABLE libraries ADD COLUMN cache_dir TEXT NOT NULL DEFAULT '';`)
 	_, _ = d.sql.Exec(`ALTER TABLE media_files ADD COLUMN content_hash TEXT NOT NULL DEFAULT '';`)
+	_, _ = d.sql.Exec(`ALTER TABLE remote_nodes ADD COLUMN auto_update INTEGER NOT NULL DEFAULT 1;`)
 	_, _ = d.sql.Exec(`CREATE INDEX IF NOT EXISTS idx_media_files_content_hash ON media_files(library_id, content_hash);`)
 	return nil
 }
@@ -1253,6 +1255,7 @@ type RemoteNodeRecord struct {
 	GPUWorkers    int
 	CPUWorkers    int
 	IOWorkers     int
+	AutoUpdate    bool
 	LastHeartbeat time.Time
 }
 
@@ -1287,8 +1290,8 @@ func (d *DB) ValidateNodeToken(token string) bool {
 func (d *DB) UpsertRemoteNode(n RemoteNodeRecord) error {
 	codecsJSON, _ := json.Marshal(n.NVENCCodecs)
 	_, err := d.sql.Exec(
-		`INSERT INTO remote_nodes (node_id, hostname, cpu_cores, has_nvenc, nvenc_codecs_json, cache_dir, paused, gpu_workers, cpu_workers, io_workers, last_heartbeat)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		`INSERT INTO remote_nodes (node_id, hostname, cpu_cores, has_nvenc, nvenc_codecs_json, cache_dir, paused, gpu_workers, cpu_workers, io_workers, auto_update, last_heartbeat)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		 ON CONFLICT(node_id) DO UPDATE SET
 		   hostname=CASE WHEN remote_nodes.hostname != '' THEN remote_nodes.hostname ELSE excluded.hostname END,
 		   cpu_cores=excluded.cpu_cores,
@@ -1297,8 +1300,14 @@ func (d *DB) UpsertRemoteNode(n RemoteNodeRecord) error {
 		   cache_dir=CASE WHEN remote_nodes.cache_dir != '' THEN remote_nodes.cache_dir ELSE excluded.cache_dir END,
 		   last_heartbeat=excluded.last_heartbeat`,
 		n.NodeID, n.Hostname, n.CPUCores, boolToInt(n.HasNVENC), string(codecsJSON),
-		n.CacheDir, boolToInt(n.Paused), n.GPUWorkers, n.CPUWorkers, n.IOWorkers, n.LastHeartbeat.UTC(),
+		n.CacheDir, boolToInt(n.Paused), n.GPUWorkers, n.CPUWorkers, n.IOWorkers, boolToInt(n.AutoUpdate), n.LastHeartbeat.UTC(),
 	)
+	return err
+}
+
+// UpdateRemoteNodeAutoUpdate persists a remote node's automatic update preference.
+func (d *DB) UpdateRemoteNodeAutoUpdate(nodeID string, autoUpdate bool) error {
+	_, err := d.sql.Exec(`UPDATE remote_nodes SET auto_update = ? WHERE node_id = ?`, boolToInt(autoUpdate), nodeID)
 	return err
 }
 
@@ -1346,7 +1355,7 @@ func (d *DB) SetAppSetting(key, value string) error {
 // ListRemoteNodes returns all persisted remote nodes.
 func (d *DB) ListRemoteNodes() ([]RemoteNodeRecord, error) {
 	rows, err := d.sql.Query(
-		`SELECT node_id, hostname, cpu_cores, has_nvenc, nvenc_codecs_json, cache_dir, paused, gpu_workers, cpu_workers, io_workers, last_heartbeat
+		`SELECT node_id, hostname, cpu_cores, has_nvenc, nvenc_codecs_json, cache_dir, paused, gpu_workers, cpu_workers, io_workers, auto_update, last_heartbeat
 		 FROM remote_nodes ORDER BY node_id ASC`,
 	)
 	if err != nil {
@@ -1356,16 +1365,17 @@ func (d *DB) ListRemoteNodes() ([]RemoteNodeRecord, error) {
 	var out []RemoteNodeRecord
 	for rows.Next() {
 		var r RemoteNodeRecord
-		var hasNV, paused int
+		var hasNV, paused, autoUpd int
 		var codecsJSON string
 		if err := rows.Scan(
 			&r.NodeID, &r.Hostname, &r.CPUCores, &hasNV, &codecsJSON, &r.CacheDir,
-			&paused, &r.GPUWorkers, &r.CPUWorkers, &r.IOWorkers, &r.LastHeartbeat,
+			&paused, &r.GPUWorkers, &r.CPUWorkers, &r.IOWorkers, &autoUpd, &r.LastHeartbeat,
 		); err != nil {
 			return nil, err
 		}
 		r.HasNVENC = hasNV != 0
 		r.Paused = paused != 0
+		r.AutoUpdate = autoUpd != 0
 		_ = json.Unmarshal([]byte(codecsJSON), &r.NVENCCodecs)
 		out = append(out, r)
 	}
