@@ -710,6 +710,8 @@ export function SetupWizard() {
         </div>
       </div>
 
+      <hr className="border-neutral-800/80" />
+
       {/* Bottom row: Libraries list on left, library details editor on right */}
       <div className="grid items-start gap-6 lg:grid-cols-2">
         <div className="space-y-3 rounded-xl border border-neutral-800/80 bg-neutral-950 p-5">
