@@ -16,9 +16,10 @@ interface DashboardProps {
   mode?: 'live' | 'test';
   refreshKey?: number;
   onStats?: (stats: DashboardStats) => void;
+  onNodesChange?: (nodes: RemoteNode[]) => void;
 }
 
-export function Dashboard({ mode = 'live', refreshKey = 0, onStats }: DashboardProps) {
+export function Dashboard({ mode = 'live', refreshKey = 0, onStats, onNodesChange }: DashboardProps) {
   const [granularity, setGranularity] = useState<'minute' | 'hourly' | 'daily' | 'weekly'>('minute');
   const [showSavedGB, setShowSavedGB] = useState(true);
   const [stats, setStats] = useState<DashboardStats | null>(null);
@@ -33,7 +34,10 @@ export function Dashboard({ mode = 'live', refreshKey = 0, onStats }: DashboardP
       })
       .catch(() => {});
     if (mode === 'live') {
-      api.listNodes().then(setNodes).catch(() => {});
+      api.listNodes().then((list) => {
+        setNodes(list);
+        onNodesChange?.(list);
+      }).catch(() => {});
     }
   };
 
@@ -54,7 +58,11 @@ export function Dashboard({ mode = 'live', refreshKey = 0, onStats }: DashboardP
 
   const setNodePaused = async (node: RemoteNode, nextPaused: boolean) => {
     await api.setNodePaused(node.node_id, nextPaused);
-    setNodes((prev) => prev.map((n) => (n.node_id === node.node_id ? { ...n, paused: nextPaused } : n)));
+    setNodes((prev) => {
+      const updated = prev.map((n) => (n.node_id === node.node_id ? { ...n, paused: nextPaused } : n));
+      onNodesChange?.(updated);
+      return updated;
+    });
   };
 
   const saveNodeCacheDir = async (node: RemoteNode) => {

@@ -56,7 +56,11 @@ export default function App() {
 
   useEffect(() => {
     checkAuth();
-    api.getWorkers().then((w) => setWorkersPaused(Boolean(w.paused))).catch(() => {});
+    const syncWorkers = () =>
+      api.getWorkers().then((w) => setWorkersPaused(Boolean(w.paused))).catch(() => {});
+    syncWorkers();
+    const t = setInterval(syncWorkers, 5000);
+    return () => clearInterval(t);
   }, []);
 
   const setPaused = async (paused: boolean) => {
@@ -187,7 +191,10 @@ export default function App() {
       <main className="mx-auto max-w-7xl px-6 py-6">
         {tab === 'dashboard' && (
           <div className="space-y-6">
-            <Dashboard onStats={(s) => { if (s.job_counts) setLiveJobCounts(s.job_counts); }} />
+            <Dashboard
+              onStats={(s) => { if (s.job_counts) setLiveJobCounts(s.job_counts); }}
+              onNodesChange={(list) => setWorkersPaused(!list.some((n) => n.online && !n.paused))}
+            />
             <ActiveJobsCard onOpenHistory={(id, path) => openHistory(id, path, 'live')} />
             <JobTabsCard counts={liveJobCounts} onOpenHistory={(id, path) => openHistory(id, path, 'live')} />
           </div>

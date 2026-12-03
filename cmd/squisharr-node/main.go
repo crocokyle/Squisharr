@@ -18,6 +18,7 @@ import (
 
 	"github.com/crocokyle/Squisharr/internal/compiler"
 	"github.com/crocokyle/Squisharr/internal/nodegrpc"
+	"github.com/crocokyle/Squisharr/internal/progress"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
@@ -198,10 +199,42 @@ func runRemoteJob(ctx context.Context, conn *grpc.ClientConn, nodeID, cacheDir, 
 
 	fmt.Fprintf(&logBuf, "[orchestration] command=%s %s\n", ffmpegPath, strings.Join(args, " "))
 	cmd := exec.CommandContext(ctx, ffmpegPath, args...)
-	var stdout, stderr bytes.Buffer
+	var stdout, stderr syncBuffer
+	tracker := progress.NewTracker()
 	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
+	cmd.Stderr = progress.NewStderrWriter(tracker, job.JobID, job.DurationSec, nil)
+	stderrWriter := io.MultiWriter(&stderr, cmd.Stderr)
+	cmd.Stderr = stderrWriter
+
+	progDone := make(chan struct{})
+	go func() {
+		t := time.NewTicker(1 * time.Second)
+		defer t.Stop()
+		for {
+			select {
+			case <-progDone:
+				return
+			case <-ctx.Done():
+				return
+			case <-t.C:
+				info, _ := tracker.Get(job.JobID)
+				var resp nodegrpc.JobProgressResponse
+				_ = conn.Invoke(ctx, "/"+nodegrpc.ServiceName+"/ReportJobProgress", &nodegrpc.JobProgressRequest{
+					JobID:      job.JobID,
+					NodeID:     nodeID,
+					Percent:    info.Percent,
+					FPS:        info.FPS,
+					Speed:      info.Speed,
+					OutTimeSec: info.OutTimeSec,
+					ETASec:     info.ETASec,
+					LogText:    logBuf.String() + "\n--- FFMPEG STDERR (LIVE) ---\n" + stderr.String(),
+				}, &resp)
+			}
+		}
+	}()
+
 	err := cmd.Run()
+	close(progDone)
 	fmt.Fprintf(&logBuf, "--- FFMPEG STDOUT ---\n%s\n--- FFMPEG STDERR ---\n%s\n", stdout.String(), stderr.String())
 
 	if err != nil {
@@ -334,4 +367,21 @@ func sendFileToServer(ctx context.Context, conn *grpc.ClientConn, jobID, localSr
 	ack := new(nodegrpc.FileChunk)
 	_ = stream.RecvMsg(ack)
 	return nil
+}
+
+type syncBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
 }

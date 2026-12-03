@@ -442,11 +442,15 @@ func (s *Server) handleScanLibrary(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleGetWorkers(w http.ResponseWriter, r *http.Request) {
 	c := s.sched.GetWorkerCounts()
+	paused := s.sched.IsPaused()
+	if paused && s.hub != nil && s.hub.AnyNodeRunning() {
+		paused = false
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"gpu":    c.GPU,
 		"cpu":    c.CPU,
 		"io":     c.IO,
-		"paused": s.sched.IsPaused(),
+		"paused": paused,
 	})
 }
 
@@ -469,6 +473,9 @@ func (s *Server) handleSetWorkersPaused(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	s.sched.SetPaused(req.Paused)
+	if s.hub != nil {
+		s.hub.SetAllNodesPaused(req.Paused)
+	}
 	s.handleGetWorkers(w, r)
 }
 
@@ -679,6 +686,12 @@ func (s *Server) handleIgnoreAll(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleGetJobLog(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
+	if s.sched != nil {
+		if live, ok := s.sched.GetLiveLog(id); ok {
+			writeJSON(w, http.StatusOK, map[string]string{"job_id": id, "log": live})
+			return
+		}
+	}
 	if s.logStore == nil {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "log store unavailable"})
 		return

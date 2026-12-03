@@ -47,6 +47,8 @@ type Scheduler struct {
 	cancelMu      sync.Mutex
 	activeCancels map[string]context.CancelFunc
 	claimMu       sync.Mutex
+	liveLogMu     sync.RWMutex
+	liveLogs      map[string]string
 }
 
 // New creates a new Scheduler with default Easy Does It / Lookahead worker counts.
@@ -78,6 +80,7 @@ func New(store *db.DB, logStore *logs.Store, cfg config.Config, encoder compiler
 		paused:        true,
 		localCacheDir: cfg.CacheDir,
 		activeCancels: make(map[string]context.CancelFunc),
+		liveLogs:      make(map[string]string),
 	}
 }
 
@@ -131,6 +134,33 @@ func (s *Scheduler) IsPaused() bool {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return s.paused
+}
+
+// GetLiveLog returns the in-memory live log for an actively running job, if available.
+func (s *Scheduler) GetLiveLog(jobID string) (string, bool) {
+	s.liveLogMu.RLock()
+	defer s.liveLogMu.RUnlock()
+	txt, ok := s.liveLogs[jobID]
+	return txt, ok
+}
+
+// ReportRemoteProgress updates live progress and log buffer for an active remote job.
+func (s *Scheduler) ReportRemoteProgress(_ context.Context, req *nodegrpc.JobProgressRequest) (*nodegrpc.JobProgressResponse, error) {
+	if s.Tracker != nil {
+		s.Tracker.Set(req.JobID, progress.Info{
+			Percent:    req.Percent,
+			FPS:        req.FPS,
+			Speed:      req.Speed,
+			OutTimeSec: req.OutTimeSec,
+			ETASec:     req.ETASec,
+		})
+	}
+	if req.LogText != "" {
+		s.liveLogMu.Lock()
+		s.liveLogs[req.JobID] = req.LogText
+		s.liveLogMu.Unlock()
+	}
+	return &nodegrpc.JobProgressResponse{OK: true}, nil
 }
 
 // GetCacheDir returns the host node's configured cache directory.
@@ -560,6 +590,7 @@ func (s *Scheduler) ClaimRemoteJob(_ context.Context, req *nodegrpc.ClaimJobRequ
 			WorkerType:     string(job.WorkerType),
 			InputPath:      mf.Path,
 			InputSizeBytes: mf.SizeBytes,
+			DurationSec:    probe.DurationSeconds(),
 			OutputExt:      diff.TargetContainer,
 			FFmpegArgs:     compiled.Args,
 			FFmpegCommand:  strings.Join(compiled.Args, " "),
@@ -608,6 +639,12 @@ func (s *Scheduler) CompleteRemoteJob(ctx context.Context, req *nodegrpc.Complet
 
 	remoteOut := filepath.Join(s.GetCacheDir(), fmt.Sprintf("%s.remote.out", job.ID))
 	defer os.Remove(remoteOut)
+	if s.Tracker != nil {
+		s.Tracker.Delete(job.ID)
+	}
+	s.liveLogMu.Lock()
+	delete(s.liveLogs, job.ID)
+	s.liveLogMu.Unlock()
 
 	if req.ExitCode != 0 {
 		job.Status = db.JobStatusFailed

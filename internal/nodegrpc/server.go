@@ -49,6 +49,7 @@ type NodeServiceServer interface {
 	Heartbeat(context.Context, *HeartbeatRequest) (*HeartbeatResponse, error)
 	ClaimJob(context.Context, *ClaimJobRequest) (*ClaimJobResponse, error)
 	CompleteJob(context.Context, *CompleteJobRequest) (*CompleteJobResponse, error)
+	ReportJobProgress(context.Context, *JobProgressRequest) (*JobProgressResponse, error)
 	StreamFile(grpc.BidiStreamingServer[FileChunk, FileChunk]) error
 }
 
@@ -63,6 +64,14 @@ type Hub struct {
 	onNodeTimeout func(nodeID string)
 	onClaimJob    func(ctx context.Context, req *ClaimJobRequest) (*ClaimJobResponse, error)
 	onCompleteJob func(ctx context.Context, req *CompleteJobRequest) (*CompleteJobResponse, error)
+	onProgress    func(ctx context.Context, req *JobProgressRequest) (*JobProgressResponse, error)
+}
+
+// SetProgressCallback configures the server-side handler for live remote job progress and logs.
+func (h *Hub) SetProgressCallback(onProgress func(ctx context.Context, req *JobProgressRequest) (*JobProgressResponse, error)) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.onProgress = onProgress
 }
 
 // SetStore attaches a SQLite DB for persisting pairing tokens and remote node configurations.
@@ -319,6 +328,40 @@ func (h *Hub) SetNodeCacheDir(nodeID, cacheDir string) error {
 	return nil
 }
 
+// AnyNodeRunning returns true if at least one online remote node is not paused.
+func (h *Hub) AnyNodeRunning() bool {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	for _, n := range h.nodes {
+		if n.Online && !n.Paused {
+			return true
+		}
+	}
+	return false
+}
+
+// SetAllNodesPaused sets paused on all registered remote nodes and persists the state.
+func (h *Hub) SetAllNodesPaused(paused bool) {
+	h.mu.Lock()
+	store := h.store
+	type item struct {
+		id  string
+		w   NodeWorkers
+		dir string
+	}
+	var updates []item
+	for id, n := range h.nodes {
+		n.Paused = paused
+		updates = append(updates, item{id: id, w: n.Workers, dir: n.CacheDir})
+	}
+	h.mu.Unlock()
+	if store != nil {
+		for _, u := range updates {
+			_ = store.UpdateRemoteNodeSettings(u.id, paused, u.w.GPU, u.w.CPU, u.w.IO, u.dir)
+		}
+	}
+}
+
 func (h *Hub) Heartbeat(_ context.Context, req *HeartbeatRequest) (*HeartbeatResponse, error) {
 	h.mu.Lock()
 	n, ok := h.nodes[req.NodeID]
@@ -358,6 +401,16 @@ func (h *Hub) CompleteJob(ctx context.Context, req *CompleteJobRequest) (*Comple
 	h.mu.RUnlock()
 	if cb == nil {
 		return &CompleteJobResponse{OK: false}, nil
+	}
+	return cb(ctx, req)
+}
+
+func (h *Hub) ReportJobProgress(ctx context.Context, req *JobProgressRequest) (*JobProgressResponse, error) {
+	h.mu.RLock()
+	cb := h.onProgress
+	h.mu.RUnlock()
+	if cb == nil {
+		return &JobProgressResponse{OK: false}, nil
 	}
 	return cb(ctx, req)
 }
@@ -490,6 +543,16 @@ func RegisterGRPC(s *grpc.Server, srv NodeServiceServer) {
 						return nil, err
 					}
 					return srv.(NodeServiceServer).CompleteJob(ctx, in)
+				},
+			},
+			{
+				MethodName: "ReportJobProgress",
+				Handler: func(srv any, ctx context.Context, dec func(any) error, interceptor grpc.UnaryServerInterceptor) (any, error) {
+					in := new(JobProgressRequest)
+					if err := dec(in); err != nil {
+						return nil, err
+					}
+					return srv.(NodeServiceServer).ReportJobProgress(ctx, in)
 				},
 			},
 		},

@@ -71,6 +71,7 @@ type ClaimJobResponse struct {
 	WorkerType     string   `json:"worker_type,omitempty"`
 	InputPath      string   `json:"input_path,omitempty"`
 	InputSizeBytes int64    `json:"input_size_bytes,omitempty"`
+	DurationSec    float64  `json:"duration_sec,omitempty"`
 	OutputExt      string   `json:"output_ext,omitempty"`
 	FFmpegArgs     []string `json:"ffmpeg_args,omitempty"`
 	FFmpegCommand  string   `json:"ffmpeg_command,omitempty"`
@@ -88,6 +89,23 @@ type CompleteJobRequest struct {
 
 // CompleteJobResponse acknowledges job completion on the server.
 type CompleteJobResponse struct {
+	OK bool `json:"ok"`
+}
+
+// JobProgressRequest streams live FFmpeg progress and log output from a remote node.
+type JobProgressRequest struct {
+	JobID      string  `json:"job_id"`
+	NodeID     string  `json:"node_id"`
+	Percent    float64 `json:"percent"`
+	FPS        float64 `json:"fps"`
+	Speed      string  `json:"speed"`
+	OutTimeSec float64 `json:"out_time_sec"`
+	ETASec     float64 `json:"eta_sec"`
+	LogText    string  `json:"log_text,omitempty"`
+}
+
+// JobProgressResponse acknowledges live progress receipt.
+type JobProgressResponse struct {
 	OK bool `json:"ok"`
 }
 
