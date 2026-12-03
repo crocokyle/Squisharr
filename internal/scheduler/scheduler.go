@@ -42,12 +42,14 @@ type Scheduler struct {
 	ffmpegPath  string
 	ffprobePath string
 
-	mu                 sync.RWMutex
-	counts             WorkerCounts
-	paused             bool
-	localCacheDir      string
-	cacheInput         bool
-	intelligentQueuing bool
+	mu                  sync.RWMutex
+	counts              WorkerCounts
+	paused              bool
+	localCacheDir       string
+	cacheInput          bool
+	localAllowCPUForGPU bool
+	localAllowGPUForCPU bool
+	intelligentQueuing  bool
 	cpuSampler         metrics.CPUSampler
 	cancelMu           sync.Mutex
 	activeCancels map[string]context.CancelFunc
@@ -173,6 +175,21 @@ func (s *Scheduler) ReportRemoteProgress(_ context.Context, req *nodegrpc.JobPro
 		s.liveLogMu.Unlock()
 	}
 	return &nodegrpc.JobProgressResponse{OK: true}, nil
+}
+
+// GetLocalOverflow returns whether the host node allows CPU→GPU and GPU→CPU overflow.
+func (s *Scheduler) GetLocalOverflow() (allowCPUForGPU, allowGPUForCPU bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.localAllowCPUForGPU, s.localAllowGPUForCPU
+}
+
+// SetLocalOverflow configures whether the host node allows CPU→GPU and GPU→CPU overflow.
+func (s *Scheduler) SetLocalOverflow(allowCPUForGPU, allowGPUForCPU bool) {
+	s.mu.Lock()
+	s.localAllowCPUForGPU = allowCPUForGPU
+	s.localAllowGPUForCPU = allowGPUForCPU
+	s.mu.Unlock()
 }
 
 // GetCacheDir returns the host node's configured cache directory.
@@ -731,7 +748,11 @@ func (s *Scheduler) Start(ctx context.Context) {
 					continue
 				}
 				j := queued[i]
-				schedSpec := s.loadProfileScheduling(j.LibraryID)
+				allowCPU, allowGPU := s.GetLocalOverflow()
+				schedSpec := profile.SchedulingSpec{
+					AllowCPUForGPU: allowCPU,
+					AllowGPUForCPU: allowGPU,
+				}
 				if smart {
 					if localHR.CPUPercent < 65 && !bnCtx.HasCPUBound {
 						schedSpec.AllowCPUForGPU = true
@@ -1008,7 +1029,10 @@ func (s *Scheduler) ClaimRemoteJob(_ context.Context, req *nodegrpc.ClaimJobRequ
 
 	// Pass 2: Lookahead overflow backfill so idle remote CPU/GPU slots stay saturated.
 	for i := range queued {
-		schedSpec := s.loadProfileScheduling(queued[i].LibraryID)
+		schedSpec := profile.SchedulingSpec{
+			AllowCPUForGPU: req.AllowCPUForGPU,
+			AllowGPUForCPU: req.AllowGPUForCPU,
+		}
 		if smart {
 			if !bnCtx.HasCPUBound {
 				schedSpec.AllowCPUForGPU = true

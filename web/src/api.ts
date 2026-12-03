@@ -240,6 +240,14 @@ export const api = {
         body: JSON.stringify(payload),
       },
     ),
+  setNodeOverflow: (id: string, payload: { allow_cpu_for_gpu: boolean; allow_gpu_for_cpu: boolean }) =>
+    req<{ node_id: string; allow_cpu_for_gpu: boolean; allow_gpu_for_cpu: boolean }>(
+      `/api/nodes/${encodeURIComponent(id)}/overflow`,
+      {
+        method: 'PUT',
+        body: JSON.stringify(payload),
+      },
+    ),
   pushNodeUpdate: (id: string) =>
     req<{ status: string; node_id: string; target_version: string; filename: string }>(
       `/api/nodes/${encodeURIComponent(id)}/update`,
@@ -258,6 +266,8 @@ export interface RemoteNode {
   auto_update?: boolean;
   run_on_startup?: boolean;
   run_mode?: 'windowed' | 'tray';
+  allow_cpu_for_gpu?: boolean;
+  allow_gpu_for_cpu?: boolean;
   update_pending?: boolean;
   is_local: boolean;
   cpu_cores: number;

@@ -77,6 +77,8 @@ test.describe('Squisharr Web UI', () => {
 
     await page.getByRole('button', { name: 'New Profile' }).click();
     await expect(page.getByRole('heading', { name: 'Create Target Profile' })).toBeVisible();
+    await expect(page.getByText('Allow CPU workers to fill in for GPU tasks when idle')).toHaveCount(0);
+    await expect(page.getByText('Allow GPU workers to fill in for CPU tasks when idle')).toHaveCount(0);
     await expect(page.getByText('Subtitle Policy')).toBeVisible();
     await expect(page.locator('input[max="1000"]')).toBeVisible();
 
@@ -491,6 +493,8 @@ test.describe('Squisharr Web UI', () => {
     let autoUpdate = true;
     let runOnStartup = false;
     let runMode: 'windowed' | 'tray' = 'windowed';
+    let allowCPUForGPU = false;
+    let allowGPUForCPU = false;
 
     await page.route('**/api/nodes', async (route) => {
       await route.fulfill({
@@ -523,6 +527,8 @@ test.describe('Squisharr Web UI', () => {
             auto_update: autoUpdate,
             run_on_startup: runOnStartup,
             run_mode: runMode,
+            allow_cpu_for_gpu: allowCPUForGPU,
+            allow_gpu_for_cpu: allowGPUForCPU,
             update_pending: updatePushed,
             is_local: false,
             cpu_cores: 16,
@@ -560,6 +566,21 @@ test.describe('Squisharr Web UI', () => {
       });
     });
 
+    await page.route('**/api/nodes/anuhea/overflow', async (route) => {
+      const payload = route.request().postDataJSON() as { allow_cpu_for_gpu: boolean; allow_gpu_for_cpu: boolean };
+      allowCPUForGPU = payload.allow_cpu_for_gpu;
+      allowGPUForCPU = payload.allow_gpu_for_cpu;
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          node_id: 'anuhea',
+          allow_cpu_for_gpu: allowCPUForGPU,
+          allow_gpu_for_cpu: allowGPUForCPU,
+        }),
+      });
+    });
+
     await page.route('**/api/nodes/anuhea/update', async (route) => {
       updatePushed = true;
       await route.fulfill({
@@ -594,14 +615,18 @@ test.describe('Squisharr Web UI', () => {
     await expect(startupSwitch).toHaveAttribute('aria-checked', 'true');
 
     await dialog.getByRole('button', { name: 'Run in tray' }).click();
+    await dialog.getByLabel('Allow CPU workers to fill in for GPU tasks when idle').check();
+    await dialog.getByLabel('Allow GPU workers to fill in for CPU tasks when idle').check();
 
     await dialog.getByRole('button', { name: 'Force Update' }).click();
     await expect(dialog.getByText(/Update queued/)).toBeVisible();
     await dialog.getByRole('button', { name: 'Save' }).click();
-    await expect.poll(() => ({ runOnStartup, runMode, autoUpdate })).toEqual({
+    await expect.poll(() => ({ runOnStartup, runMode, autoUpdate, allowCPUForGPU, allowGPUForCPU })).toEqual({
       runOnStartup: true,
       runMode: 'tray',
       autoUpdate: false,
+      allowCPUForGPU: true,
+      allowGPUForCPU: true,
     });
 
     await page.getByRole('link', { name: 'Nodes' }).click();

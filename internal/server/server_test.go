@@ -700,6 +700,27 @@ func TestNodeVersioningAndPushUpdateAPI(t *testing.T) {
 		t.Fatalf("expected old-node RunOnStartup=true RunMode=tray, got %+v (ok=%v)", nodeSnap, ok)
 	}
 
+	// Update overflow settings for local and remote node via PUT /api/nodes/{id}/overflow.
+	ovLocalBody, _ := json.Marshal(map[string]bool{"allow_cpu_for_gpu": true, "allow_gpu_for_cpu": false})
+	recOvLocal := httptest.NewRecorder()
+	handler.ServeHTTP(recOvLocal, httptest.NewRequest(http.MethodPut, "/api/nodes/local/overflow", bytes.NewReader(ovLocalBody)))
+	if recOvLocal.Code != http.StatusOK {
+		t.Fatalf("expected 200 updating local overflow, got %d: %s", recOvLocal.Code, recOvLocal.Body.String())
+	}
+	if cpuOv, gpuOv := sched.GetLocalOverflow(); !cpuOv || gpuOv {
+		t.Fatalf("expected local overflow (true, false), got (%v, %v)", cpuOv, gpuOv)
+	}
+	ovRemoteBody, _ := json.Marshal(map[string]bool{"allow_cpu_for_gpu": true, "allow_gpu_for_cpu": true})
+	recOvRemote := httptest.NewRecorder()
+	handler.ServeHTTP(recOvRemote, httptest.NewRequest(http.MethodPut, "/api/nodes/old-node/overflow", bytes.NewReader(ovRemoteBody)))
+	if recOvRemote.Code != http.StatusOK {
+		t.Fatalf("expected 200 updating remote overflow, got %d: %s", recOvRemote.Code, recOvRemote.Body.String())
+	}
+	nodeSnap, _ = hub.GetNode("old-node")
+	if !nodeSnap.AllowCPUForGPU || !nodeSnap.AllowGPUForCPU {
+		t.Fatalf("expected old-node overflow (true, true), got %+v", nodeSnap)
+	}
+
 	// Download update binary from public node-update endpoint.
 	recDL := httptest.NewRecorder()
 	handler.ServeHTTP(recDL, httptest.NewRequest(http.MethodGet, "/api/node-update/squisharr-node-linux-amd64", nil))

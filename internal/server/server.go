@@ -117,6 +117,9 @@ func New(cfg config.Config, store *db.DB, logStore *logs.Store, sched *scheduler
 			if iq, err := store.GetAppSetting("intelligent_queuing"); err == nil && iq == "false" {
 				sched.SetIntelligentQueuing(false)
 			}
+			allowCPU, _ := store.GetAppSetting("local_allow_cpu_for_gpu")
+			allowGPU, _ := store.GetAppSetting("local_allow_gpu_for_cpu")
+			sched.SetLocalOverflow(allowCPU == "true", allowGPU == "true")
 		}
 	}
 	if h != nil && cfg.DownloadsDir != "" {
@@ -211,6 +214,7 @@ func (s *Server) Handler() http.Handler {
 	api.HandleFunc("DELETE /api/nodes/{id}", s.handleDeleteNode)
 	api.HandleFunc("PUT /api/nodes/{id}/auto-update", s.handleSetNodeAutoUpdate)
 	api.HandleFunc("PUT /api/nodes/{id}/launch-settings", s.handleSetNodeLaunchSettings)
+	api.HandleFunc("PUT /api/nodes/{id}/overflow", s.handleSetNodeOverflow)
 	api.HandleFunc("POST /api/nodes/{id}/update", s.handlePushNodeUpdate)
 	api.HandleFunc("GET /api/downloads", s.handleListDownloads)
 	api.HandleFunc("GET /api/downloads/{filename}", s.handleDownloadBinary)
@@ -1185,7 +1189,9 @@ func (s *Server) handleTestModeRun(w http.ResponseWriter, r *http.Request) {
 				if testCtx.Err() != nil {
 					break
 				}
-				if slot, forceCPU, ok := scheduler.PickOverflowSlot(item.job.WorkerType, spec.Scheduling, hasNativeQueued[db.WorkerCPU], hasNativeQueued[db.WorkerGPU]); ok {
+				allowCPU, allowGPU := s.sched.GetLocalOverflow()
+				testSchedSpec := profile.SchedulingSpec{AllowCPUForGPU: allowCPU, AllowGPUForCPU: allowGPU}
+				if slot, forceCPU, ok := scheduler.PickOverflowSlot(item.job.WorkerType, testSchedSpec, hasNativeQueued[db.WorkerCPU], hasNativeQueued[db.WorkerGPU]); ok {
 					if tryClaim(slot) {
 						dispatched = true
 						launchItem(item, slot, forceCPU)
@@ -1407,14 +1413,17 @@ func (s *Server) localNodeDisplayName() string {
 
 func (s *Server) handleListNodes(w http.ResponseWriter, r *http.Request) {
 	counts := s.sched.GetWorkerCounts()
+	allowCPU, allowGPU := s.sched.GetLocalOverflow()
 	localNode := nodegrpc.RemoteNode{
-		NodeID:       "local",
-		Hostname:     s.localNodeDisplayName(),
-		Version:      version.Version,
-		OS:           runtime.GOOS,
-		Arch:         runtime.GOARCH,
-		Incompatible: false,
-		IsLocal:      true,
+		NodeID:         "local",
+		Hostname:       s.localNodeDisplayName(),
+		Version:        version.Version,
+		OS:             runtime.GOOS,
+		Arch:           runtime.GOARCH,
+		Incompatible:   false,
+		AllowCPUForGPU: allowCPU,
+		AllowGPUForCPU: allowGPU,
+		IsLocal:        true,
 		CPUCores:     runtime.NumCPU(),
 		HasNVENC:   s.encoder != nil && s.encoder.Name() == "nvenc",
 		CacheDir:   s.sched.GetCacheDir(),
@@ -1730,6 +1739,50 @@ func (s *Server) handleSetNodeLaunchSettings(w http.ResponseWriter, r *http.Requ
 		"node_id":        id,
 		"run_on_startup": req.RunOnStartup,
 		"run_mode":       req.RunMode,
+	})
+}
+
+func (s *Server) handleSetNodeOverflow(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	var req struct {
+		AllowCPUForGPU bool `json:"allow_cpu_for_gpu"`
+		AllowGPUForCPU bool `json:"allow_gpu_for_cpu"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json"})
+		return
+	}
+	if id == "local" {
+		s.sched.SetLocalOverflow(req.AllowCPUForGPU, req.AllowGPUForCPU)
+		if s.store != nil {
+			bStr := func(b bool) string {
+				if b {
+					return "true"
+				}
+				return "false"
+			}
+			_ = s.store.SetAppSetting("local_allow_cpu_for_gpu", bStr(req.AllowCPUForGPU))
+			_ = s.store.SetAppSetting("local_allow_gpu_for_cpu", bStr(req.AllowGPUForCPU))
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"node_id":           "local",
+			"allow_cpu_for_gpu": req.AllowCPUForGPU,
+			"allow_gpu_for_cpu": req.AllowGPUForCPU,
+		})
+		return
+	}
+	if s.hub == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "node hub unavailable"})
+		return
+	}
+	if err := s.hub.SetNodeOverflow(id, req.AllowCPUForGPU, req.AllowGPUForCPU); err != nil {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"node_id":           id,
+		"allow_cpu_for_gpu": req.AllowCPUForGPU,
+		"allow_gpu_for_cpu": req.AllowGPUForCPU,
 	})
 }
 

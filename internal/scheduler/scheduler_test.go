@@ -331,8 +331,8 @@ func TestClaimRemoteJobLookaheadOverflowBackfill(t *testing.T) {
 	}
 	defer store.Close()
 
-	profJSON := `{"container":{"mode":"any_of","target":"mkv"},"video":{"mode":"any_of","codecs":["hevc"],"quality_preset":"balanced"},"scheduling":{"allow_cpu_for_gpu":true}}`
-	prof, _ := store.CreateProfile("HEVC+Backfill", profJSON)
+	profJSON := `{"container":{"mode":"any_of","target":"mkv"},"video":{"mode":"any_of","codecs":["hevc"],"quality_preset":"balanced"}}`
+	prof, _ := store.CreateProfile("HEVC", profJSON)
 	lib, _ := store.CreateLibrary("Movies", []string{t.TempDir()}, prof.ID, true, false)
 
 	probeJSON := `{"format":{"format_name":"matroska,webm","duration":"10.0"},"streams":[{"index":0,"codec_type":"video","codec_name":"h264","width":1920,"height":1080}]}`
@@ -359,13 +359,27 @@ func TestClaimRemoteJobLookaheadOverflowBackfill(t *testing.T) {
 	})
 
 	sched := New(store, nil, cfg, compiler.CPUProvider{}, "ffmpeg", "ffprobe")
+	sched.SetIntelligentQueuing(false)
 
-	// Remote node GPU slot is busy (1/1), CPU slot is idle (0/1), no native CPU jobs queued -> Pass 2 overflows GPU job to CPU slot!
+	// Without AllowCPUForGPU on the node and with intelligent queuing off, CPU slot does not steal GPU job.
+	noResp, err := sched.ClaimRemoteJob(context.Background(), &nodegrpc.ClaimJobRequest{
+		NodeID:         "anuhea",
+		HasNVENC:       true,
+		AllowCPUForGPU: false,
+		ActiveWorkers:  nodegrpc.NodeWorkers{GPU: 1, CPU: 0, IO: 0},
+		MaxWorkers:     &nodegrpc.NodeWorkers{GPU: 1, CPU: 1, IO: 1},
+	})
+	if err != nil || noResp.HasJob {
+		t.Fatalf("expected no overflow when node AllowCPUForGPU=false, got %+v err=%v", noResp, err)
+	}
+
+	// With AllowCPUForGPU=true on the node, Pass 2 overflows GPU job to idle CPU slot!
 	resp, err := sched.ClaimRemoteJob(context.Background(), &nodegrpc.ClaimJobRequest{
-		NodeID:        "anuhea",
-		HasNVENC:      true,
-		ActiveWorkers: nodegrpc.NodeWorkers{GPU: 1, CPU: 0, IO: 0},
-		MaxWorkers:    &nodegrpc.NodeWorkers{GPU: 1, CPU: 1, IO: 1},
+		NodeID:         "anuhea",
+		HasNVENC:       true,
+		AllowCPUForGPU: true,
+		ActiveWorkers:  nodegrpc.NodeWorkers{GPU: 1, CPU: 0, IO: 0},
+		MaxWorkers:     &nodegrpc.NodeWorkers{GPU: 1, CPU: 1, IO: 1},
 	})
 	if err != nil {
 		t.Fatalf("ClaimRemoteJob: %v", err)

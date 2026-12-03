@@ -34,8 +34,6 @@ export function SetupWizard() {
   const [subFormat, setSubFormat] = useState('copy');
   const [requireSmaller, setRequireSmaller] = useState(true);
   const [maxSizeRatioPct, setMaxSizeRatioPct] = useState('98');
-  const [allowCPUForGPU, setAllowCPUForGPU] = useState(false);
-  const [allowGPUForCPU, setAllowGPUForCPU] = useState(false);
 
   // Library editor state
   const [showLibraryEditor, setShowLibraryEditor] = useState(false);
@@ -93,8 +91,6 @@ export function SetupWizard() {
     setSubFormat('copy');
     setRequireSmaller(true);
     setMaxSizeRatioPct('98');
-    setAllowCPUForGPU(false);
-    setAllowGPUForCPU(false);
   };
 
   const loadProfileIntoEditor = (p: TargetProfile) => {
@@ -128,8 +124,6 @@ export function SetupWizard() {
       setSubFormat(cfg.subtitles?.target_format || 'copy');
       setRequireSmaller(cfg.guardrail?.require_smaller ?? true);
       setMaxSizeRatioPct(String(Math.round((cfg.guardrail?.max_size_ratio ?? 0.98) * 100)));
-      setAllowCPUForGPU(cfg.scheduling?.allow_cpu_for_gpu ?? false);
-      setAllowGPUForCPU(cfg.scheduling?.allow_gpu_for_cpu ?? false);
     } catch {
       // Keep current form defaults if JSON is empty/malformed.
     }
@@ -179,7 +173,6 @@ export function SetupWizard() {
         target_format: subMode === 'strip_all' ? '' : subFormat,
       },
       guardrail: { require_smaller: requireSmaller, max_size_ratio: ratioNum },
-      scheduling: { allow_cpu_for_gpu: allowCPUForGPU, allow_gpu_for_cpu: allowGPUForCPU },
     });
   };
 
@@ -687,7 +680,7 @@ export function SetupWizard() {
           </div>
 
           <div className="space-y-3 border-t border-neutral-800/80 pt-4">
-            <div className="text-xs font-semibold uppercase tracking-wider text-neutral-400">Guardrails &amp; Worker Scheduling</div>
+            <div className="text-xs font-semibold uppercase tracking-wider text-neutral-400">Guardrails</div>
             <div className="flex flex-wrap items-center gap-4 text-xs text-neutral-300">
               <label className="flex items-center gap-2">
                 <input type="checkbox" checked={requireSmaller} onChange={(e) => setRequireSmaller(e.target.checked)} />
@@ -699,16 +692,6 @@ export function SetupWizard() {
                   <input type="number" min={10} max={1000} value={maxSizeRatioPct} onChange={(e) => setMaxSizeRatioPct(e.target.value)} className="w-20 rounded-lg border border-neutral-800 bg-black px-2 py-1 text-sm text-white" />
                 </label>
               )}
-            </div>
-            <div className="flex flex-wrap gap-4 text-xs text-neutral-300">
-              <label className="flex items-center gap-2">
-                <input type="checkbox" checked={allowCPUForGPU} onChange={(e) => setAllowCPUForGPU(e.target.checked)} />
-                Allow CPU workers to fill in for GPU tasks when idle
-              </label>
-              <label className="flex items-center gap-2">
-                <input type="checkbox" checked={allowGPUForCPU} onChange={(e) => setAllowGPUForCPU(e.target.checked)} />
-                Allow GPU workers to fill in for CPU tasks when idle
-              </label>
             </div>
           </div>
 

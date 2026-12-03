@@ -84,10 +84,12 @@ type HeartbeatResponse struct {
 
 // ClaimJobRequest is sent by a remote node polling for queued work.
 type ClaimJobRequest struct {
-	NodeID        string       `json:"node_id"`
-	HasNVENC      bool         `json:"has_nvenc"`
-	ActiveWorkers NodeWorkers  `json:"active_workers"`
-	MaxWorkers    *NodeWorkers `json:"max_workers,omitempty"`
+	NodeID         string       `json:"node_id"`
+	HasNVENC       bool         `json:"has_nvenc"`
+	ActiveWorkers  NodeWorkers  `json:"active_workers"`
+	MaxWorkers     *NodeWorkers `json:"max_workers,omitempty"`
+	AllowCPUForGPU bool         `json:"allow_cpu_for_gpu,omitempty"`
+	AllowGPUForCPU bool         `json:"allow_gpu_for_cpu,omitempty"`
 }
 
 // ClaimJobResponse returns a claimed job and FFmpeg arguments with {{INPUT}}/{{OUTPUT}} placeholders.

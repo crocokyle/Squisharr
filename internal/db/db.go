@@ -150,6 +150,8 @@ CREATE TABLE IF NOT EXISTS remote_nodes (
 	auto_update INTEGER NOT NULL DEFAULT 1,
 	run_on_startup INTEGER NOT NULL DEFAULT 0,
 	run_mode TEXT NOT NULL DEFAULT 'windowed',
+	allow_cpu_for_gpu INTEGER NOT NULL DEFAULT 0,
+	allow_gpu_for_cpu INTEGER NOT NULL DEFAULT 0,
 	last_heartbeat DATETIME NOT NULL
 );
 `
@@ -164,6 +166,8 @@ CREATE TABLE IF NOT EXISTS remote_nodes (
 	_, _ = d.sql.Exec(`ALTER TABLE remote_nodes ADD COLUMN auto_update INTEGER NOT NULL DEFAULT 1;`)
 	_, _ = d.sql.Exec(`ALTER TABLE remote_nodes ADD COLUMN run_on_startup INTEGER NOT NULL DEFAULT 0;`)
 	_, _ = d.sql.Exec(`ALTER TABLE remote_nodes ADD COLUMN run_mode TEXT NOT NULL DEFAULT 'windowed';`)
+	_, _ = d.sql.Exec(`ALTER TABLE remote_nodes ADD COLUMN allow_cpu_for_gpu INTEGER NOT NULL DEFAULT 0;`)
+	_, _ = d.sql.Exec(`ALTER TABLE remote_nodes ADD COLUMN allow_gpu_for_cpu INTEGER NOT NULL DEFAULT 0;`)
 	_, _ = d.sql.Exec(`CREATE INDEX IF NOT EXISTS idx_media_files_content_hash ON media_files(library_id, content_hash);`)
 	return nil
 }
@@ -1260,9 +1264,11 @@ type RemoteNodeRecord struct {
 	CPUWorkers    int
 	IOWorkers     int
 	AutoUpdate    bool
-	RunOnStartup  bool
-	RunMode       string
-	LastHeartbeat time.Time
+	RunOnStartup   bool
+	RunMode        string
+	AllowCPUForGPU bool
+	AllowGPUForCPU bool
+	LastHeartbeat  time.Time
 }
 
 // SaveNodeToken persists a remote node pairing token in SQLite.
@@ -1300,8 +1306,8 @@ func (d *DB) UpsertRemoteNode(n RemoteNodeRecord) error {
 		runMode = "windowed"
 	}
 	_, err := d.sql.Exec(
-		`INSERT INTO remote_nodes (node_id, hostname, cpu_cores, has_nvenc, nvenc_codecs_json, cache_dir, paused, gpu_workers, cpu_workers, io_workers, auto_update, run_on_startup, run_mode, last_heartbeat)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		`INSERT INTO remote_nodes (node_id, hostname, cpu_cores, has_nvenc, nvenc_codecs_json, cache_dir, paused, gpu_workers, cpu_workers, io_workers, auto_update, run_on_startup, run_mode, allow_cpu_for_gpu, allow_gpu_for_cpu, last_heartbeat)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		 ON CONFLICT(node_id) DO UPDATE SET
 		   hostname=CASE WHEN remote_nodes.hostname != '' THEN remote_nodes.hostname ELSE excluded.hostname END,
 		   cpu_cores=excluded.cpu_cores,
@@ -1310,7 +1316,16 @@ func (d *DB) UpsertRemoteNode(n RemoteNodeRecord) error {
 		   cache_dir=CASE WHEN remote_nodes.cache_dir != '' THEN remote_nodes.cache_dir ELSE excluded.cache_dir END,
 		   last_heartbeat=excluded.last_heartbeat`,
 		n.NodeID, n.Hostname, n.CPUCores, boolToInt(n.HasNVENC), string(codecsJSON),
-		n.CacheDir, boolToInt(n.Paused), n.GPUWorkers, n.CPUWorkers, n.IOWorkers, boolToInt(n.AutoUpdate), boolToInt(n.RunOnStartup), runMode, n.LastHeartbeat.UTC(),
+		n.CacheDir, boolToInt(n.Paused), n.GPUWorkers, n.CPUWorkers, n.IOWorkers, boolToInt(n.AutoUpdate), boolToInt(n.RunOnStartup), runMode, boolToInt(n.AllowCPUForGPU), boolToInt(n.AllowGPUForCPU), n.LastHeartbeat.UTC(),
+	)
+	return err
+}
+
+// UpdateRemoteNodeOverflow persists a remote node's CPU/GPU worker overflow preferences.
+func (d *DB) UpdateRemoteNodeOverflow(nodeID string, allowCPUForGPU, allowGPUForCPU bool) error {
+	_, err := d.sql.Exec(
+		`UPDATE remote_nodes SET allow_cpu_for_gpu = ?, allow_gpu_for_cpu = ? WHERE node_id = ?`,
+		boolToInt(allowCPUForGPU), boolToInt(allowGPUForCPU), nodeID,
 	)
 	return err
 }
@@ -1377,7 +1392,7 @@ func (d *DB) SetAppSetting(key, value string) error {
 // ListRemoteNodes returns all persisted remote nodes.
 func (d *DB) ListRemoteNodes() ([]RemoteNodeRecord, error) {
 	rows, err := d.sql.Query(
-		`SELECT node_id, hostname, cpu_cores, has_nvenc, nvenc_codecs_json, cache_dir, paused, gpu_workers, cpu_workers, io_workers, auto_update, run_on_startup, run_mode, last_heartbeat
+		`SELECT node_id, hostname, cpu_cores, has_nvenc, nvenc_codecs_json, cache_dir, paused, gpu_workers, cpu_workers, io_workers, auto_update, run_on_startup, run_mode, allow_cpu_for_gpu, allow_gpu_for_cpu, last_heartbeat
 		 FROM remote_nodes ORDER BY node_id ASC`,
 	)
 	if err != nil {
@@ -1387,11 +1402,11 @@ func (d *DB) ListRemoteNodes() ([]RemoteNodeRecord, error) {
 	var out []RemoteNodeRecord
 	for rows.Next() {
 		var r RemoteNodeRecord
-		var hasNV, paused, autoUpd, runStartup int
+		var hasNV, paused, autoUpd, runStartup, allowCPU, allowGPU int
 		var codecsJSON string
 		if err := rows.Scan(
 			&r.NodeID, &r.Hostname, &r.CPUCores, &hasNV, &codecsJSON, &r.CacheDir,
-			&paused, &r.GPUWorkers, &r.CPUWorkers, &r.IOWorkers, &autoUpd, &runStartup, &r.RunMode, &r.LastHeartbeat,
+			&paused, &r.GPUWorkers, &r.CPUWorkers, &r.IOWorkers, &autoUpd, &runStartup, &r.RunMode, &allowCPU, &allowGPU, &r.LastHeartbeat,
 		); err != nil {
 			return nil, err
 		}
@@ -1399,6 +1414,8 @@ func (d *DB) ListRemoteNodes() ([]RemoteNodeRecord, error) {
 		r.Paused = paused != 0
 		r.AutoUpdate = autoUpd != 0
 		r.RunOnStartup = runStartup != 0
+		r.AllowCPUForGPU = allowCPU != 0
+		r.AllowGPUForCPU = allowGPU != 0
 		if r.RunMode != "tray" {
 			r.RunMode = "windowed"
 		}

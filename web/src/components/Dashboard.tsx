@@ -39,6 +39,8 @@ export function Dashboard({ mode = 'live', refreshKey = 0, onStats, onNodesChang
   const [autoUpdateDraft, setAutoUpdateDraft] = useState(true);
   const [runOnStartupDraft, setRunOnStartupDraft] = useState(false);
   const [runModeDraft, setRunModeDraft] = useState<'windowed' | 'tray'>('windowed');
+  const [allowCPUForGPUDraft, setAllowCPUForGPUDraft] = useState(false);
+  const [allowGPUForCPUDraft, setAllowGPUForCPUDraft] = useState(false);
   const [settingsErr, setSettingsErr] = useState('');
   const [util, setUtil] = useState<NodeUtilizationResponse>({ nodes: [], series: [] });
 
@@ -90,6 +92,8 @@ export function Dashboard({ mode = 'live', refreshKey = 0, onStats, onNodesChang
     setAutoUpdateDraft(node.auto_update !== false);
     setRunOnStartupDraft(Boolean(node.run_on_startup));
     setRunModeDraft(node.run_mode === 'tray' ? 'tray' : 'windowed');
+    setAllowCPUForGPUDraft(Boolean(node.allow_cpu_for_gpu));
+    setAllowGPUForCPUDraft(Boolean(node.allow_gpu_for_cpu));
     setSettingsErr('');
     setUpdateStatus('');
   };
@@ -131,6 +135,8 @@ export function Dashboard({ mode = 'live', refreshKey = 0, onStats, onNodesChang
       let nextAutoUpdate = editingNode.auto_update !== false;
       let nextRunOnStartup = Boolean(editingNode.run_on_startup);
       let nextRunMode: 'windowed' | 'tray' = editingNode.run_mode === 'tray' ? 'tray' : 'windowed';
+      let nextAllowCPUForGPU = Boolean(editingNode.allow_cpu_for_gpu);
+      let nextAllowGPUForCPU = Boolean(editingNode.allow_gpu_for_cpu);
       if (trimmedName !== (editingNode.hostname || editingNode.node_id)) {
         const res = await api.renameNode(editingNode.node_id, trimmedName);
         nextHostname = res.name;
@@ -159,6 +165,17 @@ export function Dashboard({ mode = 'live', refreshKey = 0, onStats, onNodesChang
         nextRunOnStartup = res.run_on_startup;
         nextRunMode = res.run_mode;
       }
+      if (
+        allowCPUForGPUDraft !== Boolean(editingNode.allow_cpu_for_gpu) ||
+        allowGPUForCPUDraft !== Boolean(editingNode.allow_gpu_for_cpu)
+      ) {
+        const res = await api.setNodeOverflow(editingNode.node_id, {
+          allow_cpu_for_gpu: allowCPUForGPUDraft,
+          allow_gpu_for_cpu: allowGPUForCPUDraft,
+        });
+        nextAllowCPUForGPU = res.allow_cpu_for_gpu;
+        nextAllowGPUForCPU = res.allow_gpu_for_cpu;
+      }
       setNodes((prev) =>
         prev.map((n) =>
           n.node_id === editingNode.node_id
@@ -170,6 +187,8 @@ export function Dashboard({ mode = 'live', refreshKey = 0, onStats, onNodesChang
                 auto_update: nextAutoUpdate,
                 run_on_startup: nextRunOnStartup,
                 run_mode: nextRunMode,
+                allow_cpu_for_gpu: nextAllowCPUForGPU,
+                allow_gpu_for_cpu: nextAllowGPUForCPU,
               }
             : n,
         ),
@@ -364,6 +383,25 @@ export function Dashboard({ mode = 'live', refreshKey = 0, onStats, onNodesChang
                 Copy input to cache before transcoding
               </label>
             )}
+            <div className="space-y-2 rounded-lg border border-neutral-800/80 bg-black/60 px-3 py-2.5 text-xs text-neutral-300">
+              <div className="text-[11px] font-medium uppercase tracking-wider text-neutral-500">Worker Overflow</div>
+              <label className="flex items-center gap-2">
+                <input
+                  type="checkbox"
+                  checked={allowCPUForGPUDraft}
+                  onChange={(e) => setAllowCPUForGPUDraft(e.target.checked)}
+                />
+                Allow CPU workers to fill in for GPU tasks when idle
+              </label>
+              <label className="flex items-center gap-2">
+                <input
+                  type="checkbox"
+                  checked={allowGPUForCPUDraft}
+                  onChange={(e) => setAllowGPUForCPUDraft(e.target.checked)}
+                />
+                Allow GPU workers to fill in for CPU tasks when idle
+              </label>
+            </div>
             {!editingNode.is_local && (
               <div className="flex items-center justify-between gap-3 rounded-lg border border-neutral-800/80 bg-black/60 px-3 py-2.5 text-xs">
                 <div>
