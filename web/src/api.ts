@@ -109,6 +109,9 @@ export const api = {
   listProfiles: () => req<TargetProfile[]>('/api/profiles'),
   createProfile: (name: string, config_json: string) =>
     req<TargetProfile>('/api/profiles', { method: 'POST', body: JSON.stringify({ name, config_json }) }),
+  updateProfile: (id: number, name: string, config_json?: string) =>
+    req<TargetProfile>(`/api/profiles/${id}`, { method: 'PUT', body: JSON.stringify({ name, config_json }) }),
+  deleteProfile: (id: number) => req(`/api/profiles/${id}`, { method: 'DELETE' }),
   listLibraries: () => req<Library[]>('/api/libraries'),
   createLibrary: (lib: Omit<Library, 'id'>) =>
     req<Library>('/api/libraries', { method: 'POST', body: JSON.stringify(lib) }),

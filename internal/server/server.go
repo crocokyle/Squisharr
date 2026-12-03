@@ -255,6 +255,11 @@ func (s *Server) handleUpdateProfile(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid id"})
 		return
 	}
+	existing, err := s.store.GetProfile(id)
+	if err != nil {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "profile not found"})
+		return
+	}
 	var req struct {
 		Name       string `json:"name"`
 		ConfigJSON string `json:"config_json"`
@@ -262,6 +267,12 @@ func (s *Server) handleUpdateProfile(w http.ResponseWriter, r *http.Request) {
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json"})
 		return
+	}
+	if req.Name == "" {
+		req.Name = existing.Name
+	}
+	if req.ConfigJSON == "" {
+		req.ConfigJSON = existing.ConfigJSON
 	}
 	prof, err := s.store.UpdateProfile(id, req.Name, req.ConfigJSON)
 	if err != nil {
@@ -278,7 +289,7 @@ func (s *Server) handleDeleteProfile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.store.DeleteProfile(id); err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		writeJSON(w, http.StatusConflict, map[string]string{"error": "cannot delete profile while it is assigned to a library"})
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"status": "deleted"})
