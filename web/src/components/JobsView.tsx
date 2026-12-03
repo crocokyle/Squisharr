@@ -312,19 +312,28 @@ function JobTable({ tab, mode = 'live', refreshKey = 0, nodeFilter = 'all', onOp
         </thead>
         <tbody className="divide-y divide-neutral-800/60">
           {pagedJobs.map((job) => {
+            const stLower = (job.stage || '').toLowerCase();
+            const isIOStage =
+              tab === 'active' &&
+              (stLower.includes('copy') ||
+                stLower.includes('waiting for i/o') ||
+                stLower.includes('sending') ||
+                stLower.includes('verifying'));
+            const effectiveWorkerType = isIOStage ? 'io' : job.worker_type;
+
             const workerRowClass =
               tab === 'active'
-                ? job.worker_type === 'gpu'
+                ? effectiveWorkerType === 'gpu'
                   ? 'border-l-2 border-l-emerald-500 bg-emerald-500/[0.06] hover:bg-emerald-500/[0.12]'
-                  : job.worker_type === 'cpu'
+                  : effectiveWorkerType === 'cpu'
                     ? 'border-l-2 border-l-amber-500 bg-amber-500/[0.06] hover:bg-amber-500/[0.12]'
                     : 'border-l-2 border-l-sky-500 bg-sky-500/[0.06] hover:bg-sky-500/[0.12]'
                 : 'hover:bg-neutral-900/60';
 
             const progressBarClass =
-              job.worker_type === 'gpu'
+              effectiveWorkerType === 'gpu'
                 ? 'bg-emerald-500'
-                : job.worker_type === 'cpu'
+                : effectiveWorkerType === 'cpu'
                   ? 'bg-amber-500'
                   : 'bg-sky-500';
 

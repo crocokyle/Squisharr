@@ -262,7 +262,18 @@ func copyFileVerified(src, dst string, onProgress CopyProgressFunc) (string, flo
 	srcHasher := sha256.New()
 	var reader io.Reader = io.TeeReader(in, srcHasher)
 	if onProgress != nil {
-		reader = &progressReader{r: reader, total: totalBytes, start: start, lastReport: start, onProgress: onProgress}
+		reader = &progressReader{
+			r:          reader,
+			total:      totalBytes,
+			start:      start,
+			lastReport: start,
+			onProgress: func(copied, total int64, rate float64) {
+				if total <= 0 {
+					return
+				}
+				onProgress((copied*7)/10, total, rate)
+			},
+		}
 	}
 	written, err := io.Copy(out, reader)
 	if err != nil {
@@ -287,7 +298,23 @@ func copyFileVerified(src, dst string, onProgress CopyProgressFunc) (string, flo
 		return "", 0, fmt.Errorf("verify copied file %q: %w", dst, err)
 	}
 	dstHasher := sha256.New()
-	_, copyErr := io.Copy(dstHasher, verifyF)
+	var verifyReader io.Reader = verifyF
+	if onProgress != nil {
+		verifyStart := time.Now()
+		verifyReader = &progressReader{
+			r:          verifyF,
+			total:      totalBytes,
+			start:      verifyStart,
+			lastReport: verifyStart,
+			onProgress: func(copied, total int64, vRate float64) {
+				if total <= 0 {
+					return
+				}
+				onProgress((total*7)/10+(copied*3)/10, total, vRate)
+			},
+		}
+	}
+	_, copyErr := io.Copy(dstHasher, verifyReader)
 	_ = verifyF.Close()
 	if copyErr != nil {
 		_ = os.Remove(dst)

@@ -287,4 +287,42 @@ test.describe('Squisharr Web UI', () => {
 
     expect(errors).toEqual([]);
   });
+
+  test('Active Jobs row turns blue during Copy to library stage', async ({ page }) => {
+    const errors = trackErrors(page);
+
+    await page.route('**/api/jobs/active', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify([
+          {
+            id: 'active-copy-1',
+            file_id: 101,
+            library_id: 1,
+            is_test: false,
+            node_id: 'local',
+            worker_type: 'gpu',
+            profile_version: 1,
+            task_diff_json: '[{"type":"video_transcode","target_codec":"hevc"}]',
+            ffmpeg_command: '',
+            status: 'running',
+            stage: 'Copy to library',
+            progress_percent: 42.5,
+            original_size_bytes: 2048,
+            queued_at: new Date().toISOString(),
+            file_path: '/nas/ep07.mkv',
+          },
+        ]),
+      });
+    });
+
+    await page.goto('/');
+    const row = page.locator('tr', { hasText: 'ep07.mkv' });
+    await expect(row).toBeVisible();
+    await expect(row).toHaveClass(/border-l-sky-500/);
+    await expect(row.locator('.bg-sky-500')).toBeVisible();
+
+    expect(errors).toEqual([]);
+  });
 });
