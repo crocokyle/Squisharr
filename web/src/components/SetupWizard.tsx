@@ -161,14 +161,27 @@ export function SetupWizard() {
   const [editingProfileId, setEditingProfileId] = useState<number | null>(null);
   const [profName, setProfName] = useState('Default HEVC 1080p');
   const [container, setContainer] = useState('mkv');
-  const [videoCodec, setVideoCodec] = useState('hevc');
+  const [stripMetadata, setStripMetadata] = useState(false);
+  const [stripChapters, setStripChapters] = useState(false);
+  const [videoMode, setVideoMode] = useState<'any_of' | 'ignore'>('any_of');
+  const [videoCodecs, setVideoCodecs] = useState<string[]>(['hevc']);
   const [qualityPreset, setQualityPreset] = useState('balanced');
   const [resOp, setResOp] = useState('lte');
   const [maxHeight, setMaxHeight] = useState('1080');
+  const [hdrMode, setHdrMode] = useState<'preserve' | 'tonemap_sdr' | 'ignore'>('preserve');
   const [convertDV5, setConvertDV5] = useState(true);
+  const [tenBit, setTenBit] = useState<'auto' | 'true' | 'false'>('auto');
+  const [cqOverride, setCqOverride] = useState('');
+  const [encoderPreset, setEncoderPreset] = useState('');
+  const [maxBitrateKbps, setMaxBitrateKbps] = useState('');
   const [audioLangs, setAudioLangs] = useState('eng, jpn');
   const [audioCodec, setAudioCodec] = useState('aac');
+  const [audioMaxChannels, setAudioMaxChannels] = useState('0');
+  const [subMode, setSubMode] = useState<'ignore' | 'keep_langs' | 'strip_all'>('ignore');
+  const [subLangs, setSubLangs] = useState('eng, jpn');
+  const [subFormat, setSubFormat] = useState('copy');
   const [requireSmaller, setRequireSmaller] = useState(true);
+  const [maxSizeRatioPct, setMaxSizeRatioPct] = useState('98');
   const [allowCPUForGPU, setAllowCPUForGPU] = useState(false);
   const [allowGPUForCPU, setAllowGPUForCPU] = useState(false);
 
@@ -199,13 +212,27 @@ export function SetupWizard() {
     setEditingProfileId(null);
     setProfName('New Profile');
     setContainer('mkv');
-    setVideoCodec('hevc');
+    setStripMetadata(false);
+    setStripChapters(false);
+    setVideoMode('any_of');
+    setVideoCodecs(['hevc']);
     setQualityPreset('balanced');
+    setResOp('lte');
     setMaxHeight('1080');
+    setHdrMode('preserve');
     setConvertDV5(true);
+    setTenBit('auto');
+    setCqOverride('');
+    setEncoderPreset('');
+    setMaxBitrateKbps('');
     setAudioLangs('eng, jpn');
     setAudioCodec('aac');
+    setAudioMaxChannels('0');
+    setSubMode('ignore');
+    setSubLangs('eng, jpn');
+    setSubFormat('copy');
     setRequireSmaller(true);
+    setMaxSizeRatioPct('98');
     setAllowCPUForGPU(false);
     setAllowGPUForCPU(false);
   };
@@ -217,14 +244,29 @@ export function SetupWizard() {
     try {
       const cfg = JSON.parse(p.config_json || '{}');
       setContainer(cfg.container?.mode === 'ignore' ? 'ignore' : cfg.container?.target || 'mkv');
-      setVideoCodec(cfg.video?.mode === 'ignore' ? 'ignore' : cfg.video?.codecs?.[0] || 'hevc');
+      setStripMetadata(Boolean(cfg.container?.strip_metadata));
+      setStripChapters(Boolean(cfg.container?.strip_chapters));
+      const vMode = cfg.video?.mode === 'ignore' ? 'ignore' : 'any_of';
+      setVideoMode(vMode);
+      setVideoCodecs(Array.isArray(cfg.video?.codecs) && cfg.video.codecs.length > 0 ? cfg.video.codecs : ['hevc']);
       setQualityPreset(cfg.video?.quality_preset || 'balanced');
       setResOp(cfg.resolution?.operator || 'lte');
       setMaxHeight(cfg.resolution?.operator === 'ignore' ? '1080' : String(cfg.resolution?.height || 1080));
+      setHdrMode(cfg.video?.hdr_mode || 'preserve');
       setConvertDV5(cfg.video?.convert_dv_profile5 ?? true);
+      const adv = cfg.video?.advanced || {};
+      setTenBit(adv.ten_bit === true ? 'true' : adv.ten_bit === false ? 'false' : 'auto');
+      setCqOverride(adv.cq !== undefined && adv.cq !== null ? String(adv.cq) : '');
+      setEncoderPreset(adv.encoder_preset || '');
+      setMaxBitrateKbps(adv.max_bitrate_kbps !== undefined && adv.max_bitrate_kbps !== null ? String(adv.max_bitrate_kbps) : '');
       setAudioLangs(Array.isArray(cfg.audio?.keep_languages) ? cfg.audio.keep_languages.join(', ') : '');
       setAudioCodec(cfg.audio?.codec || 'aac');
+      setAudioMaxChannels(String(cfg.audio?.max_channels || 0));
+      setSubMode(cfg.subtitles?.mode || 'ignore');
+      setSubLangs(Array.isArray(cfg.subtitles?.keep_languages) ? cfg.subtitles.keep_languages.join(', ') : '');
+      setSubFormat(cfg.subtitles?.target_format || 'copy');
       setRequireSmaller(cfg.guardrail?.require_smaller ?? true);
+      setMaxSizeRatioPct(String(Math.round((cfg.guardrail?.max_size_ratio ?? 0.98) * 100)));
       setAllowCPUForGPU(cfg.scheduling?.allow_cpu_for_gpu ?? false);
       setAllowGPUForCPU(cfg.scheduling?.allow_gpu_for_cpu ?? false);
     } catch {
@@ -232,25 +274,53 @@ export function SetupWizard() {
     }
   };
 
-  const buildSpecJSON = () =>
-    JSON.stringify({
-      container: container === 'ignore' ? { mode: 'ignore' } : { mode: 'any_of', target: container },
+  const toggleVideoCodec = (codec: string) => {
+    setVideoCodecs((prev) =>
+      prev.includes(codec) ? (prev.length > 1 ? prev.filter((c) => c !== codec) : prev) : [...prev, codec]
+    );
+  };
+
+  const buildSpecJSON = () => {
+    const advanced: Record<string, unknown> = {};
+    if (cqOverride.trim() !== '' && !Number.isNaN(Number(cqOverride))) advanced.cq = Number(cqOverride);
+    if (encoderPreset.trim() !== '') advanced.encoder_preset = encoderPreset.trim();
+    if (tenBit === 'true') advanced.ten_bit = true;
+    else if (tenBit === 'false') advanced.ten_bit = false;
+    if (maxBitrateKbps.trim() !== '' && !Number.isNaN(Number(maxBitrateKbps))) {
+      advanced.max_bitrate_kbps = Number(maxBitrateKbps);
+    }
+    const ratioNum = Math.min(100, Math.max(10, Number(maxSizeRatioPct) || 98)) / 100;
+
+    return JSON.stringify({
+      container: {
+        mode: container === 'ignore' ? 'ignore' : 'any_of',
+        ...(container !== 'ignore' ? { target: container } : {}),
+        strip_metadata: stripMetadata,
+        strip_chapters: stripChapters,
+      },
       video: {
-        mode: videoCodec === 'ignore' ? 'ignore' : 'any_of',
-        codecs: videoCodec === 'ignore' ? [] : [videoCodec],
+        mode: videoMode,
+        codecs: videoMode === 'ignore' ? [] : videoCodecs,
         quality_preset: qualityPreset,
-        hdr_mode: 'preserve',
+        hdr_mode: hdrMode,
         convert_dv_profile5: convertDV5,
+        advanced,
       },
       resolution: resOp === 'ignore' ? { operator: 'ignore' } : { operator: resOp, height: Number(maxHeight) },
       audio: {
         keep_languages: audioLangs.split(',').map((s) => s.trim()).filter(Boolean),
         codec: audioCodec,
+        max_channels: Number(audioMaxChannels) || 0,
       },
-      subtitles: { mode: 'ignore' },
-      guardrail: { require_smaller: requireSmaller, max_size_ratio: 0.98 },
+      subtitles: {
+        mode: subMode,
+        keep_languages: subMode === 'keep_langs' ? subLangs.split(',').map((s) => s.trim()).filter(Boolean) : [],
+        target_format: subMode === 'strip_all' ? '' : subFormat,
+      },
+      guardrail: { require_smaller: requireSmaller, max_size_ratio: ratioNum },
       scheduling: { allow_cpu_for_gpu: allowCPUForGPU, allow_gpu_for_cpu: allowGPUForCPU },
     });
+  };
 
   const handleSaveProfile = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -408,90 +478,228 @@ export function SetupWizard() {
           </div>
         </div>
 
-        <form onSubmit={handleSaveProfile} className="space-y-4 rounded-xl border border-neutral-800/80 bg-neutral-950 p-5">
+        <form onSubmit={handleSaveProfile} className="space-y-5 rounded-xl border border-neutral-800/80 bg-neutral-950 p-5">
           <h2 className="text-base font-semibold text-white">
             {editingProfileId !== null ? `Edit Profile: ${profName}` : 'Create Target Profile'}
           </h2>
+
           <div className="grid gap-3 sm:grid-cols-2">
             <label className="text-xs text-neutral-300">
               Profile Name
               <input value={profName} onChange={(e) => setProfName(e.target.value)} className="mt-1 w-full rounded-lg border border-neutral-800 bg-black px-3 py-2 text-sm text-white" />
             </label>
             <label className="text-xs text-neutral-300">
-              Container
+              Target Container
               <select value={container} onChange={(e) => setContainer(e.target.value)} className="mt-1 w-full rounded-lg border border-neutral-800 bg-black px-3 py-2 text-sm text-white">
                 <option value="mkv">MKV</option>
                 <option value="mp4">MP4</option>
+                <option value="m4v">M4V</option>
+                <option value="webm">WebM</option>
+                <option value="mov">MOV</option>
                 <option value="ignore">I don&apos;t care</option>
-              </select>
-            </label>
-            <label className="text-xs text-neutral-300">
-              Video Codec
-              <select value={videoCodec} onChange={(e) => setVideoCodec(e.target.value)} className="mt-1 w-full rounded-lg border border-neutral-800 bg-black px-3 py-2 text-sm text-white">
-                <option value="hevc">HEVC (H.265)</option>
-                <option value="av1">AV1</option>
-                <option value="h264">H.264</option>
-                <option value="ignore">I don&apos;t care</option>
-              </select>
-            </label>
-            <label className="text-xs text-neutral-300">
-              Quality Preset
-              <select value={qualityPreset} onChange={(e) => setQualityPreset(e.target.value)} className="mt-1 w-full rounded-lg border border-neutral-800 bg-black px-3 py-2 text-sm text-white">
-                <option value="smaller">Smaller</option>
-                <option value="balanced">Balanced</option>
-                <option value="high_quality">High Quality</option>
-              </select>
-            </label>
-            <label className="text-xs text-neutral-300">
-              Resolution Rule
-              <div className="mt-1 flex gap-2">
-                <select value={resOp} onChange={(e) => setResOp(e.target.value)} className="rounded-lg border border-neutral-800 bg-black px-2 py-2 text-sm text-white">
-                  <option value="lte">&lt;= (Cap)</option>
-                  <option value="eq">= (Exact)</option>
-                  <option value="gte">&gt;= (Min)</option>
-                  <option value="ignore">Ignore</option>
-                </select>
-                {resOp !== 'ignore' && (
-                  <select value={maxHeight} onChange={(e) => setMaxHeight(e.target.value)} className="flex-1 rounded-lg border border-neutral-800 bg-black px-3 py-2 text-sm text-white">
-                    <option value="2160">2160p (4K)</option>
-                    <option value="1080">1080p</option>
-                    <option value="720">720p</option>
-                  </select>
-                )}
-              </div>
-            </label>
-            <label className="text-xs text-neutral-300">
-              Audio Codec
-              <select value={audioCodec} onChange={(e) => setAudioCodec(e.target.value)} className="mt-1 w-full rounded-lg border border-neutral-800 bg-black px-3 py-2 text-sm text-white">
-                <option value="aac">AAC</option>
-                <option value="eac3">EAC3</option>
-                <option value="opus">Opus</option>
-                <option value="copy">Copy</option>
               </select>
             </label>
           </div>
-          <label className="block text-xs text-neutral-300">
-            Keep Audio Languages (comma-separated, blank = I don&apos;t care)
-            <input value={audioLangs} onChange={(e) => setAudioLangs(e.target.value)} className="mt-1 w-full rounded-lg border border-neutral-800 bg-black px-3 py-2 text-sm text-white" />
-          </label>
           <div className="flex flex-wrap gap-4 text-xs text-neutral-300">
             <label className="flex items-center gap-2">
-              <input type="checkbox" checked={convertDV5} onChange={(e) => setConvertDV5(e.target.checked)} />
-              Convert Dolby Vision Profile 5 for client compatibility
+              <input type="checkbox" checked={stripMetadata} onChange={(e) => setStripMetadata(e.target.checked)} />
+              Strip Metadata Tags
             </label>
             <label className="flex items-center gap-2">
-              <input type="checkbox" checked={requireSmaller} onChange={(e) => setRequireSmaller(e.target.checked)} />
-              Output must be smaller than original (&lt; 98%)
-            </label>
-            <label className="flex items-center gap-2">
-              <input type="checkbox" checked={allowCPUForGPU} onChange={(e) => setAllowCPUForGPU(e.target.checked)} />
-              Allow CPU workers to fill in for GPU tasks when idle
-            </label>
-            <label className="flex items-center gap-2">
-              <input type="checkbox" checked={allowGPUForCPU} onChange={(e) => setAllowGPUForCPU(e.target.checked)} />
-              Allow GPU workers to fill in for CPU tasks when idle
+              <input type="checkbox" checked={stripChapters} onChange={(e) => setStripChapters(e.target.checked)} />
+              Strip Chapters
             </label>
           </div>
+
+          <div className="space-y-3 border-t border-neutral-800/80 pt-4">
+            <div className="text-xs font-semibold uppercase tracking-wider text-neutral-400">Video</div>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <label className="text-xs text-neutral-300">
+                Video Codec Policy
+                <select value={videoMode} onChange={(e) => setVideoMode(e.target.value as 'any_of' | 'ignore')} className="mt-1 w-full rounded-lg border border-neutral-800 bg-black px-3 py-2 text-sm text-white">
+                  <option value="any_of">Require Target Codec(s)</option>
+                  <option value="ignore">I don&apos;t care (Copy unless scaling/HDR)</option>
+                </select>
+              </label>
+              <label className="text-xs text-neutral-300">
+                Quality Preset
+                <select value={qualityPreset} onChange={(e) => setQualityPreset(e.target.value)} className="mt-1 w-full rounded-lg border border-neutral-800 bg-black px-3 py-2 text-sm text-white">
+                  <option value="smaller">Smaller</option>
+                  <option value="balanced">Balanced</option>
+                  <option value="high_quality">High Quality</option>
+                </select>
+              </label>
+              {videoMode === 'any_of' && (
+                <div className="sm:col-span-2">
+                  <span className="text-xs text-neutral-300">Accepted Video Codecs (first selected is transcode target)</span>
+                  <div className="mt-1.5 flex flex-wrap gap-2">
+                    {[
+                      { id: 'hevc', label: 'HEVC (H.265)' },
+                      { id: 'av1', label: 'AV1' },
+                      { id: 'h264', label: 'H.264' },
+                      { id: 'vp9', label: 'VP9' },
+                    ].map((c) => {
+                      const active = videoCodecs.includes(c.id);
+                      return (
+                        <button
+                          key={c.id}
+                          type="button"
+                          onClick={() => toggleVideoCodec(c.id)}
+                          className={`rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors ${
+                            active
+                              ? 'border-sky-500/50 bg-sky-500/20 text-sky-300'
+                              : 'border-neutral-800 bg-black text-neutral-400 hover:text-neutral-200'
+                          }`}
+                        >
+                          {c.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+              <label className="text-xs text-neutral-300">
+                Resolution Rule
+                <div className="mt-1 flex gap-2">
+                  <select value={resOp} onChange={(e) => setResOp(e.target.value)} className="rounded-lg border border-neutral-800 bg-black px-2 py-2 text-sm text-white">
+                    <option value="lte">&lt;= (Cap)</option>
+                    <option value="eq">= (Exact)</option>
+                    <option value="gte">&gt;= (Min)</option>
+                    <option value="ignore">Ignore</option>
+                  </select>
+                  {resOp !== 'ignore' && (
+                    <select value={maxHeight} onChange={(e) => setMaxHeight(e.target.value)} className="flex-1 rounded-lg border border-neutral-800 bg-black px-3 py-2 text-sm text-white">
+                      <option value="2160">2160p (4K)</option>
+                      <option value="1440">1440p</option>
+                      <option value="1080">1080p</option>
+                      <option value="720">720p</option>
+                      <option value="480">480p</option>
+                    </select>
+                  )}
+                </div>
+              </label>
+              <label className="text-xs text-neutral-300">
+                HDR Handling
+                <select value={hdrMode} onChange={(e) => setHdrMode(e.target.value as 'preserve' | 'tonemap_sdr' | 'ignore')} className="mt-1 w-full rounded-lg border border-neutral-800 bg-black px-3 py-2 text-sm text-white">
+                  <option value="preserve">Preserve HDR10</option>
+                  <option value="tonemap_sdr">Tonemap HDR → SDR</option>
+                  <option value="ignore">Ignore</option>
+                </select>
+              </label>
+              <label className="text-xs text-neutral-300">
+                Bit Depth (10-bit)
+                <select value={tenBit} onChange={(e) => setTenBit(e.target.value as 'auto' | 'true' | 'false')} className="mt-1 w-full rounded-lg border border-neutral-800 bg-black px-3 py-2 text-sm text-white">
+                  <option value="auto">Auto (Preserve / Preset)</option>
+                  <option value="true">Force 10-bit</option>
+                  <option value="false">Force 8-bit</option>
+                </select>
+              </label>
+              <label className="text-xs text-neutral-300">
+                CQ / CRF Override (optional)
+                <input type="number" min={0} max={51} placeholder="Auto" value={cqOverride} onChange={(e) => setCqOverride(e.target.value)} className="mt-1 w-full rounded-lg border border-neutral-800 bg-black px-3 py-2 text-sm text-white" />
+              </label>
+              <label className="text-xs text-neutral-300">
+                Encoder Preset (optional)
+                <input placeholder="e.g. p5, slow, medium" value={encoderPreset} onChange={(e) => setEncoderPreset(e.target.value)} className="mt-1 w-full rounded-lg border border-neutral-800 bg-black px-3 py-2 text-sm text-white" />
+              </label>
+              <label className="text-xs text-neutral-300">
+                Max Bitrate (kbps, optional)
+                <input type="number" min={100} placeholder="Unlimited" value={maxBitrateKbps} onChange={(e) => setMaxBitrateKbps(e.target.value)} className="mt-1 w-full rounded-lg border border-neutral-800 bg-black px-3 py-2 text-sm text-white" />
+              </label>
+            </div>
+            <label className="flex items-center gap-2 text-xs text-neutral-300">
+              <input type="checkbox" checked={convertDV5} onChange={(e) => setConvertDV5(e.target.checked)} />
+              Convert Dolby Vision Profile 5 to SDR for client compatibility
+            </label>
+          </div>
+
+          <div className="space-y-3 border-t border-neutral-800/80 pt-4">
+            <div className="text-xs font-semibold uppercase tracking-wider text-neutral-400">Audio</div>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <label className="text-xs text-neutral-300">
+                Target Audio Codec
+                <select value={audioCodec} onChange={(e) => setAudioCodec(e.target.value)} className="mt-1 w-full rounded-lg border border-neutral-800 bg-black px-3 py-2 text-sm text-white">
+                  <option value="aac">AAC</option>
+                  <option value="eac3">EAC3</option>
+                  <option value="ac3">AC3</option>
+                  <option value="opus">Opus</option>
+                  <option value="flac">FLAC</option>
+                  <option value="copy">Copy (No Re-encode)</option>
+                  <option value="ignore">I don&apos;t care</option>
+                </select>
+              </label>
+              <label className="text-xs text-neutral-300">
+                Max Audio Channels
+                <select value={audioMaxChannels} onChange={(e) => setAudioMaxChannels(e.target.value)} className="mt-1 w-full rounded-lg border border-neutral-800 bg-black px-3 py-2 text-sm text-white">
+                  <option value="0">Ignore</option>
+                  <option value="2">2.0 (Stereo)</option>
+                  <option value="6">5.1 (6 channels)</option>
+                  <option value="8">7.1 (8 channels)</option>
+                </select>
+              </label>
+            </div>
+            <label className="block text-xs text-neutral-300">
+              Keep Audio Languages (comma-separated ISO codes, blank = keep all)
+              <input placeholder="e.g. eng, jpn" value={audioLangs} onChange={(e) => setAudioLangs(e.target.value)} className="mt-1 w-full rounded-lg border border-neutral-800 bg-black px-3 py-2 text-sm text-white" />
+            </label>
+          </div>
+
+          <div className="space-y-3 border-t border-neutral-800/80 pt-4">
+            <div className="text-xs font-semibold uppercase tracking-wider text-neutral-400">Subtitles</div>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <label className="text-xs text-neutral-300">
+                Subtitle Policy
+                <select value={subMode} onChange={(e) => setSubMode(e.target.value as 'ignore' | 'keep_langs' | 'strip_all')} className="mt-1 w-full rounded-lg border border-neutral-800 bg-black px-3 py-2 text-sm text-white">
+                  <option value="ignore">I don&apos;t care (Keep all)</option>
+                  <option value="keep_langs">Keep Specific Languages</option>
+                  <option value="strip_all">Strip All Subtitles</option>
+                </select>
+              </label>
+              {subMode !== 'strip_all' && (
+                <label className="text-xs text-neutral-300">
+                  Subtitle Format
+                  <select value={subFormat} onChange={(e) => setSubFormat(e.target.value)} className="mt-1 w-full rounded-lg border border-neutral-800 bg-black px-3 py-2 text-sm text-white">
+                    <option value="copy">Copy</option>
+                    <option value="srt">SRT</option>
+                    <option value="mov_text">MOV Text (MP4)</option>
+                  </select>
+                </label>
+              )}
+            </div>
+            {subMode === 'keep_langs' && (
+              <label className="block text-xs text-neutral-300">
+                Keep Subtitle Languages (comma-separated ISO codes)
+                <input placeholder="e.g. eng, jpn" value={subLangs} onChange={(e) => setSubLangs(e.target.value)} className="mt-1 w-full rounded-lg border border-neutral-800 bg-black px-3 py-2 text-sm text-white" />
+              </label>
+            )}
+          </div>
+
+          <div className="space-y-3 border-t border-neutral-800/80 pt-4">
+            <div className="text-xs font-semibold uppercase tracking-wider text-neutral-400">Guardrails &amp; Worker Scheduling</div>
+            <div className="flex flex-wrap items-center gap-4 text-xs text-neutral-300">
+              <label className="flex items-center gap-2">
+                <input type="checkbox" checked={requireSmaller} onChange={(e) => setRequireSmaller(e.target.checked)} />
+                Output must be smaller than original
+              </label>
+              {requireSmaller && (
+                <label className="flex items-center gap-2">
+                  Max Size Ratio (%)
+                  <input type="number" min={10} max={100} value={maxSizeRatioPct} onChange={(e) => setMaxSizeRatioPct(e.target.value)} className="w-20 rounded-lg border border-neutral-800 bg-black px-2 py-1 text-sm text-white" />
+                </label>
+              )}
+            </div>
+            <div className="flex flex-wrap gap-4 text-xs text-neutral-300">
+              <label className="flex items-center gap-2">
+                <input type="checkbox" checked={allowCPUForGPU} onChange={(e) => setAllowCPUForGPU(e.target.checked)} />
+                Allow CPU workers to fill in for GPU tasks when idle
+              </label>
+              <label className="flex items-center gap-2">
+                <input type="checkbox" checked={allowGPUForCPU} onChange={(e) => setAllowGPUForCPU(e.target.checked)} />
+                Allow GPU workers to fill in for CPU tasks when idle
+              </label>
+            </div>
+          </div>
+
           <button type="submit" className="rounded-lg bg-sky-500 px-4 py-2 text-sm font-medium text-slate-950 hover:bg-sky-400">
             {editingProfileId !== null ? 'Save Changes' : 'Create Target Profile'}
           </button>

@@ -65,8 +65,10 @@ type SchedulingSpec struct {
 }
 
 type ContainerSpec struct {
-	Mode   MatchMode `json:"mode"`
-	Target string    `json:"target"` // e.g., "mkv", "mp4", "webm"
+	Mode          MatchMode `json:"mode"`
+	Target        string    `json:"target"` // e.g., "mkv", "mp4", "m4v", "webm", "mov"
+	StripMetadata bool      `json:"strip_metadata,omitempty"`
+	StripChapters bool      `json:"strip_chapters,omitempty"`
 }
 
 type VideoSpec struct {

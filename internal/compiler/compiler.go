@@ -143,6 +143,12 @@ func Compile(
 	}
 
 	// Container flags
+	if spec.Container.StripMetadata {
+		args = append(args, "-map_metadata", "-1")
+	}
+	if spec.Container.StripChapters {
+		args = append(args, "-map_chapters", "-1")
+	}
 	if ext == "mp4" || ext == "m4v" {
 		args = append(args, "-movflags", "+faststart")
 	}

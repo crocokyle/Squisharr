@@ -20,8 +20,8 @@ interface TaskDiffItem {
   strip_all?: boolean;
 }
 
-function getWorkerCriteriaBadges(job: EnrichedJob): { label: string; tone: 'gpu' | 'cpu' | 'io' }[] {
-  const badges: { label: string; tone: 'gpu' | 'cpu' | 'io' }[] = [];
+function getWorkerCriteriaBadges(job: EnrichedJob): { label: string; title: string; tone: 'gpu' | 'cpu' | 'io' }[] {
+  const badges: { label: string; title: string; tone: 'gpu' | 'cpu' | 'io' }[] = [];
   let tasks: TaskDiffItem[] = [];
   try {
     const parsed = JSON.parse(job.task_diff_json || '[]');
@@ -34,47 +34,100 @@ function getWorkerCriteriaBadges(job: EnrichedJob): { label: string; tone: 'gpu'
   for (const t of tasks) {
     if (t.type === 'video_transcode') {
       hasVideo = true;
-      const parts: string[] = [];
-      if (t.target_codec) parts.push(t.target_codec.toUpperCase());
-      if (t.target_height && t.target_height > 0) parts.push(`${t.target_height}p`);
-      if (t.tonemap_sdr) parts.push('HDR→SDR');
-      else if (t.preserve_hdr10) parts.push('HDR10');
-      badges.push({
-        label: `Video: ${parts.join(' ') || 'Transcode'}`,
-        tone: 'gpu',
-      });
-    } else if (t.type === 'audio_filter') {
-      const reencode =
-        (t.target_codec && t.target_codec !== 'copy' && t.target_codec !== 'ignore') ||
-        (t.max_channels && t.max_channels > 0);
-      if (reencode) {
-        const parts: string[] = [];
-        if (t.target_codec && t.target_codec !== 'copy') parts.push(t.target_codec.toUpperCase());
-        if (t.max_channels && t.max_channels > 0) parts.push(`≤${t.max_channels}ch`);
+      if (t.target_codec) {
         badges.push({
-          label: `Audio: ${parts.join(' ') || 'Transcode'}`,
-          tone: 'cpu',
+          label: `Target Video: ${t.target_codec.toUpperCase()}`,
+          title: 'Video codec did not match Target Profile (GPU video transcode)',
+          tone: 'gpu',
         });
+      }
+      if (t.target_height && t.target_height > 0) {
+        badges.push({
+          label: `Scale ${t.target_height}p`,
+          title: 'Resolution rule triggered video scaling (GPU video transcode)',
+          tone: 'gpu',
+        });
+      }
+      if (t.tonemap_sdr) {
+        badges.push({
+          label: 'HDR → SDR',
+          title: 'HDR/Dolby Vision tonemapping to SDR required',
+          tone: 'gpu',
+        });
+      } else if (t.preserve_hdr10) {
+        badges.push({
+          label: 'Preserve HDR10',
+          title: 'Preserving HDR10 metadata during video transcode',
+          tone: 'gpu',
+        });
+      }
+    } else if (t.type === 'audio_filter') {
+      const codecReencode = t.target_codec && t.target_codec !== 'copy' && t.target_codec !== 'ignore';
+      const chReencode = Boolean(t.max_channels && t.max_channels > 0);
+      if (codecReencode || chReencode) {
+        if (codecReencode) {
+          badges.push({
+            label: `Target Audio: ${t.target_codec!.toUpperCase()}`,
+            title: 'Audio codec conversion required (CPU task if no video transcode)',
+            tone: 'cpu',
+          });
+        }
+        if (chReencode) {
+          badges.push({
+            label: `Max ${t.max_channels}ch Audio`,
+            title: 'Audio channel downmix required (CPU task if no video transcode)',
+            tone: 'cpu',
+          });
+        }
       } else {
-        badges.push({ label: 'Audio Track Filter', tone: 'io' });
+        badges.push({
+          label: 'Keep Audio Languages',
+          title: 'Dropping unwanted audio tracks without re-encoding (I/O stream copy)',
+          tone: 'io',
+        });
       }
     } else if (t.type === 'subtitle_filter') {
-      badges.push({
-        label: t.strip_all ? 'Strip Subs' : `Subs: ${(t.target_format || 'filter').toUpperCase()}`,
-        tone: 'io',
-      });
+      if (t.strip_all) {
+        badges.push({
+          label: 'Strip All Subtitles',
+          title: 'Removing all subtitle tracks (I/O stream copy)',
+          tone: 'io',
+        });
+      } else {
+        badges.push({
+          label: 'Keep Subtitle Languages',
+          title: 'Filtering subtitle tracks by language (I/O stream copy)',
+          tone: 'io',
+        });
+        if (t.target_format && t.target_format !== 'copy') {
+          badges.push({
+            label: `Subtitle Format: ${t.target_format.toUpperCase()}`,
+            title: 'Converting subtitle stream format',
+            tone: 'io',
+          });
+        }
+      }
     } else if (t.type === 'container_remux') {
       badges.push({
-        label: `Remux: ${(t.target_format || 'container').toUpperCase()}`,
+        label: `Target Container: ${(t.target_format || 'remux').toUpperCase()}`,
+        title: 'Container remux without re-encoding (I/O stream copy)',
         tone: 'io',
       });
     }
   }
 
   if (hasVideo && job.worker_type === 'cpu') {
-    badges.push({ label: 'CPU Backfill', tone: 'cpu' });
+    badges.push({
+      label: 'CPU Backfill',
+      title: 'GPU job picked up by an idle CPU worker via software encoding',
+      tone: 'cpu',
+    });
   } else if (!hasVideo && job.worker_type === 'gpu') {
-    badges.push({ label: 'GPU Backfill', tone: 'gpu' });
+    badges.push({
+      label: 'GPU Backfill',
+      title: 'CPU job picked up by an idle GPU worker slot',
+      tone: 'gpu',
+    });
   }
 
   return badges;
@@ -192,6 +245,7 @@ function JobTable({ tab, mode = 'live', refreshKey = 0, onOpenHistory }: TablePr
                     return (
                       <span
                         key={`${badge.label}-${idx}`}
+                        title={badge.title}
                         className={`inline-block rounded-md border px-1.5 py-0.5 font-sans text-[11px] font-medium ${toneClass}`}
                       >
                         {badge.label}
