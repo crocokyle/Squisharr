@@ -125,3 +125,53 @@ func TestGRPCChunkedStreaming(t *testing.T) {
 		t.Fatalf("streamed payload mismatch: got %d bytes, want %d bytes", received.Len(), len(payload))
 	}
 }
+
+func TestNodeTimeoutDisappearsReappearsRenameAndDelete(t *testing.T) {
+	hub := NewHub("secret-tok", t.TempDir(), nil)
+	resp, err := hub.RegisterNode(context.Background(), &RegisterRequest{
+		NodeID:   "node-alpha",
+		Hostname: "AlphaOriginal",
+		Token:    "secret-tok",
+		CPUCores: 4,
+	})
+	if err != nil || !resp.Accepted {
+		t.Fatalf("RegisterNode failed: %+v err=%v", resp, err)
+	}
+	if len(hub.ListNodes()) != 1 {
+		t.Fatalf("expected 1 online node, got %d", len(hub.ListNodes()))
+	}
+
+	// Rename and set cache dir.
+	if err := hub.RenameNode("node-alpha", "Anuhea GPU"); err != nil {
+		t.Fatalf("RenameNode: %v", err)
+	}
+	if err := hub.SetNodeCacheDir("node-alpha", "/mnt/fastcache"); err != nil {
+		t.Fatalf("SetNodeCacheDir: %v", err)
+	}
+
+	// Timeout after 20s -> disappears from ListNodes().
+	timedOut := hub.CheckHeartbeats(time.Now().Add(25*time.Second), 20*time.Second)
+	if len(timedOut) != 1 || timedOut[0] != "node-alpha" {
+		t.Fatalf("expected node-alpha to time out, got %v", timedOut)
+	}
+	if got := hub.ListNodes(); len(got) != 0 {
+		t.Fatalf("expected timed-out node to disappear from ListNodes, got %+v", got)
+	}
+
+	// Heartbeat brings it back online with custom name & cache dir intact.
+	if _, err := hub.Heartbeat(context.Background(), &HeartbeatRequest{NodeID: "node-alpha"}); err != nil {
+		t.Fatalf("Heartbeat reconnect: %v", err)
+	}
+	got := hub.ListNodes()
+	if len(got) != 1 || got[0].Hostname != "Anuhea GPU" || got[0].CacheDir != "/mnt/fastcache" {
+		t.Fatalf("expected node to reappear with preserved name & cache, got %+v", got)
+	}
+
+	// Delete removes it completely.
+	if err := hub.DeleteNode("node-alpha"); err != nil {
+		t.Fatalf("DeleteNode: %v", err)
+	}
+	if len(hub.ListNodes()) != 0 {
+		t.Fatalf("expected 0 nodes after delete")
+	}
+}

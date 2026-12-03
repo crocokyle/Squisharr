@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Activity, Sliders, LogOut, Lock, FlaskConical, Download } from 'lucide-react';
+import { Activity, Sliders, LogOut, Lock, FlaskConical, Server } from 'lucide-react';
 import { api, AuthStatus, JobStatusCounts } from './api';
 import { Dashboard } from './components/Dashboard';
 import { ActiveJobsCard, JobTabsCard } from './components/JobsView';
@@ -14,7 +14,7 @@ type NavTab = 'dashboard' | 'setup' | 'test' | 'downloads';
 function tabFromPath(pathname: string): NavTab {
   if (pathname.startsWith('/libraries')) return 'setup';
   if (pathname.startsWith('/test-mode')) return 'test';
-  if (pathname.startsWith('/downloads')) return 'downloads';
+  if (pathname.startsWith('/downloads') || pathname.startsWith('/nodes')) return 'downloads';
   return 'dashboard';
 }
 
@@ -137,7 +137,6 @@ export default function App() {
             </div>
             <div>
               <h1 className="text-base font-bold tracking-tight text-white">Squisharr</h1>
-              <p className="text-[11px] text-neutral-400">Declarative Media Transcoder</p>
             </div>
           </a>
 
@@ -164,8 +163,8 @@ export default function App() {
             ))}
             <a
               href={pathForTab('downloads')}
-              title="Downloads & Remote Nodes"
-              aria-label="Downloads & Remote Nodes"
+              title="Nodes & Agent Downloads"
+              aria-label="Nodes & Agent Downloads"
               onClick={(e) => {
                 e.preventDefault();
                 navigate('downloads');
@@ -176,7 +175,7 @@ export default function App() {
                   : 'text-neutral-400 hover:bg-neutral-900 hover:text-neutral-200'
               }`}
             >
-              <Download className="h-4 w-4" />
+              <Server className="h-4 w-4" />
             </a>
             {auth?.enabled && (
               <button

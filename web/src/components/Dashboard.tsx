@@ -8,7 +8,7 @@ import {
   Tooltip,
   CartesianGrid,
 } from 'recharts';
-import { Cpu, HardDrive, Zap, Minus, Plus, Clock, Database, Server } from 'lucide-react';
+import { Cpu, HardDrive, Zap, Minus, Plus, Clock, Database, Server, Settings, Trash2, X } from 'lucide-react';
 import { api, DashboardStats, formatBytes, formatDurationSec, NodeUtilizationResponse, RemoteNode, WorkerCounts } from '../api';
 import { RunPauseControl } from './RunPauseControl';
 
@@ -26,7 +26,10 @@ export function Dashboard({ mode = 'live', refreshKey = 0, onStats, onNodesChang
   const [showSavedGB, setShowSavedGB] = useState(true);
   const [stats, setStats] = useState<DashboardStats | null>(null);
   const [nodes, setNodes] = useState<RemoteNode[]>([]);
-  const [cacheDrafts, setCacheDrafts] = useState<Record<string, string>>({});
+  const [editingNode, setEditingNode] = useState<RemoteNode | null>(null);
+  const [nameDraft, setNameDraft] = useState('');
+  const [cacheDraft, setCacheDraft] = useState('');
+  const [settingsErr, setSettingsErr] = useState('');
   const [util, setUtil] = useState<NodeUtilizationResponse>({ nodes: [], series: [] });
 
   const load = () => {
@@ -69,15 +72,55 @@ export function Dashboard({ mode = 'live', refreshKey = 0, onStats, onNodesChang
     });
   };
 
-  const saveNodeCacheDir = async (node: RemoteNode) => {
-    const dir = (cacheDrafts[node.node_id] ?? node.cache_dir ?? '').trim();
-    const res = await api.setNodeCacheDir(node.node_id, dir);
-    setNodes((prev) => prev.map((n) => (n.node_id === node.node_id ? { ...n, cache_dir: res.cache_dir } : n)));
-    setCacheDrafts((prev) => {
-      const next = { ...prev };
-      delete next[node.node_id];
-      return next;
-    });
+  const openNodeSettings = (node: RemoteNode) => {
+    setEditingNode(node);
+    setNameDraft(node.hostname || node.node_id);
+    setCacheDraft(node.cache_dir || '');
+    setSettingsErr('');
+  };
+
+  const saveNodeSettings = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingNode) return;
+    const trimmedName = nameDraft.trim();
+    const trimmedCache = cacheDraft.trim();
+    if (!trimmedName) {
+      setSettingsErr('Node name is required.');
+      return;
+    }
+    setSettingsErr('');
+    try {
+      let nextHostname = editingNode.hostname;
+      let nextCacheDir = editingNode.cache_dir;
+      if (trimmedName !== (editingNode.hostname || editingNode.node_id)) {
+        const res = await api.renameNode(editingNode.node_id, trimmedName);
+        nextHostname = res.name;
+      }
+      if (trimmedCache !== (editingNode.cache_dir ?? '')) {
+        const res = await api.setNodeCacheDir(editingNode.node_id, trimmedCache);
+        nextCacheDir = res.cache_dir;
+      }
+      setNodes((prev) =>
+        prev.map((n) =>
+          n.node_id === editingNode.node_id ? { ...n, hostname: nextHostname, cache_dir: nextCacheDir } : n,
+        ),
+      );
+      setEditingNode(null);
+    } catch (err) {
+      setSettingsErr(err instanceof Error ? err.message : 'Failed to save node settings');
+    }
+  };
+
+  const deleteEditingNode = async () => {
+    if (!editingNode || editingNode.is_local) return;
+    setSettingsErr('');
+    try {
+      await api.deleteNode(editingNode.node_id);
+      setNodes((prev) => prev.filter((n) => n.node_id !== editingNode.node_id));
+      setEditingNode(null);
+    } catch (err) {
+      setSettingsErr(err instanceof Error ? err.message : 'Failed to delete node');
+    }
   };
 
   const totalQueued = stats?.queue_buckets.reduce((acc, b) => acc + b.queued_count, 0) ?? 0;
@@ -139,9 +182,6 @@ export function Dashboard({ mode = 'live', refreshKey = 0, onStats, onNodesChang
                   <div>
                     <div className="flex items-center gap-2">
                       <span className="text-sm font-semibold text-white">{node.hostname || node.node_id}</span>
-                      <span className="rounded bg-neutral-800 px-1.5 py-0.5 font-mono text-[10px] text-neutral-300">
-                        {node.is_local ? 'host' : node.node_id}
-                      </span>
                     </div>
                     <div className="mt-0.5 flex items-center gap-2 text-[11px] text-neutral-400">
                       <span>{node.cpu_cores} CPU cores</span>
@@ -152,27 +192,6 @@ export function Dashboard({ mode = 'live', refreshKey = 0, onStats, onNodesChang
                 </div>
 
                 <div className="flex flex-wrap items-center gap-3">
-                  <div className="flex items-center gap-1.5">
-                    <span className="text-[11px] text-neutral-400">Cache</span>
-                    <input
-                      type="text"
-                      value={cacheDrafts[node.node_id] ?? node.cache_dir ?? ''}
-                      onChange={(e) => setCacheDrafts((prev) => ({ ...prev, [node.node_id]: e.target.value }))}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter') saveNodeCacheDir(node);
-                      }}
-                      placeholder="/cache"
-                      className="w-36 rounded-lg border border-neutral-800 bg-black px-2.5 py-1 font-mono text-xs text-white placeholder:text-neutral-600 focus:border-sky-500 focus:outline-none"
-                    />
-                    {cacheDrafts[node.node_id] !== undefined && cacheDrafts[node.node_id] !== (node.cache_dir ?? '') && (
-                      <button
-                        onClick={() => saveNodeCacheDir(node)}
-                        className="rounded-lg bg-sky-500/20 px-2.5 py-1 text-xs font-medium text-sky-300 hover:bg-sky-500/30"
-                      >
-                        Save
-                      </button>
-                    )}
-                  </div>
 
                   {([
                     { key: 'gpu', label: 'GPU', icon: Zap, color: 'text-emerald-400' },
@@ -203,10 +222,88 @@ export function Dashboard({ mode = 'live', refreshKey = 0, onStats, onNodesChang
                   ))}
 
                   <RunPauseControl compact paused={node.paused} onSetPaused={(p) => setNodePaused(node, p)} />
+                  <button
+                    type="button"
+                    onClick={() => openNodeSettings(node)}
+                    title={`Settings for ${node.hostname || node.node_id}`}
+                    aria-label={`Settings for ${node.hostname || node.node_id}`}
+                    className="rounded-lg border border-neutral-800 bg-black p-1.5 text-neutral-400 hover:bg-neutral-900 hover:text-white"
+                  >
+                    <Settings className="h-3.5 w-3.5" />
+                  </button>
                 </div>
               </div>
             ))}
           </div>
+        </div>
+      )}
+
+      {editingNode && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4" role="dialog" aria-modal="true" aria-label="Node Settings">
+          <form onSubmit={saveNodeSettings} className="w-full max-w-md space-y-4 rounded-xl border border-neutral-800 bg-neutral-950 p-5 shadow-2xl">
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-semibold text-white">Node Settings</h3>
+              <button
+                type="button"
+                onClick={() => setEditingNode(null)}
+                aria-label="Close Node Settings"
+                className="rounded-md p-1 text-neutral-400 hover:bg-neutral-900 hover:text-white"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <label htmlFor="node-settings-name" className="block text-xs text-neutral-300">
+              Node Name
+              <input
+                id="node-settings-name"
+                type="text"
+                value={nameDraft}
+                onChange={(e) => setNameDraft(e.target.value)}
+                className="mt-1 w-full rounded-lg border border-neutral-800 bg-black px-3 py-2 text-sm text-white focus:border-sky-500 focus:outline-none"
+                autoFocus
+              />
+            </label>
+            <label htmlFor="node-settings-cache" className="block text-xs text-neutral-300">
+              Cache Directory
+              <input
+                id="node-settings-cache"
+                type="text"
+                value={cacheDraft}
+                onChange={(e) => setCacheDraft(e.target.value)}
+                placeholder="/cache"
+                className="mt-1 w-full rounded-lg border border-neutral-800 bg-black px-3 py-2 font-mono text-sm text-white placeholder:text-neutral-600 focus:border-sky-500 focus:outline-none"
+              />
+            </label>
+            {settingsErr && <p className="rounded-lg bg-rose-500/15 px-3 py-2 text-xs text-rose-300">{settingsErr}</p>}
+            <div className="flex items-center justify-between pt-2">
+              <div>
+                {!editingNode.is_local && (
+                  <button
+                    type="button"
+                    onClick={deleteEditingNode}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-rose-500/15 px-3 py-2 text-xs font-medium text-rose-300 hover:bg-rose-500/25"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" /> Delete Node
+                  </button>
+                )}
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setEditingNode(null)}
+                  className="rounded-lg bg-neutral-800 px-3 py-2 text-xs text-neutral-300 hover:bg-neutral-700"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="rounded-lg bg-sky-500 px-4 py-2 text-xs font-semibold text-black hover:bg-sky-400"
+                >
+                  Save
+                </button>
+              </div>
+            </div>
+          </form>
         </div>
       )}
 

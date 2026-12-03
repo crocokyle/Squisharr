@@ -1,11 +1,13 @@
 import { useEffect, useState } from 'react';
-import { Download, Server, KeyRound, Copy, Check, Container, Terminal, RefreshCw, Cpu, Zap } from 'lucide-react';
+import { Download, Server, KeyRound, Copy, Check, Container, Terminal, RefreshCw, Cpu, Zap, Trash2, Save } from 'lucide-react';
 import { api, DownloadBinary, formatBytes, RemoteNode } from '../api';
 
 export function DownloadsView() {
   const [binaries, setBinaries] = useState<DownloadBinary[]>([]);
   const [grpcPort, setGrpcPort] = useState<number>(9494);
   const [nodes, setNodes] = useState<RemoteNode[]>([]);
+  const [nameDrafts, setNameDrafts] = useState<Record<string, string>>({});
+  const [cacheDrafts, setCacheDrafts] = useState<Record<string, string>>({});
   const [token, setToken] = useState<string>('');
   const [tokenExpiresSec, setTokenExpiresSec] = useState<number>(0);
   const [copiedKey, setCopiedKey] = useState<string>('');
@@ -17,10 +19,38 @@ export function DownloadsView() {
       const [dl, n] = await Promise.all([api.listDownloads(), api.listNodes()]);
       setBinaries(dl.binaries || []);
       if (dl.grpc_port) setGrpcPort(dl.grpc_port);
-      setNodes((n || []).filter((item) => !item.is_local));
+      setNodes(n || []);
     } catch {
       // ignore transient errors
     }
+  };
+
+  const saveNodeConfig = async (n: RemoteNode) => {
+    const nextName = (nameDrafts[n.node_id] ?? n.hostname ?? n.node_id).trim();
+    const nextCache = (cacheDrafts[n.node_id] ?? n.cache_dir ?? '').trim();
+    if (nextName && nextName !== (n.hostname || n.node_id)) {
+      await api.renameNode(n.node_id, nextName);
+    }
+    if (nextCache !== (n.cache_dir ?? '')) {
+      await api.setNodeCacheDir(n.node_id, nextCache);
+    }
+    setNameDrafts((prev) => {
+      const copy = { ...prev };
+      delete copy[n.node_id];
+      return copy;
+    });
+    setCacheDrafts((prev) => {
+      const copy = { ...prev };
+      delete copy[n.node_id];
+      return copy;
+    });
+    await load();
+  };
+
+  const handleDeleteNode = async (n: RemoteNode) => {
+    if (n.is_local) return;
+    await api.deleteNode(n.node_id);
+    await load();
   };
 
   useEffect(() => {
@@ -148,51 +178,98 @@ export function DownloadsView() {
           <table className="w-full text-left text-xs">
             <thead className="bg-black/70 text-[11px] uppercase tracking-wider text-neutral-500">
               <tr>
-                <th className="px-4 py-2.5">Node ID</th>
-                <th className="px-4 py-2.5">Hostname</th>
+                <th className="px-4 py-2.5">Node Name</th>
+                <th className="px-4 py-2.5">Cache Directory</th>
                 <th className="px-4 py-2.5">Status</th>
                 <th className="px-4 py-2.5">Capabilities</th>
                 <th className="px-4 py-2.5">Last Heartbeat</th>
+                <th className="px-4 py-2.5 text-right">Actions</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-neutral-800/60">
               {nodes.length === 0 ? (
                 <tr>
-                  <td colSpan={5} className="px-4 py-6 text-center text-neutral-500">
-                    No remote nodes connected yet. Download a binary or launch a remote Docker node below.
+                  <td colSpan={6} className="px-4 py-6 text-center text-neutral-500">
+                    No nodes online yet. Download a binary or launch a remote Docker node below.
                   </td>
                 </tr>
               ) : (
-                nodes.map((n) => (
-                  <tr key={n.node_id} className="hover:bg-neutral-900/40">
-                    <td className="px-4 py-2.5 font-mono text-white">{n.node_id}</td>
-                    <td className="px-4 py-2.5 text-neutral-300">{n.hostname || '-'}</td>
-                    <td className="px-4 py-2.5">
-                      <span
-                        className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium ${
-                          n.online ? 'bg-emerald-500/15 text-emerald-300' : 'bg-rose-500/15 text-rose-300'
-                        }`}
-                      >
-                        {n.online ? 'Online' : 'Offline'}
-                      </span>
-                    </td>
-                    <td className="px-4 py-2.5">
-                      <div className="flex flex-wrap items-center gap-2 text-neutral-300">
-                        <span className="inline-flex items-center gap-1">
-                          <Cpu className="h-3 w-3 text-neutral-400" /> {n.cpu_cores} cores
+                nodes.map((n) => {
+                  const nameVal = nameDrafts[n.node_id] ?? n.hostname ?? n.node_id;
+                  const cacheVal = cacheDrafts[n.node_id] ?? n.cache_dir ?? '';
+                  const dirty = nameVal.trim() !== (n.hostname || n.node_id) || cacheVal.trim() !== (n.cache_dir ?? '');
+                  return (
+                    <tr key={n.node_id} className="hover:bg-neutral-900/40">
+                      <td className="px-4 py-2.5">
+                        <input
+                          type="text"
+                          aria-label={`Node name ${n.node_id}`}
+                          value={nameVal}
+                          onChange={(e) => setNameDrafts((prev) => ({ ...prev, [n.node_id]: e.target.value }))}
+                          className="w-44 rounded-md border border-neutral-800 bg-black px-2.5 py-1 text-xs text-white focus:border-sky-500 focus:outline-none"
+                        />
+                      </td>
+                      <td className="px-4 py-2.5">
+                        <input
+                          type="text"
+                          aria-label={`Cache directory ${n.node_id}`}
+                          value={cacheVal}
+                          onChange={(e) => setCacheDrafts((prev) => ({ ...prev, [n.node_id]: e.target.value }))}
+                          placeholder="/cache"
+                          className="w-44 rounded-md border border-neutral-800 bg-black px-2.5 py-1 font-mono text-xs text-white placeholder:text-neutral-600 focus:border-sky-500 focus:outline-none"
+                        />
+                      </td>
+                      <td className="px-4 py-2.5">
+                        <span
+                          className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium ${
+                            n.online ? 'bg-emerald-500/15 text-emerald-300' : 'bg-rose-500/15 text-rose-300'
+                          }`}
+                        >
+                          {n.online ? 'Online' : 'Offline'}
                         </span>
-                        {n.has_nvenc && (
-                          <span className="inline-flex items-center gap-1 rounded bg-sky-500/15 px-1.5 py-0.5 text-[11px] text-sky-300">
-                            <Zap className="h-3 w-3" /> NVENC
+                      </td>
+                      <td className="px-4 py-2.5">
+                        <div className="flex flex-wrap items-center gap-2 text-neutral-300">
+                          <span className="inline-flex items-center gap-1">
+                            <Cpu className="h-3 w-3 text-neutral-400" /> {n.cpu_cores} cores
                           </span>
-                        )}
-                      </div>
-                    </td>
-                    <td className="px-4 py-2.5 text-neutral-400">
-                      {n.last_heartbeat ? new Date(n.last_heartbeat).toLocaleString() : '-'}
-                    </td>
-                  </tr>
-                ))
+                          {n.has_nvenc && (
+                            <span className="inline-flex items-center gap-1 rounded bg-sky-500/15 px-1.5 py-0.5 text-[11px] text-sky-300">
+                              <Zap className="h-3 w-3" /> NVENC
+                            </span>
+                          )}
+                        </div>
+                      </td>
+                      <td className="px-4 py-2.5 text-neutral-400">
+                        {n.last_heartbeat ? new Date(n.last_heartbeat).toLocaleString() : '-'}
+                      </td>
+                      <td className="px-4 py-2.5 text-right">
+                        <div className="inline-flex items-center gap-1.5">
+                          {dirty && (
+                            <button
+                              type="button"
+                              onClick={() => saveNodeConfig(n)}
+                              className="inline-flex items-center gap-1 rounded-md bg-sky-500/20 px-2.5 py-1 text-xs font-medium text-sky-300 hover:bg-sky-500/30"
+                            >
+                              <Save className="h-3 w-3" /> Save
+                            </button>
+                          )}
+                          {!n.is_local && (
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteNode(n)}
+                              title={`Delete ${n.hostname || n.node_id}`}
+                              aria-label={`Delete ${n.hostname || n.node_id}`}
+                              className="inline-flex items-center rounded-md bg-rose-500/15 p-1.5 text-rose-300 hover:bg-rose-500/25"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })
               )}
             </tbody>
           </table>

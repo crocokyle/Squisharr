@@ -2,17 +2,20 @@ package server
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/crocokyle/Squisharr/internal/compiler"
 	"github.com/crocokyle/Squisharr/internal/config"
 	"github.com/crocokyle/Squisharr/internal/db"
 	"github.com/crocokyle/Squisharr/internal/logs"
+	"github.com/crocokyle/Squisharr/internal/nodegrpc"
 	"github.com/crocokyle/Squisharr/internal/scheduler"
 )
 
@@ -298,5 +301,84 @@ func TestGenerateSampleLibraryAPIValidationAndStatus(t *testing.T) {
 	}
 	if st.Running {
 		t.Fatalf("expected running=false initially")
+	}
+}
+
+func TestNodeRenameCacheAndDeleteAPI(t *testing.T) {
+	cfg := config.Config{
+		Port:        8484,
+		ConfigDir:   t.TempDir(),
+		CacheDir:    t.TempDir(),
+		LogsDir:     t.TempDir(),
+		AuthEnabled: false,
+	}
+	store, err := db.Open(filepath.Join(cfg.ConfigDir, "test.db"))
+	if err != nil {
+		t.Fatalf("db.Open: %v", err)
+	}
+	defer store.Close()
+
+	logStore, err := logs.NewStore(cfg.LogsDir)
+	if err != nil {
+		t.Fatalf("logs.NewStore: %v", err)
+	}
+	sched := scheduler.New(store, logStore, cfg, compiler.CPUProvider{}, "ffmpeg", "ffprobe")
+	hub := nodegrpc.NewHub("tok", cfg.CacheDir, nil)
+	hub.SetStore(store)
+	srv := New(cfg, store, logStore, sched, compiler.CPUProvider{}, hub)
+	handler := srv.Handler()
+
+	// Rename local node.
+	recRenameLocal := httptest.NewRecorder()
+	handler.ServeHTTP(recRenameLocal, httptest.NewRequest(http.MethodPut, "/api/nodes/local/name", bytes.NewReader([]byte(`{"name":"Main Rig"}`))))
+	if recRenameLocal.Code != http.StatusOK {
+		t.Fatalf("expected 200 renaming local node, got %d: %s", recRenameLocal.Code, recRenameLocal.Body.String())
+	}
+
+	// Register a remote node.
+	_, _ = hub.RegisterNode(context.Background(), &nodegrpc.RegisterRequest{
+		NodeID: "worker-2", Hostname: "worker-2", Token: "tok", CPUCores: 8,
+	})
+
+	// Rename remote node.
+	recRenameRemote := httptest.NewRecorder()
+	handler.ServeHTTP(recRenameRemote, httptest.NewRequest(http.MethodPut, "/api/nodes/worker-2/name", bytes.NewReader([]byte(`{"name":"Render Box"}`))))
+	if recRenameRemote.Code != http.StatusOK {
+		t.Fatalf("expected 200 renaming remote node, got %d: %s", recRenameRemote.Code, recRenameRemote.Body.String())
+	}
+
+	// List nodes should show custom names for both.
+	recList := httptest.NewRecorder()
+	handler.ServeHTTP(recList, httptest.NewRequest(http.MethodGet, "/api/nodes", nil))
+	var nodes []nodegrpc.RemoteNode
+	if err := json.Unmarshal(recList.Body.Bytes(), &nodes); err != nil {
+		t.Fatalf("unmarshal nodes: %v", err)
+	}
+	if len(nodes) != 2 || nodes[0].Hostname != "Main Rig" || nodes[1].Hostname != "Render Box" {
+		t.Fatalf("unexpected nodes after rename: %+v", nodes)
+	}
+
+	// Timeout remote node -> disappears from /api/nodes.
+	hub.CheckHeartbeats(time.Now().Add(25*time.Second), 20*time.Second)
+	recListAfterTimeout := httptest.NewRecorder()
+	handler.ServeHTTP(recListAfterTimeout, httptest.NewRequest(http.MethodGet, "/api/nodes", nil))
+	var nodesAfterTimeout []nodegrpc.RemoteNode
+	_ = json.Unmarshal(recListAfterTimeout.Body.Bytes(), &nodesAfterTimeout)
+	if len(nodesAfterTimeout) != 1 || nodesAfterTimeout[0].NodeID != "local" {
+		t.Fatalf("expected only local node after remote timeout, got %+v", nodesAfterTimeout)
+	}
+
+	// Local node cannot be deleted.
+	recDelLocal := httptest.NewRecorder()
+	handler.ServeHTTP(recDelLocal, httptest.NewRequest(http.MethodDelete, "/api/nodes/local", nil))
+	if recDelLocal.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 deleting local node, got %d", recDelLocal.Code)
+	}
+
+	// Remote node can be deleted.
+	recDelRemote := httptest.NewRecorder()
+	handler.ServeHTTP(recDelRemote, httptest.NewRequest(http.MethodDelete, "/api/nodes/worker-2", nil))
+	if recDelRemote.Code != http.StatusOK {
+		t.Fatalf("expected 200 deleting remote node, got %d: %s", recDelRemote.Code, recDelRemote.Body.String())
 	}
 }

@@ -205,6 +205,13 @@ export const api = {
       method: 'PUT',
       body: JSON.stringify({ cache_dir }),
     }),
+  renameNode: (id: string, name: string) =>
+    req<{ node_id: string; name: string }>(`/api/nodes/${encodeURIComponent(id)}/name`, {
+      method: 'PUT',
+      body: JSON.stringify({ name }),
+    }),
+  deleteNode: (id: string) =>
+    req<{ status: string }>(`/api/nodes/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   nodesUtilization: () => req<NodeUtilizationResponse>('/api/nodes/utilization'),
   createPairingToken: () => req<{ token: string; expires_in_sec: number }>('/api/nodes/pairing-token', { method: 'POST' }),
   listDownloads: () => req<DownloadsResponse>('/api/downloads'),

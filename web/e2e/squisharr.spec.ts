@@ -35,6 +35,37 @@ test.describe('Squisharr Web UI', () => {
     expect(errors).toEqual([]);
   });
 
+  test('header omits subtitle, node settings modal edits name/cache, and Nodes icon page works', async ({ page }) => {
+    const errors = trackErrors(page);
+
+    await page.goto('/');
+    await expect(page.getByText('Declarative Media Transcoder')).toHaveCount(0);
+
+    // Icon-only Nodes & Agent Downloads link in header
+    const nodesNavLink = page.getByRole('link', { name: 'Nodes & Agent Downloads' });
+    await expect(nodesNavLink).toBeVisible();
+    await expect(nodesNavLink).toHaveText('');
+
+    // Node row has Settings gear button and opens Node Settings dialog
+    const settingsBtn = page.getByRole('button', { name: /^Settings for / }).first();
+    await expect(settingsBtn).toBeVisible();
+    await settingsBtn.click();
+
+    const dialog = page.getByRole('dialog', { name: 'Node Settings' });
+    await expect(dialog).toBeVisible();
+    await expect(dialog.getByLabel('Node Name')).toBeVisible();
+    await expect(dialog.getByLabel('Cache Directory')).toBeVisible();
+    await dialog.getByRole('button', { name: 'Cancel' }).click();
+    await expect(dialog).toHaveCount(0);
+
+    // Navigate to Nodes & Agent Downloads page
+    await nodesNavLink.click();
+    await expect(page).toHaveURL(/\/downloads$/);
+    await expect(page.getByRole('heading', { name: 'Remote Nodes' })).toBeVisible();
+
+    expect(errors).toEqual([]);
+  });
+
   test('profile editor card is hidden until New Profile or Edit is clicked', async ({ page }) => {
     const errors = trackErrors(page);
 

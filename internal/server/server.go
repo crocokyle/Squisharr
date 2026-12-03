@@ -163,6 +163,8 @@ func (s *Server) Handler() http.Handler {
 	api.HandleFunc("PUT /api/nodes/{id}/workers", s.handleSetNodeWorkers)
 	api.HandleFunc("POST /api/nodes/{id}/paused", s.handleSetNodePaused)
 	api.HandleFunc("PUT /api/nodes/{id}/cache-dir", s.handleSetNodeCacheDir)
+	api.HandleFunc("PUT /api/nodes/{id}/name", s.handleRenameNode)
+	api.HandleFunc("DELETE /api/nodes/{id}", s.handleDeleteNode)
 	api.HandleFunc("POST /api/nodes/pairing-token", s.handlePairingToken)
 	api.HandleFunc("GET /api/downloads", s.handleListDownloads)
 	api.HandleFunc("GET /api/downloads/{filename}", s.handleDownloadBinary)
@@ -1292,15 +1294,26 @@ func (s *Server) handleGenerateSampleLibrary(w http.ResponseWriter, r *http.Requ
 	writeJSON(w, http.StatusAccepted, prog)
 }
 
-func (s *Server) handleListNodes(w http.ResponseWriter, r *http.Request) {
+func (s *Server) localNodeDisplayName() string {
+	if s.store != nil {
+		if custom, err := s.store.GetAppSetting("local_node_name"); err == nil && strings.TrimSpace(custom) != "" {
+			return strings.TrimSpace(custom)
+		}
+	}
 	hostname, _ := os.Hostname()
 	if hostname == "" {
 		hostname = "Host (Server)"
+	} else {
+		hostname = hostname + " (Server)"
 	}
+	return hostname
+}
+
+func (s *Server) handleListNodes(w http.ResponseWriter, r *http.Request) {
 	counts := s.sched.GetWorkerCounts()
 	localNode := nodegrpc.RemoteNode{
 		NodeID:   "local",
-		Hostname: hostname + " (Server)",
+		Hostname: s.localNodeDisplayName(),
 		IsLocal:  true,
 		CPUCores: runtime.NumCPU(),
 		HasNVENC: s.encoder != nil && s.encoder.Name() == "nvenc",
@@ -1357,10 +1370,14 @@ func (s *Server) handleNodesUtilization(w http.ResponseWriter, r *http.Request) 
 		NodeID string `json:"node_id"`
 		Label  string `json:"label"`
 	}
-	nodes := []nodeMeta{{NodeID: "local", Label: "Host (local)"}}
+	nodes := []nodeMeta{{NodeID: "local", Label: s.localNodeDisplayName()}}
 	if s.hub != nil {
 		for _, n := range s.hub.ListNodes() {
-			nodes = append(nodes, nodeMeta{NodeID: n.NodeID, Label: n.NodeID})
+			label := n.Hostname
+			if label == "" {
+				label = n.NodeID
+			}
+			nodes = append(nodes, nodeMeta{NodeID: n.NodeID, Label: label})
 		}
 	}
 	s.utilMu.RLock()
@@ -1446,6 +1463,58 @@ func (s *Server) handleSetNodeCacheDir(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"node_id": id, "cache_dir": dir})
+}
+
+func (s *Server) handleRenameNode(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	var req struct {
+		Name string `json:"name"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json"})
+		return
+	}
+	name := strings.TrimSpace(req.Name)
+	if name == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "name is required"})
+		return
+	}
+	if id == "local" {
+		if s.store != nil {
+			if err := s.store.SetAppSetting("local_node_name", name); err != nil {
+				writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+				return
+			}
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"node_id": "local", "name": name})
+		return
+	}
+	if s.hub == nil {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "node hub unavailable"})
+		return
+	}
+	if err := s.hub.RenameNode(id, name); err != nil {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"node_id": id, "name": name})
+}
+
+func (s *Server) handleDeleteNode(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if id == "local" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "cannot delete local host node"})
+		return
+	}
+	if s.hub == nil {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "node hub unavailable"})
+		return
+	}
+	if err := s.hub.DeleteNode(id); err != nil {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "deleted"})
 }
 
 func (s *Server) handlePairingToken(w http.ResponseWriter, r *http.Request) {

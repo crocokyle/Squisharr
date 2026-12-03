@@ -1255,7 +1255,7 @@ func (d *DB) UpsertRemoteNode(n RemoteNodeRecord) error {
 		`INSERT INTO remote_nodes (node_id, hostname, cpu_cores, has_nvenc, nvenc_codecs_json, cache_dir, paused, gpu_workers, cpu_workers, io_workers, last_heartbeat)
 		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		 ON CONFLICT(node_id) DO UPDATE SET
-		   hostname=excluded.hostname,
+		   hostname=CASE WHEN remote_nodes.hostname != '' THEN remote_nodes.hostname ELSE excluded.hostname END,
 		   cpu_cores=excluded.cpu_cores,
 		   has_nvenc=excluded.has_nvenc,
 		   nvenc_codecs_json=excluded.nvenc_codecs_json,
@@ -1272,6 +1272,38 @@ func (d *DB) UpdateRemoteNodeSettings(nodeID string, paused bool, gpu, cpu, io i
 	_, err := d.sql.Exec(
 		`UPDATE remote_nodes SET paused = ?, gpu_workers = ?, cpu_workers = ?, io_workers = ?, cache_dir = ? WHERE node_id = ?`,
 		boolToInt(paused), gpu, cpu, io, cacheDir, nodeID,
+	)
+	return err
+}
+
+// UpdateRemoteNodeHostname updates a remote node's display name (hostname).
+func (d *DB) UpdateRemoteNodeHostname(nodeID, hostname string) error {
+	_, err := d.sql.Exec(`UPDATE remote_nodes SET hostname = ? WHERE node_id = ?`, hostname, nodeID)
+	return err
+}
+
+// DeleteRemoteNode removes a persisted remote node record by ID.
+func (d *DB) DeleteRemoteNode(nodeID string) error {
+	_, err := d.sql.Exec(`DELETE FROM remote_nodes WHERE node_id = ?`, nodeID)
+	return err
+}
+
+// GetAppSetting reads a string setting from app_settings, returning "" if unset.
+func (d *DB) GetAppSetting(key string) (string, error) {
+	var val string
+	err := d.sql.QueryRow(`SELECT value FROM app_settings WHERE key = ?`, key).Scan(&val)
+	if err == sql.ErrNoRows {
+		return "", nil
+	}
+	return val, err
+}
+
+// SetAppSetting stores a string setting in app_settings.
+func (d *DB) SetAppSetting(key, value string) error {
+	_, err := d.sql.Exec(
+		`INSERT INTO app_settings (key, value) VALUES (?, ?)
+		 ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+		key, value,
 	)
 	return err
 }

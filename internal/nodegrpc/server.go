@@ -163,13 +163,15 @@ func (h *Hub) validateAndConsumeToken(tok string) bool {
 	return time.Now().Before(exp)
 }
 
-// ListNodes returns a snapshot of all registered remote nodes.
+// ListNodes returns a snapshot of all currently online remote nodes.
 func (h *Hub) ListNodes() []RemoteNode {
 	h.mu.RLock()
 	defer h.mu.RUnlock()
 	out := make([]RemoteNode, 0, len(h.nodes))
 	for _, n := range h.nodes {
-		out = append(out, *n)
+		if n.Online {
+			out = append(out, *n)
+		}
 	}
 	return out
 }
@@ -197,9 +199,16 @@ func (h *Hub) CheckHeartbeats(now time.Time, timeout time.Duration) []string {
 // MonitorHeartbeats runs a periodic heartbeat timeout watcher until ctx is canceled.
 func (h *Hub) MonitorHeartbeats(ctx context.Context, timeout time.Duration) {
 	if timeout <= 0 {
-		timeout = 60 * time.Second
+		timeout = 20 * time.Second
 	}
-	ticker := time.NewTicker(timeout / 3)
+	interval := timeout / 3
+	if interval > 5*time.Second {
+		interval = 5 * time.Second
+	}
+	if interval < time.Second {
+		interval = time.Second
+	}
+	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	for {
 		select {
@@ -224,16 +233,20 @@ func (h *Hub) RegisterNode(_ context.Context, req *RegisterRequest) (*RegisterRe
 	paused := true
 	workers := NodeWorkers{GPU: gpuDefault, CPU: 1, IO: 1}
 	cacheDir := req.CacheDir
+	hostname := req.Hostname
 	if existing != nil {
 		paused = existing.Paused
 		workers = existing.Workers
+		if existing.Hostname != "" {
+			hostname = existing.Hostname
+		}
 		if existing.CacheDir != "" {
 			cacheDir = existing.CacheDir
 		}
 	}
 	node := &RemoteNode{
 		NodeID:         req.NodeID,
-		Hostname:       req.Hostname,
+		Hostname:       hostname,
 		CPUCores:       req.CPUCores,
 		HasNVENC:       req.HasNVENC,
 		NVENCCodecs:    req.NVENCCodecs,
@@ -328,6 +341,40 @@ func (h *Hub) SetNodeCacheDir(nodeID, cacheDir string) error {
 	h.mu.Unlock()
 	if store != nil {
 		_ = store.UpdateRemoteNodeSettings(nodeID, paused, w.GPU, w.CPU, w.IO, cacheDir)
+	}
+	return nil
+}
+
+// RenameNode updates the display name (Hostname) for a remote node and persists it.
+func (h *Hub) RenameNode(nodeID, name string) error {
+	h.mu.Lock()
+	n, ok := h.nodes[nodeID]
+	if !ok {
+		h.mu.Unlock()
+		return fmt.Errorf("node %q not found", nodeID)
+	}
+	n.Hostname = name
+	store := h.store
+	h.mu.Unlock()
+	if store != nil {
+		_ = store.UpdateRemoteNodeHostname(nodeID, name)
+	}
+	return nil
+}
+
+// DeleteNode removes a remote node from memory and SQLite.
+func (h *Hub) DeleteNode(nodeID string) error {
+	h.mu.Lock()
+	_, ok := h.nodes[nodeID]
+	if !ok {
+		h.mu.Unlock()
+		return fmt.Errorf("node %q not found", nodeID)
+	}
+	delete(h.nodes, nodeID)
+	store := h.store
+	h.mu.Unlock()
+	if store != nil {
+		_ = store.DeleteRemoteNode(nodeID)
 	}
 	return nil
 }
