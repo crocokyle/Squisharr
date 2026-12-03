@@ -127,25 +127,33 @@ func (s *Server) startLibraryScan(lib db.Library) {
 	s.scanMu.Unlock()
 
 	go func() {
+		lastProbed := 0
+		queuedTotal := 0
 		stats, err := scanner.ScanLibraryWithProgress(context.Background(), s.store, lib, "ffprobe", func(p scanner.ScanProgress) {
+			if p.Probed > lastProbed {
+				lastProbed = p.Probed
+				if q, qErr := s.sched.EnqueueLibrary(lib); qErr == nil && q > 0 {
+					queuedTotal += q
+				}
+			}
 			s.scanMu.Lock()
 			s.scanState.Scanned = p.Scanned
 			s.scanState.Total = p.Total
 			s.scanState.Probed = p.Probed
 			s.scanState.Cached = p.Cached
 			s.scanState.Errors = p.Errors
+			s.scanState.Queued = queuedTotal
 			s.scanState.CurrentFile = p.CurrentFile
 			s.scanState.UpdatedAt = time.Now().UTC()
 			s.scanMu.Unlock()
 		})
-		queued := 0
 		var errMsg string
 		if err != nil {
 			errMsg = err.Error()
 		} else if q, qErr := s.sched.EnqueueLibrary(lib); qErr != nil {
 			errMsg = qErr.Error()
 		} else {
-			queued = q
+			queuedTotal += q
 		}
 		s.scanMu.Lock()
 		s.scanState = ScanState{
@@ -158,7 +166,7 @@ func (s *Server) startLibraryScan(lib db.Library) {
 			Probed:      stats.Probed,
 			Cached:      stats.Cached,
 			Errors:      stats.Errors,
-			Queued:      queued,
+			Queued:      queuedTotal,
 			Error:       errMsg,
 			UpdatedAt:   time.Now().UTC(),
 		}

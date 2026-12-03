@@ -173,6 +173,7 @@ export default function App() {
                       {scanStatus.total > 0
                         ? `${scanStatus.scanned} / ${scanStatus.total} files (${scanPct}%)`
                         : `${scanStatus.scanned} files scanned`}
+                      {scanStatus.queued > 0 ? ` · ${scanStatus.queued} queued` : ''}
                       {scanStatus.current_file ? ` · ${scanStatus.current_file}` : ''}
                     </>
                   ) : scanStatus.error ? (
