@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/crocokyle/Squisharr/internal/db"
+	"github.com/crocokyle/Squisharr/internal/fsbrowse"
 	"github.com/crocokyle/Squisharr/internal/version"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -72,6 +73,14 @@ type NodeServiceServer interface {
 	CompleteJob(context.Context, *CompleteJobRequest) (*CompleteJobResponse, error)
 	ReportJobProgress(context.Context, *JobProgressRequest) (*JobProgressResponse, error)
 	StreamFile(grpc.BidiStreamingServer[FileChunk, FileChunk]) error
+	BrowseFS(grpc.BidiStreamingServer[BrowseMessage, BrowseMessage]) error
+}
+
+type browseSession struct {
+	stream  grpc.BidiStreamingServer[BrowseMessage, BrowseMessage]
+	sendMu  sync.Mutex
+	pendMu  sync.Mutex
+	pending map[string]chan BrowseMessage
 }
 
 // Hub manages registered remote nodes, heartbeat timeouts, version compatibility, and chunked gRPC transfers.
@@ -86,6 +95,8 @@ type Hub struct {
 	streamTokens  map[string]streamTokenEntry
 	cancelMu      sync.RWMutex
 	cancelledJobs map[string]bool
+	browseMu      sync.Mutex
+	browseStreams map[string]*browseSession
 	onNodeTimeout func(nodeID string)
 	onClaimJob    func(ctx context.Context, req *ClaimJobRequest) (*ClaimJobResponse, error)
 	onCompleteJob func(ctx context.Context, req *CompleteJobRequest) (*CompleteJobResponse, error)
@@ -155,6 +166,7 @@ func NewHub(cacheDir string, onNodeTimeout func(nodeID string)) *Hub {
 		cacheDir:      cacheDir,
 		streamTokens:  make(map[string]streamTokenEntry),
 		cancelledJobs: make(map[string]bool),
+		browseStreams: make(map[string]*browseSession),
 		onNodeTimeout: onNodeTimeout,
 	}
 }
@@ -990,9 +1002,142 @@ func RegisterGRPC(s *grpc.Server, srv NodeServiceServer) {
 					return srv.(NodeServiceServer).StreamFile(&bidiStreamWrapper{stream})
 				},
 			},
+			{
+				StreamName:    "BrowseFS",
+				ServerStreams: true,
+				ClientStreams: true,
+				Handler: func(srv any, stream grpc.ServerStream) error {
+					return srv.(NodeServiceServer).BrowseFS(&browseStreamWrapper{stream})
+				},
+			},
 		},
 		Metadata: "squisharr_node.proto",
 	}, srv)
+}
+
+// BrowseFS maintains a reverse-RPC stream from each remote node for interactive filesystem browsing.
+func (h *Hub) BrowseFS(stream grpc.BidiStreamingServer[BrowseMessage, BrowseMessage]) error {
+	hello, err := stream.Recv()
+	if err != nil {
+		return err
+	}
+	if hello.NodeID == "" {
+		return status.Error(codes.InvalidArgument, "node_id required")
+	}
+	sess := &browseSession{
+		stream:  stream,
+		pending: make(map[string]chan BrowseMessage),
+	}
+	h.browseMu.Lock()
+	if h.browseStreams == nil {
+		h.browseStreams = make(map[string]*browseSession)
+	}
+	h.browseStreams[hello.NodeID] = sess
+	h.browseMu.Unlock()
+
+	defer func() {
+		h.browseMu.Lock()
+		if h.browseStreams[hello.NodeID] == sess {
+			delete(h.browseStreams, hello.NodeID)
+		}
+		h.browseMu.Unlock()
+		sess.pendMu.Lock()
+		for id, ch := range sess.pending {
+			close(ch)
+			delete(sess.pending, id)
+		}
+		sess.pendMu.Unlock()
+	}()
+
+	for {
+		msg, err := stream.Recv()
+		if err != nil {
+			if err == io.EOF {
+				return nil
+			}
+			return err
+		}
+		if msg.RequestID == "" {
+			continue
+		}
+		sess.pendMu.Lock()
+		ch, ok := sess.pending[msg.RequestID]
+		if ok {
+			delete(sess.pending, msg.RequestID)
+		}
+		sess.pendMu.Unlock()
+		if ok {
+			ch <- *msg
+		}
+	}
+}
+
+// BrowseRemoteNode lists subdirectories at path on a connected remote node.
+func (h *Hub) BrowseRemoteNode(ctx context.Context, nodeID, path string) (fsbrowse.BrowseResult, error) {
+	h.browseMu.Lock()
+	sess := h.browseStreams[nodeID]
+	h.browseMu.Unlock()
+	if sess == nil {
+		return fsbrowse.BrowseResult{}, fmt.Errorf("remote node %q does not have an active filesystem browser stream", nodeID)
+	}
+
+	b := make([]byte, 8)
+	_, _ = rand.Read(b)
+	reqID := hex.EncodeToString(b)
+
+	ch := make(chan BrowseMessage, 1)
+	sess.pendMu.Lock()
+	sess.pending[reqID] = ch
+	sess.pendMu.Unlock()
+
+	cleanup := func() {
+		sess.pendMu.Lock()
+		delete(sess.pending, reqID)
+		sess.pendMu.Unlock()
+	}
+
+	sess.sendMu.Lock()
+	sendErr := sess.stream.Send(&BrowseMessage{RequestID: reqID, Path: path})
+	sess.sendMu.Unlock()
+	if sendErr != nil {
+		cleanup()
+		return fsbrowse.BrowseResult{}, sendErr
+	}
+
+	waitCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	select {
+	case <-waitCtx.Done():
+		cleanup()
+		return fsbrowse.BrowseResult{}, waitCtx.Err()
+	case resp, ok := <-ch:
+		if !ok {
+			return fsbrowse.BrowseResult{}, fmt.Errorf("remote node %q disconnected during browse", nodeID)
+		}
+		if resp.Error != "" {
+			return fsbrowse.BrowseResult{}, fmt.Errorf("%s", resp.Error)
+		}
+		if resp.Result == nil {
+			return fsbrowse.BrowseResult{}, fmt.Errorf("empty browse response from %q", nodeID)
+		}
+		return *resp.Result, nil
+	}
+}
+
+type browseStreamWrapper struct {
+	grpc.ServerStream
+}
+
+func (w *browseStreamWrapper) Send(m *BrowseMessage) error {
+	return w.ServerStream.SendMsg(m)
+}
+
+func (w *browseStreamWrapper) Recv() (*BrowseMessage, error) {
+	m := new(BrowseMessage)
+	if err := w.ServerStream.RecvMsg(m); err != nil {
+		return nil, err
+	}
+	return m, nil
 }
 
 type bidiStreamWrapper struct {

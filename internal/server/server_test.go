@@ -15,6 +15,7 @@ import (
 	"github.com/crocokyle/Squisharr/internal/compiler"
 	"github.com/crocokyle/Squisharr/internal/config"
 	"github.com/crocokyle/Squisharr/internal/db"
+	"github.com/crocokyle/Squisharr/internal/fsbrowse"
 	"github.com/crocokyle/Squisharr/internal/logs"
 	"github.com/crocokyle/Squisharr/internal/nodegrpc"
 	"github.com/crocokyle/Squisharr/internal/scheduler"
@@ -839,4 +840,41 @@ func TestLibraryScanStatusAPI(t *testing.T) {
 		time.Sleep(25 * time.Millisecond)
 	}
 	t.Fatal("expected background scan-status to reach Done=true")
+}
+
+func TestBrowseFSAPI(t *testing.T) {
+	root := t.TempDir()
+	_ = os.Mkdir(filepath.Join(root, "Anime"), 0o755)
+	_ = os.Mkdir(filepath.Join(root, "Shows"), 0o755)
+
+	cfg := config.Config{
+		Port:        8484,
+		ConfigDir:   t.TempDir(),
+		CacheDir:    t.TempDir(),
+		LogsDir:     t.TempDir(),
+		AuthEnabled: false,
+	}
+	store, err := db.Open(filepath.Join(cfg.ConfigDir, "test.db"))
+	if err != nil {
+		t.Fatalf("db.Open: %v", err)
+	}
+	defer store.Close()
+
+	logStore, _ := logs.NewStore(cfg.LogsDir)
+	sched := scheduler.New(store, logStore, cfg, compiler.CPUProvider{}, "ffmpeg", "ffprobe")
+	srv := New(cfg, store, logStore, sched, compiler.CPUProvider{})
+	handler := srv.Handler()
+
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/fs/browse?node_id=local&path="+root, nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/fs/browse status=%d: %s", rec.Code, rec.Body.String())
+	}
+	var res fsbrowse.BrowseResult
+	if err := json.Unmarshal(rec.Body.Bytes(), &res); err != nil {
+		t.Fatalf("decode browse result: %v", err)
+	}
+	if len(res.Entries) != 2 || res.Entries[0].Name != "Anime" || res.Entries[1].Name != "Shows" {
+		t.Fatalf("expected [Anime, Shows], got %+v", res.Entries)
+	}
 }

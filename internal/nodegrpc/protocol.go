@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 
+	"github.com/crocokyle/Squisharr/internal/fsbrowse"
 	"google.golang.org/grpc/encoding"
 )
 
@@ -150,6 +151,15 @@ type FileChunk struct {
 	Offset    int64  `json:"offset"`
 	Data      []byte `json:"data,omitempty"`
 	EOF       bool   `json:"eof"`
+}
+
+// BrowseMessage carries a filesystem browse request or response over BrowseFS.
+type BrowseMessage struct {
+	NodeID    string                 `json:"node_id,omitempty"`
+	RequestID string                 `json:"request_id,omitempty"`
+	Path      string                 `json:"path,omitempty"`
+	Result    *fsbrowse.BrowseResult `json:"result,omitempty"`
+	Error     string                 `json:"error,omitempty"`
 }
 
 // DirectMountAccessible checks if a shared NAS path is directly readable on this host

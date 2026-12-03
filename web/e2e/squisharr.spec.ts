@@ -504,7 +504,7 @@ test.describe('Squisharr Web UI', () => {
           {
             node_id: 'local',
             hostname: 'Host (local)',
-            version: '0.3.3',
+            version: '0.4.0',
             incompatible: false,
             is_local: true,
             cpu_cores: 8,
@@ -589,7 +589,7 @@ test.describe('Squisharr Web UI', () => {
         body: JSON.stringify({
           status: 'update_queued',
           node_id: 'anuhea',
-          target_version: '0.3.3',
+          target_version: '0.4.0',
           filename: 'squisharr-node-windows-amd64.exe',
         }),
       });
@@ -647,7 +647,7 @@ test.describe('Squisharr Web UI', () => {
           {
             node_id: 'cpu-only',
             hostname: 'cachyos-crunktop',
-            version: '0.3.3',
+            version: '0.4.0',
             incompatible: false,
             is_local: false,
             cpu_cores: 16,
@@ -718,6 +718,117 @@ test.describe('Squisharr Web UI', () => {
 
     await page.getByRole('link', { name: 'Test Mode' }).click();
     await expect(toast).toBeVisible();
+
+    expect(errors).toEqual([]);
+  });
+
+  test('Reusable FileBrowserModal browses server and remote node directories', async ({ page }) => {
+    const errors = trackErrors(page);
+
+    await page.route('**/api/nodes', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify([
+          {
+            node_id: 'anuhea',
+            hostname: 'Anuhea',
+            version: '0.4.0',
+            os: 'windows',
+            arch: 'amd64',
+            incompatible: false,
+            is_local: false,
+            cpu_cores: 16,
+            has_nvenc: true,
+            capabilities: ['cpu', 'gpu'],
+            cache_dir: 'C:\\cache',
+            cache_free_bytes: 1024 ** 3,
+            online: true,
+            paused: false,
+            workers: { gpu: 1, cpu: 1, io: 1 },
+            last_heartbeat: new Date().toISOString(),
+            network_mbps: 0,
+          },
+        ]),
+      });
+    });
+
+    await page.route('**/api/fs/browse**', async (route) => {
+      const url = new URL(route.request().url());
+      const nodeId = url.searchParams.get('node_id') || 'local';
+      const path = url.searchParams.get('path') || '';
+      if (nodeId === 'anuhea') {
+        if (!path || path === 'C:\\cache') {
+          await route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify({
+              current_path: 'C:\\',
+              parent_path: '',
+              os: 'windows',
+              entries: [{ name: 'FastCache', path: 'C:\\FastCache', is_dir: true }],
+            }),
+          });
+          return;
+        }
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            current_path: path,
+            parent_path: 'C:\\',
+            os: 'windows',
+            entries: [],
+          }),
+        });
+        return;
+      }
+      if (!path) {
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            current_path: '/',
+            parent_path: '',
+            os: 'linux',
+            entries: [{ name: 'media', path: '/media', is_dir: true }],
+          }),
+        });
+        return;
+      }
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          current_path: path,
+          parent_path: '/',
+          os: 'linux',
+          entries: [],
+        }),
+      });
+    });
+
+    // 1. Remote node cache directory browse in Node Settings.
+    await page.goto('/');
+    await page.getByLabel('Settings for Anuhea').click();
+    await page.getByLabel('Browse cache folder').click();
+    const browser = page.getByRole('dialog', { name: 'Select Cache Directory' });
+    await expect(browser).toBeVisible();
+    await browser.getByRole('button', { name: 'FastCache' }).click();
+    await browser.getByRole('button', { name: 'Select Folder' }).click();
+    await expect(page.locator('#node-settings-cache')).toHaveValue('C:\\FastCache');
+    await page.getByRole('button', { name: 'Close Node Settings' }).click();
+
+    // 2. Server library path browse in Libraries & Profiles.
+    await page.getByRole('link', { name: 'Libraries & Profiles' }).click();
+    await page.getByRole('button', { name: 'New Library' }).click();
+    await page.locator('#lib-paths').fill('');
+    await page.getByLabel('Browse library paths').click();
+    const libBrowser = page.getByRole('dialog', { name: 'Select Library Folder' });
+    await expect(libBrowser).toBeVisible();
+    await libBrowser.getByRole('button', { name: 'media' }).click();
+    await libBrowser.getByRole('button', { name: 'Select Folder' }).click();
+    await expect(page.locator('#lib-paths')).toHaveValue('/media');
 
     expect(errors).toEqual([]);
   });

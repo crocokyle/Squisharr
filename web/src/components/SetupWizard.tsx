@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
-import { AlertTriangle, FolderPlus, Trash2, Pencil, Plus, Save } from 'lucide-react';
+import { AlertTriangle, FolderOpen, FolderPlus, Trash2, Pencil, Plus, Save } from 'lucide-react';
 import { api, Library, TargetProfile } from '../api';
+import { FileBrowserModal } from './FileBrowserModal';
 
 export function SetupWizard() {
   const [profiles, setProfiles] = useState<TargetProfile[]>([]);
@@ -38,6 +39,7 @@ export function SetupWizard() {
   // Library editor state
   const [showLibraryEditor, setShowLibraryEditor] = useState(false);
   const [editingLibraryId, setEditingLibraryId] = useState<number | null>(null);
+  const [browseTarget, setBrowseTarget] = useState<null | 'paths' | 'output' | 'cache'>(null);
   const [renamingLibraryId, setRenamingLibraryId] = useState<number | null>(null);
   const [renameLibDraft, setRenameLibDraft] = useState('');
   const [libName, setLibName] = useState('');
@@ -875,41 +877,71 @@ export function SetupWizard() {
                 </label>
               </div>
 
-              <label htmlFor="lib-paths" className="block text-xs text-neutral-300">
-                Root Paths (comma-separated)
-                <input
-                  id="lib-paths"
-                  name="lib-paths"
-                  placeholder="/media/movies"
-                  value={libPath}
-                  onChange={(e) => setLibPath(e.target.value)}
-                  className="mt-1 w-full rounded-lg border border-neutral-800 bg-black px-3 py-2 text-sm text-white"
-                />
-              </label>
+              <div className="text-xs text-neutral-300">
+                <label htmlFor="lib-paths" className="block">Root Paths (comma-separated)</label>
+                <div className="mt-1 flex items-center gap-2">
+                  <input
+                    id="lib-paths"
+                    name="lib-paths"
+                    placeholder="/media/movies"
+                    value={libPath}
+                    onChange={(e) => setLibPath(e.target.value)}
+                    className="w-full rounded-lg border border-neutral-800 bg-black px-3 py-2 text-sm text-white"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setBrowseTarget('paths')}
+                    aria-label="Browse library paths"
+                    className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-neutral-800 bg-black px-3 py-2 text-xs text-neutral-300 hover:bg-neutral-900 hover:text-white"
+                  >
+                    <FolderOpen className="h-3.5 w-3.5 text-sky-400" /> Browse
+                  </button>
+                </div>
+              </div>
 
               <div className="grid gap-3 sm:grid-cols-2">
-                <label htmlFor="lib-output-dir" className="text-xs text-neutral-300">
-                  Output Directory (optional, blank = overwrite original)
-                  <input
-                    id="lib-output-dir"
-                    name="lib-output-dir"
-                    placeholder="Overwrite original in-place"
-                    value={libOutputDir}
-                    onChange={(e) => setLibOutputDir(e.target.value)}
-                    className="mt-1 w-full rounded-lg border border-neutral-800 bg-black px-3 py-2 text-sm text-white"
-                  />
-                </label>
-                <label htmlFor="lib-cache-dir" className="text-xs text-neutral-300">
-                  Cache Directory (optional, default /cache)
-                  <input
-                    id="lib-cache-dir"
-                    name="lib-cache-dir"
-                    placeholder="/cache"
-                    value={libCacheDir}
-                    onChange={(e) => setLibCacheDir(e.target.value)}
-                    className="mt-1 w-full rounded-lg border border-neutral-800 bg-black px-3 py-2 text-sm text-white"
-                  />
-                </label>
+                <div className="text-xs text-neutral-300">
+                  <label htmlFor="lib-output-dir" className="block">Output Directory (optional, blank = overwrite original)</label>
+                  <div className="mt-1 flex items-center gap-2">
+                    <input
+                      id="lib-output-dir"
+                      name="lib-output-dir"
+                      placeholder="Overwrite original in-place"
+                      value={libOutputDir}
+                      onChange={(e) => setLibOutputDir(e.target.value)}
+                      className="w-full rounded-lg border border-neutral-800 bg-black px-3 py-2 text-sm text-white"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setBrowseTarget('output')}
+                      aria-label="Browse output directory"
+                      className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-neutral-800 bg-black px-2.5 py-2 text-xs text-neutral-300 hover:bg-neutral-900 hover:text-white"
+                    >
+                      <FolderOpen className="h-3.5 w-3.5 text-sky-400" />
+                    </button>
+                  </div>
+                </div>
+                <div className="text-xs text-neutral-300">
+                  <label htmlFor="lib-cache-dir" className="block">Cache Directory (optional, default /cache)</label>
+                  <div className="mt-1 flex items-center gap-2">
+                    <input
+                      id="lib-cache-dir"
+                      name="lib-cache-dir"
+                      placeholder="/cache"
+                      value={libCacheDir}
+                      onChange={(e) => setLibCacheDir(e.target.value)}
+                      className="w-full rounded-lg border border-neutral-800 bg-black px-3 py-2 text-sm text-white"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setBrowseTarget('cache')}
+                      aria-label="Browse library cache directory"
+                      className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-neutral-800 bg-black px-2.5 py-2 text-xs text-neutral-300 hover:bg-neutral-900 hover:text-white"
+                    >
+                      <FolderOpen className="h-3.5 w-3.5 text-sky-400" />
+                    </button>
+                  </div>
+                </div>
               </div>
 
               <div className="space-y-3 rounded-lg border border-neutral-800/80 bg-black p-3.5">
@@ -1003,6 +1035,41 @@ export function SetupWizard() {
           </div>
         </div>
       )}
+      <FileBrowserModal
+        open={browseTarget !== null}
+        nodeId="local"
+        nodeLabel="Server"
+        initialPath={
+          browseTarget === 'paths'
+            ? libPath.split(',')[0]?.trim() || ''
+            : browseTarget === 'output'
+              ? libOutputDir.trim()
+              : libCacheDir.trim()
+        }
+        title={
+          browseTarget === 'paths'
+            ? 'Select Library Folder'
+            : browseTarget === 'output'
+              ? 'Select Output Directory'
+              : 'Select Cache Directory'
+        }
+        onSelect={(chosen) => {
+          if (browseTarget === 'paths') {
+            const parts = libPath
+              .split(',')
+              .map((s) => s.trim())
+              .filter(Boolean);
+            if (!parts.includes(chosen)) {
+              setLibPath(parts.length === 0 ? chosen : [...parts, chosen].join(', '));
+            }
+          } else if (browseTarget === 'output') {
+            setLibOutputDir(chosen);
+          } else if (browseTarget === 'cache') {
+            setLibCacheDir(chosen);
+          }
+        }}
+        onClose={() => setBrowseTarget(null)}
+      />
     </div>
   );
 }

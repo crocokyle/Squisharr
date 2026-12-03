@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
-import { Download, Server, Copy, Check, Container, Terminal, RefreshCw, Cpu, Zap, Trash2, Save, AlertTriangle, ArrowUpCircle } from 'lucide-react';
+import { Download, Server, Copy, Check, Container, Terminal, RefreshCw, Cpu, Zap, Trash2, Save, AlertTriangle, ArrowUpCircle, FolderOpen } from 'lucide-react';
 import { api, DownloadBinary, formatBytes, RemoteNode } from '../api';
+import { FileBrowserModal } from './FileBrowserModal';
 
 export function DownloadsView() {
   const [binaries, setBinaries] = useState<DownloadBinary[]>([]);
@@ -12,6 +13,7 @@ export function DownloadsView() {
   const [copiedKey, setCopiedKey] = useState<string>('');
   const [dockerGPU, setDockerGPU] = useState<boolean>(true);
   const [dockerDirectMount, setDockerDirectMount] = useState<boolean>(false);
+  const [browseNode, setBrowseNode] = useState<RemoteNode | null>(null);
 
   const load = async () => {
     try {
@@ -183,14 +185,25 @@ export function DownloadsView() {
                         />
                       </td>
                       <td className="px-4 py-2.5">
-                        <input
-                          type="text"
-                          aria-label={`Cache directory ${n.node_id}`}
-                          value={cacheVal}
-                          onChange={(e) => setCacheDrafts((prev) => ({ ...prev, [n.node_id]: e.target.value }))}
-                          placeholder="/cache"
-                          className="w-44 rounded-md border border-neutral-800 bg-black px-2.5 py-1 font-mono text-xs text-white placeholder:text-neutral-600 focus:border-sky-500 focus:outline-none"
-                        />
+                        <div className="flex items-center gap-1.5">
+                          <input
+                            type="text"
+                            aria-label={`Cache directory ${n.node_id}`}
+                            value={cacheVal}
+                            onChange={(e) => setCacheDrafts((prev) => ({ ...prev, [n.node_id]: e.target.value }))}
+                            placeholder="/cache"
+                            className="w-40 rounded-md border border-neutral-800 bg-black px-2.5 py-1 font-mono text-xs text-white placeholder:text-neutral-600 focus:border-sky-500 focus:outline-none"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => setBrowseNode(n)}
+                            title={`Browse cache directory on ${n.hostname || n.node_id}`}
+                            aria-label={`Browse cache directory ${n.node_id}`}
+                            className="inline-flex items-center rounded-md border border-neutral-800 bg-black p-1 text-neutral-400 hover:bg-neutral-900 hover:text-sky-400"
+                          >
+                            <FolderOpen className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
                       </td>
                       <td className="px-4 py-2.5">
                         <span
@@ -395,6 +408,19 @@ export function DownloadsView() {
           </div>
         </div>
       </section>
+      <FileBrowserModal
+        open={browseNode !== null}
+        nodeId={browseNode?.node_id || 'local'}
+        nodeLabel={browseNode ? browseNode.hostname || browseNode.node_id : 'Server'}
+        initialPath={browseNode ? (cacheDrafts[browseNode.node_id] ?? browseNode.cache_dir ?? '') : ''}
+        title="Select Cache Directory"
+        onSelect={(chosen) => {
+          if (browseNode) {
+            setCacheDrafts((prev) => ({ ...prev, [browseNode.node_id]: chosen }));
+          }
+        }}
+        onClose={() => setBrowseNode(null)}
+      />
     </div>
   );
 }

@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/crocokyle/Squisharr/internal/fsbrowse"
 	"github.com/crocokyle/Squisharr/internal/version"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
@@ -335,5 +336,66 @@ func TestListNodesDeterministicOrder(t *testing.T) {
 		if len(nodes) != 3 || nodes[0].NodeID != "a-node" || nodes[1].NodeID != "m-node" || nodes[2].NodeID != "z-node" {
 			t.Fatalf("expected deterministic order [a-node m-node z-node], got %+v", nodes)
 		}
+	}
+}
+
+func TestRemoteBrowseFSOverGRPC(t *testing.T) {
+	targetDir := t.TempDir()
+	_ = os.Mkdir(filepath.Join(targetDir, "Movies"), 0o755)
+	_ = os.Mkdir(filepath.Join(targetDir, "TV"), 0o755)
+
+	hub := NewHub(t.TempDir(), nil)
+	lis, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	gs := grpc.NewServer()
+	RegisterGRPC(gs, hub)
+	go func() { _ = gs.Serve(lis) }()
+	defer gs.Stop()
+
+	conn, err := grpc.NewClient(
+		lis.Addr().String(),
+		grpc.WithTransportCredentials(insecure.NewCredentials()),
+		grpc.WithDefaultCallOptions(grpc.ForceCodec(JSONCodec{})),
+	)
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	defer conn.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	stream, err := conn.NewStream(ctx, &grpc.StreamDesc{StreamName: "BrowseFS", ServerStreams: true, ClientStreams: true}, "/"+ServiceName+"/BrowseFS")
+	if err != nil {
+		t.Fatalf("NewStream BrowseFS: %v", err)
+	}
+	if err := stream.SendMsg(&BrowseMessage{NodeID: "remote-1"}); err != nil {
+		t.Fatalf("SendMsg hello: %v", err)
+	}
+	go func() {
+		var req BrowseMessage
+		if err := stream.RecvMsg(&req); err == nil {
+			res, _ := fsbrowse.Browse(req.Path)
+			_ = stream.SendMsg(&BrowseMessage{RequestID: req.RequestID, Result: &res})
+		}
+	}()
+
+	// Wait briefly for server to register browse stream.
+	var got fsbrowse.BrowseResult
+	var bErr error
+	for i := 0; i < 20; i++ {
+		got, bErr = hub.BrowseRemoteNode(ctx, "remote-1", targetDir)
+		if bErr == nil {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if bErr != nil {
+		t.Fatalf("BrowseRemoteNode: %v", bErr)
+	}
+	if len(got.Entries) != 2 || got.Entries[0].Name != "Movies" || got.Entries[1].Name != "TV" {
+		t.Fatalf("expected [Movies, TV], got %+v", got.Entries)
 	}
 }

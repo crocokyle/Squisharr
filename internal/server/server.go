@@ -24,6 +24,7 @@ import (
 	"github.com/crocokyle/Squisharr/internal/compiler"
 	"github.com/crocokyle/Squisharr/internal/config"
 	"github.com/crocokyle/Squisharr/internal/db"
+	"github.com/crocokyle/Squisharr/internal/fsbrowse"
 	"github.com/crocokyle/Squisharr/internal/logs"
 	"github.com/crocokyle/Squisharr/internal/metrics"
 	"github.com/crocokyle/Squisharr/internal/nodegrpc"
@@ -236,6 +237,7 @@ func (s *Server) Handler() http.Handler {
 	api.HandleFunc("DELETE /api/libraries/{id}", s.handleDeleteLibrary)
 	api.HandleFunc("POST /api/libraries/{id}/scan", s.handleScanLibrary)
 	api.HandleFunc("GET /api/libraries/scan-status", s.handleGetScanStatus)
+	api.HandleFunc("GET /api/fs/browse", s.handleBrowseFS)
 
 	api.HandleFunc("GET /api/workers", s.handleGetWorkers)
 	api.HandleFunc("PUT /api/workers", s.handleSetWorkers)
@@ -579,6 +581,30 @@ func (s *Server) handleGetScanStatus(w http.ResponseWriter, r *http.Request) {
 		st = ScanState{}
 	}
 	writeJSON(w, http.StatusOK, st)
+}
+
+func (s *Server) handleBrowseFS(w http.ResponseWriter, r *http.Request) {
+	nodeID := strings.TrimSpace(r.URL.Query().Get("node_id"))
+	path := r.URL.Query().Get("path")
+	if nodeID == "" || nodeID == "local" {
+		res, err := fsbrowse.Browse(path)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, res)
+		return
+	}
+	if s.hub == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "node hub unavailable"})
+		return
+	}
+	res, err := s.hub.BrowseRemoteNode(r.Context(), nodeID, path)
+	if err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
 }
 
 func (s *Server) handleGetWorkers(w http.ResponseWriter, r *http.Request) {

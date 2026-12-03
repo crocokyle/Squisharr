@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/crocokyle/Squisharr/internal/compiler"
+	"github.com/crocokyle/Squisharr/internal/fsbrowse"
 	"github.com/crocokyle/Squisharr/internal/metrics"
 	"github.com/crocokyle/Squisharr/internal/nodegrpc"
 	"github.com/crocokyle/Squisharr/internal/progress"
@@ -140,6 +141,8 @@ func main() {
 	defer hbTicker.Stop()
 	pollTicker := time.NewTicker(2 * time.Second)
 	defer pollTicker.Stop()
+
+	go runBrowseStreamLoop(ctx, conn, nodeID)
 
 	for {
 		select {
@@ -332,6 +335,58 @@ func buildHTTPStreamURL(serverAddr, streamPath string, httpPort int) string {
 		host = "localhost"
 	}
 	return fmt.Sprintf("http://%s:%d%s", host, httpPort, streamPath)
+}
+
+func runBrowseStreamLoop(ctx context.Context, conn *grpc.ClientConn, nodeID string) {
+	for {
+		if ctx.Err() != nil {
+			return
+		}
+		stream, err := conn.NewStream(ctx, &grpc.StreamDesc{
+			StreamName:    "BrowseFS",
+			ServerStreams: true,
+			ClientStreams: true,
+		}, "/"+nodegrpc.ServiceName+"/BrowseFS")
+		if err != nil {
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(3 * time.Second):
+				continue
+			}
+		}
+		if err := stream.SendMsg(&nodegrpc.BrowseMessage{NodeID: nodeID}); err != nil {
+			_ = stream.CloseSend()
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(3 * time.Second):
+				continue
+			}
+		}
+		for {
+			var msg nodegrpc.BrowseMessage
+			if err := stream.RecvMsg(&msg); err != nil {
+				break
+			}
+			res, bErr := fsbrowse.Browse(msg.Path)
+			reply := &nodegrpc.BrowseMessage{RequestID: msg.RequestID}
+			if bErr != nil {
+				reply.Error = bErr.Error()
+			} else {
+				reply.Result = &res
+			}
+			if err := stream.SendMsg(reply); err != nil {
+				break
+			}
+		}
+		_ = stream.CloseSend()
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(2 * time.Second):
+		}
+	}
 }
 
 func applySelfUpdateAndRestart(ctx context.Context, updateURL string) error {

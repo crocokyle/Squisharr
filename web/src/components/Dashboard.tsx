@@ -8,9 +8,10 @@ import {
   Tooltip,
   CartesianGrid,
 } from 'recharts';
-import { Cpu, HardDrive, Zap, Minus, Plus, Clock, Database, Server, Settings, Trash2, X, ArrowUpCircle, AlertTriangle } from 'lucide-react';
+import { Cpu, HardDrive, Zap, Minus, Plus, Clock, Database, Server, Settings, Trash2, X, ArrowUpCircle, AlertTriangle, FolderOpen } from 'lucide-react';
 import { api, DashboardStats, formatBytes, formatDurationSec, NodeUtilizationResponse, RemoteNode, WorkerCounts } from '../api';
 import { RunPauseControl } from './RunPauseControl';
+import { FileBrowserModal } from './FileBrowserModal';
 
 const UTIL_METRICS = [
   { suffix: 'cpu', label: 'CPU', color: '#f59e0b' },
@@ -41,6 +42,7 @@ export function Dashboard({ mode = 'live', refreshKey = 0, onStats, onNodesChang
   const [runModeDraft, setRunModeDraft] = useState<'windowed' | 'tray'>('windowed');
   const [allowCPUForGPUDraft, setAllowCPUForGPUDraft] = useState(false);
   const [allowGPUForCPUDraft, setAllowGPUForCPUDraft] = useState(false);
+  const [browsingCache, setBrowsingCache] = useState(false);
   const [settingsErr, setSettingsErr] = useState('');
   const [util, setUtil] = useState<NodeUtilizationResponse>({ nodes: [], series: [] });
 
@@ -382,17 +384,27 @@ export function Dashboard({ mode = 'live', refreshKey = 0, onStats, onNodesChang
                 autoFocus
               />
             </label>
-            <label htmlFor="node-settings-cache" className="block text-xs text-neutral-300">
-              Cache Directory
-              <input
-                id="node-settings-cache"
-                type="text"
-                value={cacheDraft}
-                onChange={(e) => setCacheDraft(e.target.value)}
-                placeholder="/cache"
-                className="mt-1 w-full rounded-lg border border-neutral-800 bg-black px-3 py-2 font-mono text-sm text-white placeholder:text-neutral-600 focus:border-sky-500 focus:outline-none"
-              />
-            </label>
+            <div className="block text-xs text-neutral-300">
+              <label htmlFor="node-settings-cache">Cache Directory</label>
+              <div className="mt-1 flex items-center gap-2">
+                <input
+                  id="node-settings-cache"
+                  type="text"
+                  value={cacheDraft}
+                  onChange={(e) => setCacheDraft(e.target.value)}
+                  placeholder="/cache"
+                  className="w-full rounded-lg border border-neutral-800 bg-black px-3 py-2 font-mono text-sm text-white placeholder:text-neutral-600 focus:border-sky-500 focus:outline-none"
+                />
+                <button
+                  type="button"
+                  onClick={() => setBrowsingCache(true)}
+                  aria-label="Browse cache folder"
+                  className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-neutral-800 bg-black px-3 py-2 text-xs text-neutral-300 hover:bg-neutral-900 hover:text-white"
+                >
+                  <FolderOpen className="h-3.5 w-3.5 text-sky-400" /> Browse
+                </button>
+              </div>
+            </div>
             {editingNode.is_local && (
               <label htmlFor="node-settings-cache-input" className="flex items-center gap-2 text-xs text-neutral-300">
                 <input
@@ -679,6 +691,15 @@ export function Dashboard({ mode = 'live', refreshKey = 0, onStats, onNodesChang
           </div>
         )}
       </div>
+      <FileBrowserModal
+        open={Boolean(editingNode && browsingCache)}
+        nodeId={editingNode?.node_id || 'local'}
+        nodeLabel={editingNode ? editingNode.hostname || editingNode.node_id : 'Server'}
+        initialPath={cacheDraft}
+        title="Select Cache Directory"
+        onSelect={(chosen) => setCacheDraft(chosen)}
+        onClose={() => setBrowsingCache(false)}
+      />
     </div>
   );
 }

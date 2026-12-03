@@ -177,6 +177,8 @@ export const api = {
   deleteLibrary: (id: number) => req(`/api/libraries/${id}`, { method: 'DELETE' }),
   scanLibrary: (id: number) => req<{ status: string; library_id: number }>(`/api/libraries/${id}/scan`, { method: 'POST' }),
   getScanStatus: () => req<ScanStatus>('/api/libraries/scan-status'),
+  browseFS: (nodeId = 'local', path = '') =>
+    req<BrowseResult>(`/api/fs/browse?node_id=${encodeURIComponent(nodeId)}&path=${encodeURIComponent(path)}`),
   testModeSignatures: (libraryId: number) =>
     req<{ library_id: number; unique_signatures: number; probed_files: number }>(
       `/api/test-mode/signatures?library_id=${libraryId}`,
@@ -304,6 +306,19 @@ export interface DownloadsResponse {
 export interface NodeUtilizationResponse {
   nodes: { node_id: string; label: string }[];
   series: Record<string, string | number>[];
+}
+
+export interface BrowseEntry {
+  name: string;
+  path: string;
+  is_dir: boolean;
+}
+
+export interface BrowseResult {
+  current_path: string;
+  parent_path?: string;
+  os: string;
+  entries: BrowseEntry[];
 }
 
 export interface ScanStatus {
