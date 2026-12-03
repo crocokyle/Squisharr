@@ -238,18 +238,35 @@ export function DownloadsView() {
           ))}
         </div>
 
-        <div className="rounded-lg border border-neutral-800 bg-black p-4 space-y-2">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-medium text-neutral-300 flex items-center gap-1.5">
-              <Terminal className="h-3.5 w-3.5 text-sky-400" /> Quick Start (PowerShell / Bash)
-            </span>
-          </div>
-          <pre className="overflow-x-auto text-xs font-mono text-neutral-300 leading-relaxed">{`# Windows PowerShell
-$env:SERVER_URL="${grpcAddr}"; $env:NODE_TOKEN="${effectiveToken}"; .\\squisharr-node-windows-amd64.exe
-
-# Linux / macOS
-chmod +x ./squisharr-node-linux-amd64
-SERVER_URL="${grpcAddr}" NODE_TOKEN="${effectiveToken}" ./squisharr-node-linux-amd64`}</pre>
+        <div className="grid gap-4 lg:grid-cols-2">
+          {([
+            {
+              key: 'win-cli',
+              label: 'Windows (PowerShell)',
+              cmd: `$env:SERVER_URL="${grpcAddr}"; $env:NODE_TOKEN="${effectiveToken}"; .\\squisharr-node-windows-amd64.exe`,
+            },
+            {
+              key: 'linux-cli',
+              label: 'Linux / macOS (Bash)',
+              cmd: `chmod +x ./squisharr-node-linux-amd64 && SERVER_URL="${grpcAddr}" NODE_TOKEN="${effectiveToken}" ./squisharr-node-linux-amd64`,
+            },
+          ] as const).map((item) => (
+            <div key={item.key} className="rounded-lg border border-neutral-800 bg-black p-4 space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-medium text-neutral-300 flex items-center gap-1.5">
+                  <Terminal className="h-3.5 w-3.5 text-sky-400" /> {item.label}
+                </span>
+                <button
+                  onClick={() => copyText(item.key, item.cmd)}
+                  className="inline-flex items-center gap-1 rounded border border-neutral-800 px-2 py-0.5 text-[11px] text-neutral-300 hover:bg-neutral-900"
+                >
+                  {copiedKey === item.key ? <Check className="h-3 w-3 text-emerald-400" /> : <Copy className="h-3 w-3" />}
+                  {copiedKey === item.key ? 'Copied' : 'Copy'}
+                </button>
+              </div>
+              <pre className="overflow-x-auto text-xs font-mono text-neutral-300 leading-relaxed">{item.cmd}</pre>
+            </div>
+          ))}
         </div>
       </section>
 
