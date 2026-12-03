@@ -700,6 +700,19 @@ func (d *DB) ClearTestJobs() error {
 	return err
 }
 
+// StopTestJobs marks any queued or running test-mode jobs as failed ("stopped by user").
+func (d *DB) StopTestJobs() (int64, error) {
+	now := time.Now().UTC()
+	res, err := d.sql.Exec(
+		`UPDATE jobs SET status = ?, error_summary = ?, finished_at = ? WHERE is_test = 1 AND status IN (?, ?)`,
+		string(JobStatusFailed), "stopped by user", now, string(JobStatusQueued), string(JobStatusRunning),
+	)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
+}
+
 // GetTotalSpaceSaved returns the net total bytes saved across completed jobs for the given mode
 // (files that grew after transcoding decrease this value) and the completed job count.
 func (d *DB) GetTotalSpaceSaved(isTest bool) (savedBytes int64, completedCount int, err error) {

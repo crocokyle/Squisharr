@@ -55,6 +55,8 @@ type Server struct {
 	testMu      sync.RWMutex
 	testWorkers scheduler.WorkerCounts
 	testPaused  bool
+	testRunning bool
+	testCancel  context.CancelFunc
 }
 
 // New constructs a Server with all API routes and embedded SPA handler.
@@ -120,6 +122,7 @@ func (s *Server) Handler() http.Handler {
 	api.HandleFunc("PUT /api/settings", s.handleUpdateSettings)
 	api.HandleFunc("GET /api/test-mode/signatures", s.handleTestModeSignatures)
 	api.HandleFunc("POST /api/test-mode/run", s.handleTestModeRun)
+	api.HandleFunc("POST /api/test-mode/stop", s.handleTestModeStop)
 	api.HandleFunc("POST /api/test-mode/clear", s.handleTestModeClear)
 	api.HandleFunc("POST /api/test-mode/open-output", s.handleTestModeOpenOutput)
 	api.HandleFunc("GET /api/test-mode/stats", s.handleDashboardStatsForMode(true))
@@ -514,6 +517,7 @@ func (s *Server) handleDashboardStatsForMode(isTest bool) http.HandlerFunc {
 			return
 		}
 		var workers any
+		testRunning := false
 		if isTest {
 			s.testMu.RLock()
 			workers = map[string]any{
@@ -522,6 +526,7 @@ func (s *Server) handleDashboardStatsForMode(isTest bool) http.HandlerFunc {
 				"io":     s.testWorkers.IO,
 				"paused": s.testPaused,
 			}
+			testRunning = s.testRunning
 			s.testMu.RUnlock()
 		} else {
 			c := s.sched.GetWorkerCounts()
@@ -539,6 +544,7 @@ func (s *Server) handleDashboardStatsForMode(isTest bool) http.HandlerFunc {
 			"total_saved_bytes":     savedBytes,
 			"total_completed_count": completedCount,
 			"workers":               workers,
+			"test_running":          testRunning,
 		})
 	}
 }
@@ -786,8 +792,25 @@ func (s *Server) handleTestModeRun(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	testCtx, testCancel := context.WithCancel(context.Background())
+	s.testMu.Lock()
+	if s.testCancel != nil {
+		s.testCancel()
+	}
+	s.testCancel = testCancel
+	s.testRunning = true
+	s.testMu.Unlock()
+
 	// Execute test jobs concurrently respecting siloed Test Mode worker counts & pause state.
 	go func() {
+		defer func() {
+			s.testMu.Lock()
+			s.testRunning = false
+			s.testCancel = nil
+			s.testMu.Unlock()
+			testCancel()
+		}()
+
 		var wg sync.WaitGroup
 		var activeMu sync.Mutex
 		activeCounts := map[db.WorkerType]int{}
@@ -799,6 +822,9 @@ func (s *Server) handleTestModeRun(w http.ResponseWriter, r *http.Request) {
 		}
 
 		for len(pending) > 0 {
+			if testCtx.Err() != nil {
+				break
+			}
 			s.testMu.RLock()
 			paused := s.testPaused
 			limits := s.testWorkers
@@ -812,6 +838,9 @@ func (s *Server) handleTestModeRun(w http.ResponseWriter, r *http.Request) {
 			dispatched := false
 			remaining := make([]queuedSample, 0, len(pending))
 			for _, item := range pending {
+				if testCtx.Err() != nil {
+					break
+				}
 				limit := limits.IO
 				switch item.job.WorkerType {
 				case db.WorkerGPU:
@@ -850,7 +879,7 @@ func (s *Server) handleTestModeRun(w http.ResponseWriter, r *http.Request) {
 					fmt.Fprintf(&logBuf, "[test-mode] job_id=%s signature=%s pipeline=%s\n", it.job.ID, it.cand.Signature.Key(), it.compiled.PipelineMode)
 					fmt.Fprintf(&logBuf, "[test-mode] command=%s\n", it.job.FFmpegCommand)
 
-					cmd := exec.CommandContext(context.Background(), "ffmpeg", it.compiled.Args...)
+					cmd := exec.CommandContext(testCtx, "ffmpeg", it.compiled.Args...)
 					var stdoutBuf, stderrBuf bytes.Buffer
 					cmd.Stdout = &stdoutBuf
 					cmd.Stderr = progress.NewStderrWriter(s.sched.Tracker, it.job.ID, it.cand.Probe.DurationSeconds(), &stderrBuf)
@@ -910,6 +939,23 @@ func (s *Server) handleTestModeRun(w http.ResponseWriter, r *http.Request) {
 		"selected_file_ids": selectedIDs,
 		"unique_signatures": uniqueCount,
 	})
+}
+
+func (s *Server) handleTestModeStop(w http.ResponseWriter, r *http.Request) {
+	s.testMu.Lock()
+	if s.testCancel != nil {
+		s.testCancel()
+		s.testCancel = nil
+	}
+	s.testRunning = false
+	s.testMu.Unlock()
+
+	stoppedCount, err := s.store.StopTestJobs()
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"stopped": true, "stopped_jobs": stoppedCount})
 }
 
 func (s *Server) handleTestModeClear(w http.ResponseWriter, r *http.Request) {

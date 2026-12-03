@@ -80,6 +80,7 @@ export interface DashboardStats {
   total_saved_bytes: number;
   total_completed_count: number;
   workers: WorkerCounts;
+  test_running?: boolean;
 }
 
 async function req<T>(url: string, init?: RequestInit): Promise<T> {
@@ -151,6 +152,7 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
+  stopTestMode: () => req<{ stopped: boolean; stopped_jobs: number }>('/api/test-mode/stop', { method: 'POST' }),
   clearTestJobs: () => req('/api/test-mode/clear', { method: 'POST' }),
   openTestOutput: (output_dir: string) =>
     req<{ opened: boolean; host_path: string }>('/api/test-mode/open-output', {

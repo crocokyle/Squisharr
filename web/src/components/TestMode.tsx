@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { FlaskConical, RefreshCw, Trash2, FolderOpen } from 'lucide-react';
+import { FlaskConical, RefreshCw, Trash2, FolderOpen, Square } from 'lucide-react';
 import { api, Library, TargetProfile } from '../api';
 import { Dashboard } from './Dashboard';
 import { ActiveJobsCard, JobTabsCard } from './JobsView';
@@ -38,6 +38,14 @@ export function TestMode({ onOpenHistory }: Props) {
     api.testModeSignatures(libraryId).then(setSigStats).catch(() => setSigStats(null));
   }, [libraryId]);
 
+  useEffect(() => {
+    api.dashboardStats('daily', 'test').then((s) => setRunning(Boolean(s.test_running))).catch(() => {});
+    const timer = setInterval(() => {
+      api.dashboardStats('daily', 'test').then((s) => setRunning(Boolean(s.test_running))).catch(() => {});
+    }, 1500);
+    return () => clearInterval(timer);
+  }, []);
+
   const runBatch = async (excludeIds: number[]) => {
     if (!libraryId || !outputDir) return;
     setRunning(true);
@@ -54,10 +62,16 @@ export function TestMode({ onOpenHistory }: Props) {
       setStatusMsg(`Queued ${res.queued} test jobs into isolated Test Mode queue.`);
       setRefreshKey((k) => k + 1);
     } catch (err) {
-      setErrMsg(err instanceof Error ? err.message : 'Test Mode failed');
-    } finally {
       setRunning(false);
+      setErrMsg(err instanceof Error ? err.message : 'Test Mode failed');
     }
+  };
+
+  const handleStop = async () => {
+    const res = await api.stopTestMode();
+    setRunning(false);
+    setStatusMsg(`Stopped Test Mode (${res.stopped_jobs} jobs stopped).`);
+    setRefreshKey((k) => k + 1);
   };
 
   const handleClear = async () => {
@@ -125,15 +139,23 @@ export function TestMode({ onOpenHistory }: Props) {
 
         <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap gap-3">
-            <button
-              disabled={running || !libraryId}
-              onClick={() => runBatch([])}
-              className="inline-flex items-center gap-2 rounded-lg bg-sky-500 px-4 py-2 text-sm font-medium text-black hover:bg-sky-400 disabled:opacity-50"
-            >
-              <FlaskConical className="h-4 w-4" />
-              {running ? 'Queueing...' : 'Test Profile'}
-            </button>
-            {seenIds.length > 0 && (
+            {running ? (
+              <button
+                onClick={handleStop}
+                className="inline-flex items-center gap-2 rounded-lg bg-rose-600 px-4 py-2 text-sm font-semibold text-white hover:bg-rose-500"
+              >
+                <Square className="h-4 w-4 fill-current" /> Stop Test
+              </button>
+            ) : (
+              <button
+                disabled={!libraryId}
+                onClick={() => runBatch([])}
+                className="inline-flex items-center gap-2 rounded-lg bg-sky-500 px-4 py-2 text-sm font-medium text-black hover:bg-sky-400 disabled:opacity-50"
+              >
+                <FlaskConical className="h-4 w-4" /> Test Profile
+              </button>
+            )}
+            {seenIds.length > 0 && !running && (
               <button
                 disabled={running}
                 onClick={() => runBatch(seenIds)}
