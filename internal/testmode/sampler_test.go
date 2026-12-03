@@ -27,6 +27,11 @@ func TestSelectDiverseSamplesAndReroll(t *testing.T) {
 		{ID: 4, Path: "/m/c1.avi", FFprobeJSON: makeProbeJSON("mpeg4", 480, "mp3")},
 	}
 
+	uniqueCount, probedCount := CountUniqueSignatures(files)
+	if uniqueCount != 3 || probedCount != 4 {
+		t.Fatalf("expected 3 unique signatures across 4 files, got unique=%d probed=%d", uniqueCount, probedCount)
+	}
+
 	// Should automatically pick 1 file from each of the 3 unique signature clusters.
 	sel := SelectOnePerSignature(files, nil)
 	if len(sel) != 3 {

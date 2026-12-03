@@ -10,6 +10,7 @@ export function TestMode() {
   const [outputDir, setOutputDir] = useState<string>('/cache/test-output');
   const [seenIds, setSeenIds] = useState<number[]>([]);
   const [samples, setSamples] = useState<TestSampleResult[]>([]);
+  const [sigStats, setSigStats] = useState<{ unique_signatures: number; probed_files: number } | null>(null);
   const [running, setRunning] = useState(false);
   const [errMsg, setErrMsg] = useState('');
 
@@ -21,6 +22,14 @@ export function TestMode() {
       if (p.length > 0) setProfileId(p[0].id);
     });
   }, []);
+
+  useEffect(() => {
+    if (!libraryId) {
+      setSigStats(null);
+      return;
+    }
+    api.testModeSignatures(libraryId).then(setSigStats).catch(() => setSigStats(null));
+  }, [libraryId]);
 
   const runBatch = async (excludeIds: number[]) => {
     if (!libraryId || !outputDir) return;
@@ -45,10 +54,22 @@ export function TestMode() {
   return (
     <div className="space-y-6">
       <div className="rounded-xl border border-neutral-800/80 bg-neutral-950 p-5">
-        <h2 className="text-base font-semibold text-white">Smart Diverse Sampling (Test Mode)</h2>
-        <p className="mt-1 text-xs text-neutral-400">
-          Scans the selected library for unique feature signatures (container, codec, resolution, HDR, audio, subtitle) and automatically tests one file per unique signature into a custom folder without touching originals.
-        </p>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="text-base font-semibold text-white">Smart Diverse Sampling (Test Mode)</h2>
+            <p className="mt-1 text-xs text-neutral-400">
+              Scans the selected library for unique feature signatures (container, codec, resolution, HDR, audio, subtitle) and automatically tests one file per unique signature into a custom folder without touching originals.
+            </p>
+          </div>
+          {sigStats && (
+            <div className="rounded-lg border border-sky-500/30 bg-sky-500/10 px-3 py-2 text-right">
+              <div className="text-lg font-bold text-sky-300">{sigStats.unique_signatures}</div>
+              <div className="text-[11px] text-neutral-400">
+                Unique Signatures ({sigStats.probed_files} probed files)
+              </div>
+            </div>
+          )}
+        </div>
 
         <div className="mt-4 grid gap-3 sm:grid-cols-3">
           <label className="text-xs text-neutral-300">

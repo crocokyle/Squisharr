@@ -102,6 +102,23 @@ type Candidate struct {
 	Signature FeatureSignature
 }
 
+// CountUniqueSignatures returns the number of unique FeatureSignatures and total probed files.
+func CountUniqueSignatures(files []db.MediaFile) (uniqueCount int, probedCount int) {
+	seen := make(map[string]bool)
+	for _, mf := range files {
+		if mf.FFprobeJSON == "" {
+			continue
+		}
+		var pr scanner.ProbeResult
+		if err := json.Unmarshal([]byte(mf.FFprobeJSON), &pr); err != nil {
+			continue
+		}
+		probedCount++
+		seen[ComputeSignature(mf.Path, &pr).Key()] = true
+	}
+	return len(seen), probedCount
+}
+
 // SelectOnePerSignature groups files by unique FeatureSignature and picks one file
 // for each unique signature (ordered by farthest-point diversity), skipping any file ID in excludeIDs.
 func SelectOnePerSignature(files []db.MediaFile, excludeIDs []int64) []Candidate {

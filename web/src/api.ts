@@ -115,13 +115,17 @@ export const api = {
   updateLibrary: (lib: Library) =>
     req<Library>(`/api/libraries/${lib.id}`, { method: 'PUT', body: JSON.stringify(lib) }),
   scanLibrary: (id: number) => req(`/api/libraries/${id}/scan`, { method: 'POST' }),
+  testModeSignatures: (libraryId: number) =>
+    req<{ library_id: number; unique_signatures: number; probed_files: number }>(
+      `/api/test-mode/signatures?library_id=${libraryId}`,
+    ),
   runTestMode: (payload: {
     library_id: number;
     profile_id: number;
     output_dir: string;
     exclude_file_ids: number[];
   }) =>
-    req<{ samples: TestSampleResult[]; selected_file_ids: number[] }>('/api/test-mode/run', {
+    req<{ samples: TestSampleResult[]; selected_file_ids: number[]; unique_signatures: number }>('/api/test-mode/run', {
       method: 'POST',
       body: JSON.stringify(payload),
     }),

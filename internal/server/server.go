@@ -105,6 +105,7 @@ func (s *Server) Handler() http.Handler {
 
 	api.HandleFunc("GET /api/settings", s.handleGetSettings)
 	api.HandleFunc("PUT /api/settings", s.handleUpdateSettings)
+	api.HandleFunc("GET /api/test-mode/signatures", s.handleTestModeSignatures)
 	api.HandleFunc("POST /api/test-mode/run", s.handleTestModeRun)
 	api.HandleFunc("GET /api/nodes", s.handleListNodes)
 	api.HandleFunc("POST /api/nodes/pairing-token", s.handlePairingToken)
@@ -517,6 +518,25 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 	s.handleGetSettings(w, r)
 }
 
+func (s *Server) handleTestModeSignatures(w http.ResponseWriter, r *http.Request) {
+	libID, err := strconv.ParseInt(r.URL.Query().Get("library_id"), 10, 64)
+	if err != nil || libID <= 0 {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "valid library_id required"})
+		return
+	}
+	files, err := s.store.ListMediaFilesByLibrary(libID)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	uniqueCount, probedCount := testmode.CountUniqueSignatures(files)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"library_id":        libID,
+		"unique_signatures": uniqueCount,
+		"probed_files":      probedCount,
+	})
+}
+
 func (s *Server) handleTestModeRun(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		LibraryID      int64   `json:"library_id"`
@@ -552,9 +572,10 @@ func (s *Server) handleTestModeRun(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
 	}
+	uniqueCount, _ := testmode.CountUniqueSignatures(files)
 	candidates := testmode.SelectOnePerSignature(files, req.ExcludeFileIDs)
 	if len(candidates) == 0 {
-		writeJSON(w, http.StatusOK, map[string]any{"samples": []any{}, "selected_file_ids": []int64{}})
+		writeJSON(w, http.StatusOK, map[string]any{"samples": []any{}, "selected_file_ids": []int64{}, "unique_signatures": uniqueCount})
 		return
 	}
 	results, err := testmode.RunSamples(r.Context(), candidates, spec, s.encoder, "ffmpeg", req.OutputDir)
@@ -569,6 +590,7 @@ func (s *Server) handleTestModeRun(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"samples":           results,
 		"selected_file_ids": selectedIDs,
+		"unique_signatures": uniqueCount,
 	})
 }
 
