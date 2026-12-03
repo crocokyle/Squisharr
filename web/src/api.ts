@@ -130,7 +130,8 @@ export const api = {
     }),
   cancelJob: (id: string) => req(`/api/jobs/${id}/cancel`, { method: 'POST' }),
   ignoreJob: (id: string) => req(`/api/jobs/${id}/ignore`, { method: 'POST' }),
-  fileHistory: (fileId: number) => req<Job[]>(`/api/files/${fileId}/history`),
+  fileHistory: (fileId: number, mode: 'live' | 'test' = 'live') =>
+    req<Job[]>(`/api/files/${fileId}/history?is_test=${mode === 'test'}`),
   jobLog: (jobId: string) => req<{ job_id: string; log: string }>(`/api/jobs/${jobId}/log`),
   listProfiles: () => req<TargetProfile[]>('/api/profiles'),
   createProfile: (name: string, config_json: string) =>

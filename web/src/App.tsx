@@ -29,7 +29,7 @@ export default function App() {
   const [authErr, setAuthErr] = useState('');
 
   const [tab, setTab] = useState<NavTab>(() => tabFromPath(window.location.pathname));
-  const [historyTarget, setHistoryTarget] = useState<{ id: number; path: string } | null>(null);
+  const [historyTarget, setHistoryTarget] = useState<{ id: number; path: string; mode: 'live' | 'test' } | null>(null);
   const [workersPaused, setWorkersPaused] = useState<boolean>(false);
 
   const navigate = (next: NavTab) => {
@@ -107,7 +107,8 @@ export default function App() {
     { id: 'test', label: 'Test Mode', icon: FlaskConical },
   ];
 
-  const openHistory = (id: number, path: string) => setHistoryTarget({ id, path });
+  const openHistory = (id: number, path: string, mode: 'live' | 'test' = 'live') =>
+    setHistoryTarget({ id, path, mode });
 
   return (
     <div className="min-h-screen bg-black text-neutral-100">
@@ -160,17 +161,18 @@ export default function App() {
         {tab === 'dashboard' && (
           <div className="space-y-6">
             <Dashboard />
-            <ActiveJobsCard onOpenHistory={openHistory} />
-            <JobTabsCard onOpenHistory={openHistory} />
+            <ActiveJobsCard onOpenHistory={(id, path) => openHistory(id, path, 'live')} />
+            <JobTabsCard onOpenHistory={(id, path) => openHistory(id, path, 'live')} />
           </div>
         )}
         {tab === 'setup' && <SetupWizard />}
-        {tab === 'test' && <TestMode onOpenHistory={openHistory} />}
+        {tab === 'test' && <TestMode onOpenHistory={(id, path) => openHistory(id, path, 'test')} />}
       </main>
 
       <HistoryDrawer
         fileId={historyTarget?.id ?? null}
         filePath={historyTarget?.path ?? ''}
+        mode={historyTarget?.mode ?? 'live'}
         onClose={() => setHistoryTarget(null)}
       />
     </div>

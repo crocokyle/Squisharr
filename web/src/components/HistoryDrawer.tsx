@@ -5,10 +5,11 @@ import { api, formatBytes, Job } from '../api';
 interface Props {
   fileId: number | null;
   filePath: string;
+  mode?: 'live' | 'test';
   onClose: () => void;
 }
 
-export function HistoryDrawer({ fileId, filePath, onClose }: Props) {
+export function HistoryDrawer({ fileId, filePath, mode = 'live', onClose }: Props) {
   const [jobs, setJobs] = useState<Job[]>([]);
   const [loading, setLoading] = useState(false);
   const [expandedLogId, setExpandedLogId] = useState<string | null>(null);
@@ -17,10 +18,10 @@ export function HistoryDrawer({ fileId, filePath, onClose }: Props) {
   useEffect(() => {
     if (fileId === null) return;
     setLoading(true);
-    api.fileHistory(fileId)
+    api.fileHistory(fileId, mode)
       .then(setJobs)
       .finally(() => setLoading(false));
-  }, [fileId]);
+  }, [fileId, mode]);
 
   if (fileId === null) return null;
 
@@ -45,7 +46,9 @@ export function HistoryDrawer({ fileId, filePath, onClose }: Props) {
       <div className="flex h-full w-full max-w-2xl flex-col border-l border-neutral-800 bg-black shadow-2xl">
         <div className="flex items-center justify-between border-b border-neutral-800 px-6 py-4">
           <div className="min-w-0">
-            <h2 className="text-lg font-semibold text-white">File Job History</h2>
+            <h2 className="text-lg font-semibold text-white">
+              {mode === 'test' ? 'Test Mode File Job History' : 'File Job History'}
+            </h2>
             <p className="truncate text-xs text-slate-400" title={filePath}>{filePath}</p>
           </div>
           <button onClick={onClose} className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-800 hover:text-white">

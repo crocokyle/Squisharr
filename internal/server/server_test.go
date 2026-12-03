@@ -104,4 +104,28 @@ func TestOptionalAuthAndFailuresStatusColumn(t *testing.T) {
 	if len(active) != 0 {
 		t.Fatalf("expected 0 active test jobs after cancel, got %+v", active)
 	}
+
+	// Verify /api/files/{id}/history silos live vs test jobs via is_test query param.
+	liveHistReq := httptest.NewRequest(http.MethodGet, "/api/files/1/history?is_test=false", nil)
+	liveHistReq.AddCookie(cookies[0])
+	liveHistRec := httptest.NewRecorder()
+	handler.ServeHTTP(liveHistRec, liveHistReq)
+	if liveHistRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on live history, got %d", liveHistRec.Code)
+	}
+	var liveHist []db.Job
+	_ = json.Unmarshal(liveHistRec.Body.Bytes(), &liveHist)
+	if len(liveHist) != 1 || liveHist[0].ID != "fail-1" {
+		t.Fatalf("expected only live job fail-1 in live history, got %+v", liveHist)
+	}
+
+	testHistReq := httptest.NewRequest(http.MethodGet, "/api/files/1/history?is_test=true", nil)
+	testHistReq.AddCookie(cookies[0])
+	testHistRec := httptest.NewRecorder()
+	handler.ServeHTTP(testHistRec, testHistReq)
+	var testHist []db.Job
+	_ = json.Unmarshal(testHistRec.Body.Bytes(), &testHist)
+	if len(testHist) != 1 || testHist[0].ID != "run-1" {
+		t.Fatalf("expected only test job run-1 in test history, got %+v", testHist)
+	}
 }

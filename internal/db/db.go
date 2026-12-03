@@ -463,6 +463,23 @@ func (d *DB) ListJobsForFile(fileID int64) ([]Job, error) {
 	return scanJobs(rows)
 }
 
+// ListJobsForFileByMode returns chronological Job History (newest first) isolated by is_test.
+func (d *DB) ListJobsForFileByMode(fileID int64, isTest bool) ([]Job, error) {
+	rows, err := d.sql.Query(
+		`SELECT id, file_id, library_id, is_test, node_id, worker_type, profile_version,
+			task_diff_json, ffmpeg_command, status, exit_code, error_summary,
+			original_size_bytes, output_size_bytes, verification_json, log_path, log_size_bytes,
+			queued_at, started_at, finished_at, duration_ms
+		FROM jobs WHERE file_id = ? AND is_test = ? ORDER BY queued_at DESC, rowid DESC`,
+		fileID, boolToInt(isTest),
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return scanJobs(rows)
+}
+
 // ListJobsByStatus returns non-test jobs matching status.
 func (d *DB) ListJobsByStatus(status JobStatus, limit int) ([]Job, error) {
 	if limit <= 0 {

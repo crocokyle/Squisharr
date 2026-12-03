@@ -655,7 +655,8 @@ func (s *Server) handleFileHistory(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid file id"})
 		return
 	}
-	jobs, err := s.store.ListJobsForFile(fileID)
+	isTest := r.URL.Query().Get("is_test") == "true"
+	jobs, err := s.store.ListJobsForFileByMode(fileID, isTest)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
