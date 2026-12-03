@@ -24,7 +24,7 @@ export function Dashboard() {
     load();
   }, [granularity]);
 
-  const adjustWorker = async (key: keyof WorkerCounts, delta: number) => {
+  const adjustWorker = async (key: 'gpu' | 'cpu' | 'io', delta: number) => {
     if (!stats) return;
     const next: WorkerCounts = {
       ...stats.workers,

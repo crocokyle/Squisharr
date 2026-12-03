@@ -97,6 +97,7 @@ func (s *Server) Handler() http.Handler {
 
 	api.HandleFunc("GET /api/workers", s.handleGetWorkers)
 	api.HandleFunc("PUT /api/workers", s.handleSetWorkers)
+	api.HandleFunc("POST /api/workers/paused", s.handleSetWorkersPaused)
 	api.HandleFunc("GET /api/dashboard/stats", s.handleDashboardStats)
 
 	api.HandleFunc("GET /api/jobs/queue", s.handleJobsByStatus(db.JobStatusQueued, false))
@@ -398,7 +399,13 @@ func (s *Server) handleScanLibrary(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleGetWorkers(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, s.sched.GetWorkerCounts())
+	c := s.sched.GetWorkerCounts()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"gpu":    c.GPU,
+		"cpu":    c.CPU,
+		"io":     c.IO,
+		"paused": s.sched.IsPaused(),
+	})
 }
 
 func (s *Server) handleSetWorkers(w http.ResponseWriter, r *http.Request) {
@@ -408,7 +415,19 @@ func (s *Server) handleSetWorkers(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.sched.SetWorkerCounts(counts)
-	writeJSON(w, http.StatusOK, s.sched.GetWorkerCounts())
+	s.handleGetWorkers(w, r)
+}
+
+func (s *Server) handleSetWorkersPaused(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Paused bool `json:"paused"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json"})
+		return
+	}
+	s.sched.SetPaused(req.Paused)
+	s.handleGetWorkers(w, r)
 }
 
 func (s *Server) handleDashboardStats(w http.ResponseWriter, r *http.Request) {

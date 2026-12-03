@@ -39,6 +39,7 @@ type Scheduler struct {
 
 	mu     sync.RWMutex
 	counts WorkerCounts
+	paused bool
 }
 
 // New creates a new Scheduler with default Easy Does It / Lookahead worker counts.
@@ -84,6 +85,20 @@ func (s *Scheduler) GetWorkerCounts() WorkerCounts {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return s.counts
+}
+
+// SetPaused pauses or resumes dispatching queued jobs without altering configured worker counts.
+func (s *Scheduler) SetPaused(paused bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.paused = paused
+}
+
+// IsPaused returns true when worker dispatching is paused.
+func (s *Scheduler) IsPaused() bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.paused
 }
 
 // RecoverOnStartup marks interrupted running jobs as failed and purges orphaned cache temp files.
@@ -256,6 +271,9 @@ func (s *Scheduler) Start(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
+			if s.IsPaused() {
+				continue
+			}
 			queued, err := s.store.ListJobsByStatus(db.JobStatusQueued, 50)
 			if err != nil || len(queued) == 0 {
 				continue

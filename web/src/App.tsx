@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Activity, Sliders, LogOut, Lock, FlaskConical } from 'lucide-react';
+import { Activity, Sliders, LogOut, Lock, FlaskConical, Pause, Play } from 'lucide-react';
 import { api, AuthStatus } from './api';
 import { Dashboard } from './components/Dashboard';
 import { ActiveJobsCard, JobTabsCard } from './components/JobsView';
@@ -17,6 +17,7 @@ export default function App() {
 
   const [tab, setTab] = useState<NavTab>('dashboard');
   const [historyTarget, setHistoryTarget] = useState<{ id: number; path: string } | null>(null);
+  const [workersPaused, setWorkersPaused] = useState<boolean>(false);
 
   const checkAuth = () => {
     api.authStatus().then(setAuth).catch(() => {});
@@ -24,7 +25,13 @@ export default function App() {
 
   useEffect(() => {
     checkAuth();
+    api.getWorkers().then((w) => setWorkersPaused(Boolean(w.paused))).catch(() => {});
   }, []);
+
+  const togglePauseAll = async () => {
+    const res = await api.setWorkersPaused(!workersPaused);
+    setWorkersPaused(Boolean(res.paused));
+  };
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -88,6 +95,25 @@ export default function App() {
               <p className="text-[11px] text-neutral-400">Declarative Media Transcoder</p>
             </div>
           </div>
+
+          <button
+            onClick={togglePauseAll}
+            className={`inline-flex items-center gap-2 rounded-xl px-5 py-2.5 text-sm font-semibold shadow-lg transition-all ${
+              workersPaused
+                ? 'border border-emerald-500/50 bg-emerald-500 text-black hover:bg-emerald-400'
+                : 'border border-amber-500/40 bg-amber-500/15 text-amber-300 hover:bg-amber-500/25'
+            }`}
+          >
+            {workersPaused ? (
+              <>
+                <Play className="h-4 w-4 fill-current" /> Resume All Workers
+              </>
+            ) : (
+              <>
+                <Pause className="h-4 w-4 fill-current" /> Pause All Workers
+              </>
+            )}
+          </button>
 
           <nav className="flex flex-wrap items-center gap-1">
             {navItems.map(({ id, label, icon: Icon }) => (

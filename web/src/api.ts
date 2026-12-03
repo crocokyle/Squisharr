@@ -8,6 +8,7 @@ export interface WorkerCounts {
   gpu: number;
   cpu: number;
   io: number;
+  paused?: boolean;
 }
 
 export interface Job {
@@ -98,8 +99,11 @@ export const api = {
   logout: () => req('/api/auth/logout', { method: 'POST' }),
   dashboardStats: (granularity: string) =>
     req<DashboardStats>(`/api/dashboard/stats?granularity=${encodeURIComponent(granularity)}`),
+  getWorkers: () => req<WorkerCounts>('/api/workers'),
   setWorkers: (counts: WorkerCounts) =>
     req<WorkerCounts>('/api/workers', { method: 'PUT', body: JSON.stringify(counts) }),
+  setWorkersPaused: (paused: boolean) =>
+    req<WorkerCounts>('/api/workers/paused', { method: 'POST', body: JSON.stringify({ paused }) }),
   jobsByTab: (tab: 'queue' | 'active' | 'success' | 'failures', mode: 'live' | 'test' = 'live') =>
     req<EnrichedJob[]>(mode === 'test' ? `/api/test-mode/jobs/${tab}` : `/api/jobs/${tab}`),
   retryJob: (id: string) => req(`/api/jobs/${id}/retry`, { method: 'POST' }),
