@@ -322,3 +322,18 @@ func TestAutomaticNodeUpdateAndDisable(t *testing.T) {
 		t.Fatalf("expected no automatic update when auto_update=false, got %+v", hbManual)
 	}
 }
+
+func TestListNodesDeterministicOrder(t *testing.T) {
+	hub := NewHub(t.TempDir(), nil)
+	for _, id := range []string{"z-node", "a-node", "m-node"} {
+		_, _ = hub.RegisterNode(context.Background(), &RegisterRequest{
+			NodeID: id, Hostname: id, Version: version.Version, CPUCores: 4,
+		})
+	}
+	for iter := 0; iter < 20; iter++ {
+		nodes := hub.ListNodes()
+		if len(nodes) != 3 || nodes[0].NodeID != "a-node" || nodes[1].NodeID != "m-node" || nodes[2].NodeID != "z-node" {
+			t.Fatalf("expected deterministic order [a-node m-node z-node], got %+v", nodes)
+		}
+	}
+}

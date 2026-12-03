@@ -8,6 +8,8 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -349,6 +351,21 @@ func (h *Hub) ListNodes() []RemoteNode {
 			out = append(out, cp)
 		}
 	}
+	sort.Slice(out, func(i, j int) bool {
+		ni := out[i].Hostname
+		if ni == "" {
+			ni = out[i].NodeID
+		}
+		nj := out[j].Hostname
+		if nj == "" {
+			nj = out[j].NodeID
+		}
+		li, lj := strings.ToLower(ni), strings.ToLower(nj)
+		if li != lj {
+			return li < lj
+		}
+		return out[i].NodeID < out[j].NodeID
+	})
 	return out
 }
 
