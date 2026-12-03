@@ -273,6 +273,7 @@ export interface RemoteNode {
   cpu_cores: number;
   has_nvenc: boolean;
   nvenc_codecs?: string[];
+  capabilities?: string[];
   cache_dir?: string;
   cache_input?: boolean;
   cache_free_bytes: number;

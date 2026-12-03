@@ -213,12 +213,12 @@ export function DownloadsView() {
                       </td>
                       <td className="px-4 py-2.5">
                         <div className="flex flex-wrap items-center gap-2 text-neutral-300">
-                          <span className="inline-flex items-center gap-1">
-                            <Cpu className="h-3 w-3 text-neutral-400" /> {n.cpu_cores} cores
+                          <span className="inline-flex items-center gap-1 rounded bg-amber-500/15 px-1.5 py-0.5 text-[11px] text-amber-300">
+                            <Cpu className="h-3 w-3" /> CPU ({n.cpu_cores})
                           </span>
-                          {n.has_nvenc && (
-                            <span className="inline-flex items-center gap-1 rounded bg-sky-500/15 px-1.5 py-0.5 text-[11px] text-sky-300">
-                              <Zap className="h-3 w-3" /> NVENC
+                          {(n.capabilities ? n.capabilities.includes('gpu') : n.has_nvenc) && (
+                            <span className="inline-flex items-center gap-1 rounded bg-emerald-500/15 px-1.5 py-0.5 text-[11px] text-emerald-300">
+                              <Zap className="h-3 w-3" /> GPU
                             </span>
                           )}
                         </div>

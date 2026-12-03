@@ -1414,6 +1414,12 @@ func (s *Server) localNodeDisplayName() string {
 func (s *Server) handleListNodes(w http.ResponseWriter, r *http.Request) {
 	counts := s.sched.GetWorkerCounts()
 	allowCPU, allowGPU := s.sched.GetLocalOverflow()
+	hasNVENC := s.encoder != nil && s.encoder.Name() == "nvenc"
+	gpuWorkers := counts.GPU
+	if !hasNVENC {
+		gpuWorkers = 0
+		allowGPU = false
+	}
 	localNode := nodegrpc.RemoteNode{
 		NodeID:         "local",
 		Hostname:       s.localNodeDisplayName(),
@@ -1425,13 +1431,14 @@ func (s *Server) handleListNodes(w http.ResponseWriter, r *http.Request) {
 		AllowGPUForCPU: allowGPU,
 		IsLocal:        true,
 		CPUCores:     runtime.NumCPU(),
-		HasNVENC:   s.encoder != nil && s.encoder.Name() == "nvenc",
-		CacheDir:   s.sched.GetCacheDir(),
-		CacheInput: s.sched.GetCacheInput(),
-		Online:     true,
-		Paused:   s.sched.IsPaused(),
+		HasNVENC:     hasNVENC,
+		Capabilities: nodegrpc.NodeCapabilities(hasNVENC),
+		CacheDir:     s.sched.GetCacheDir(),
+		CacheInput:   s.sched.GetCacheInput(),
+		Online:       true,
+		Paused:       s.sched.IsPaused(),
 		Workers: nodegrpc.NodeWorkers{
-			GPU: counts.GPU,
+			GPU: gpuWorkers,
 			CPU: counts.CPU,
 			IO:  counts.IO,
 		},
@@ -1518,6 +1525,9 @@ func (s *Server) handleSetNodeWorkers(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if id == "local" {
+		if s.encoder == nil || s.encoder.Name() != "nvenc" {
+			req.GPU = 0
+		}
 		s.sched.SetWorkerCounts(scheduler.WorkerCounts{GPU: req.GPU, CPU: req.CPU, IO: req.IO})
 		writeJSON(w, http.StatusOK, s.sched.GetWorkerCounts())
 		return
@@ -1753,6 +1763,9 @@ func (s *Server) handleSetNodeOverflow(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if id == "local" {
+		if s.encoder == nil || s.encoder.Name() != "nvenc" {
+			req.AllowGPUForCPU = false
+		}
 		s.sched.SetLocalOverflow(req.AllowCPUForGPU, req.AllowGPUForCPU)
 		if s.store != nil {
 			bStr := func(b bool) string {

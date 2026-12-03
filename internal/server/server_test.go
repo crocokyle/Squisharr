@@ -717,8 +717,21 @@ func TestNodeVersioningAndPushUpdateAPI(t *testing.T) {
 		t.Fatalf("expected 200 updating remote overflow, got %d: %s", recOvRemote.Code, recOvRemote.Body.String())
 	}
 	nodeSnap, _ = hub.GetNode("old-node")
-	if !nodeSnap.AllowCPUForGPU || !nodeSnap.AllowGPUForCPU {
-		t.Fatalf("expected old-node overflow (true, true), got %+v", nodeSnap)
+	if !nodeSnap.AllowCPUForGPU || nodeSnap.AllowGPUForCPU {
+		t.Fatalf("expected old-node overflow (true, false for CPU-only node), got %+v", nodeSnap)
+	}
+	if len(nodeSnap.Capabilities) != 1 || nodeSnap.Capabilities[0] != "cpu" {
+		t.Fatalf("expected CPU-only capabilities [cpu], got %+v", nodeSnap.Capabilities)
+	}
+	// Attempting to set GPU workers on a CPU-only node should clamp GPU to 0.
+	recW := httptest.NewRecorder()
+	handler.ServeHTTP(recW, httptest.NewRequest(http.MethodPut, "/api/nodes/old-node/workers", bytes.NewReader([]byte(`{"gpu":2,"cpu":3,"io":1}`))))
+	if recW.Code != http.StatusOK {
+		t.Fatalf("expected 200 setting workers, got %d", recW.Code)
+	}
+	nodeSnap, _ = hub.GetNode("old-node")
+	if nodeSnap.Workers.GPU != 0 || nodeSnap.Workers.CPU != 3 {
+		t.Fatalf("expected CPU-only node GPU workers clamped to 0, got %+v", nodeSnap.Workers)
 	}
 
 	// Download update binary from public node-update endpoint.

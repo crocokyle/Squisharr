@@ -635,4 +635,49 @@ test.describe('Squisharr Web UI', () => {
 
     expect(errors).toEqual([]);
   });
+
+  test('CPU-only node shows CPU badge only and disables GPU worker box and GPU overflow setting', async ({ page }) => {
+    const errors = trackErrors(page);
+
+    await page.route('**/api/nodes', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify([
+          {
+            node_id: 'cpu-only',
+            hostname: 'cachyos-crunktop',
+            version: '0.2.0',
+            incompatible: false,
+            is_local: false,
+            cpu_cores: 16,
+            has_nvenc: false,
+            capabilities: ['cpu'],
+            cache_dir: '/tmp/cache',
+            cache_free_bytes: 1024 ** 3,
+            online: true,
+            paused: false,
+            workers: { gpu: 0, cpu: 2, io: 1 },
+            last_heartbeat: new Date().toISOString(),
+            network_mbps: 0,
+          },
+        ]),
+      });
+    });
+
+    await page.goto('/');
+    await expect(page.getByText('cachyos-crunktop').first()).toBeVisible();
+    await expect(page.getByText('NVENC')).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Increase cpu-only GPU' })).toBeDisabled();
+    await expect(page.getByRole('button', { name: 'Decrease cpu-only GPU' })).toBeDisabled();
+    await expect(page.getByRole('button', { name: 'Increase cpu-only CPU' })).toBeEnabled();
+
+    await page.getByLabel('Settings for cachyos-crunktop').click();
+    const dialog = page.getByRole('dialog', { name: 'Node Settings' });
+    await expect(dialog.getByLabel('Allow GPU workers to fill in for CPU tasks when idle')).toBeDisabled();
+    await expect(dialog.getByLabel('Allow CPU workers to fill in for GPU tasks when idle')).toBeEnabled();
+    await dialog.getByRole('button', { name: 'Close Node Settings' }).click();
+
+    expect(errors).toEqual([]);
+  });
 });

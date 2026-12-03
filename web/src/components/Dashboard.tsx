@@ -93,7 +93,7 @@ export function Dashboard({ mode = 'live', refreshKey = 0, onStats, onNodesChang
     setRunOnStartupDraft(Boolean(node.run_on_startup));
     setRunModeDraft(node.run_mode === 'tray' ? 'tray' : 'windowed');
     setAllowCPUForGPUDraft(Boolean(node.allow_cpu_for_gpu));
-    setAllowGPUForCPUDraft(Boolean(node.allow_gpu_for_cpu));
+    setAllowGPUForCPUDraft((node.capabilities ? node.capabilities.includes('gpu') : node.has_nvenc) && Boolean(node.allow_gpu_for_cpu));
     setSettingsErr('');
     setUpdateStatus('');
   };
@@ -281,9 +281,16 @@ export function Dashboard({ mode = 'live', refreshKey = 0, onStats, onNodesChang
                         </span>
                       )}
                     </div>
-                    <div className="mt-0.5 flex items-center gap-2 text-[11px] text-neutral-400">
+                    <div className="mt-0.5 flex flex-wrap items-center gap-2 text-[11px] text-neutral-400">
                       <span>{node.cpu_cores} CPU cores</span>
-                      {node.has_nvenc && <span className="text-emerald-400">NVENC</span>}
+                      <span className="inline-flex items-center gap-1 rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-300">
+                        <Cpu className="h-2.5 w-2.5" /> CPU
+                      </span>
+                      {(node.capabilities ? node.capabilities.includes('gpu') : node.has_nvenc) && (
+                        <span className="inline-flex items-center gap-1 rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-medium text-emerald-300">
+                          <Zap className="h-2.5 w-2.5" /> GPU
+                        </span>
+                      )}
                       <span>· {node.paused ? 'Paused' : 'Running'}</span>
                     </div>
                   </div>
@@ -295,29 +302,43 @@ export function Dashboard({ mode = 'live', refreshKey = 0, onStats, onNodesChang
                     { key: 'gpu', label: 'GPU', icon: Zap, color: 'text-emerald-400' },
                     { key: 'cpu', label: 'CPU', icon: Cpu, color: 'text-amber-400' },
                     { key: 'io', label: 'I/O', icon: HardDrive, color: 'text-sky-400' },
-                  ] as const).map(({ key, label, icon: Icon, color }) => (
-                    <div key={key} className="flex items-center gap-1.5 rounded-lg border border-neutral-800 bg-black px-2.5 py-1">
-                      <Icon className={`h-3.5 w-3.5 ${color}`} />
-                      <span className="text-[11px] font-medium text-neutral-400 mr-1">{label}</span>
-                      <button
-                        onClick={() => adjustNodeWorker(node, key, -1)}
-                        aria-label={`Decrease ${node.node_id} ${label}`}
-                        className="rounded p-0.5 text-neutral-400 hover:bg-neutral-900 hover:text-white"
+                  ] as const).map(({ key, label, icon: Icon, color }) => {
+                    const hasGPU = node.capabilities ? node.capabilities.includes('gpu') : node.has_nvenc;
+                    const disabled = key === 'gpu' && !hasGPU;
+                    return (
+                      <div
+                        key={key}
+                        title={disabled ? 'No compatible GPU detected on this node' : undefined}
+                        className={`flex items-center gap-1.5 rounded-lg border border-neutral-800 bg-black px-2.5 py-1 ${
+                          disabled ? 'opacity-40 cursor-not-allowed' : ''
+                        }`}
                       >
-                        <Minus className="h-3 w-3" />
-                      </button>
-                      <span className="w-5 text-center font-mono text-xs font-semibold text-white">
-                        {node.workers?.[key] ?? 0}
-                      </span>
-                      <button
-                        onClick={() => adjustNodeWorker(node, key, 1)}
-                        aria-label={`Increase ${node.node_id} ${label}`}
-                        className="rounded p-0.5 text-neutral-400 hover:bg-neutral-900 hover:text-white"
-                      >
-                        <Plus className="h-3 w-3" />
-                      </button>
-                    </div>
-                  ))}
+                        <Icon className={`h-3.5 w-3.5 ${color}`} />
+                        <span className="text-[11px] font-medium text-neutral-400 mr-1">{label}</span>
+                        <button
+                          type="button"
+                          disabled={disabled}
+                          onClick={() => adjustNodeWorker(node, key, -1)}
+                          aria-label={`Decrease ${node.node_id} ${label}`}
+                          className="rounded p-0.5 text-neutral-400 hover:bg-neutral-900 hover:text-white disabled:pointer-events-none"
+                        >
+                          <Minus className="h-3 w-3" />
+                        </button>
+                        <span className="w-5 text-center font-mono text-xs font-semibold text-white">
+                          {disabled ? 0 : (node.workers?.[key] ?? 0)}
+                        </span>
+                        <button
+                          type="button"
+                          disabled={disabled}
+                          onClick={() => adjustNodeWorker(node, key, 1)}
+                          aria-label={`Increase ${node.node_id} ${label}`}
+                          className="rounded p-0.5 text-neutral-400 hover:bg-neutral-900 hover:text-white disabled:pointer-events-none"
+                        >
+                          <Plus className="h-3 w-3" />
+                        </button>
+                      </div>
+                    );
+                  })}
 
                   <RunPauseControl compact paused={node.paused} onSetPaused={(p) => setNodePaused(node, p)} />
                   <button
@@ -393,10 +414,20 @@ export function Dashboard({ mode = 'live', refreshKey = 0, onStats, onNodesChang
                 />
                 Allow CPU workers to fill in for GPU tasks when idle
               </label>
-              <label className="flex items-center gap-2">
+              <label
+                className={`flex items-center gap-2 ${
+                  !(editingNode.capabilities ? editingNode.capabilities.includes('gpu') : editingNode.has_nvenc)
+                    ? 'text-neutral-500 opacity-50 cursor-not-allowed'
+                    : ''
+                }`}
+              >
                 <input
                   type="checkbox"
-                  checked={allowGPUForCPUDraft}
+                  disabled={!(editingNode.capabilities ? editingNode.capabilities.includes('gpu') : editingNode.has_nvenc)}
+                  checked={
+                    (editingNode.capabilities ? editingNode.capabilities.includes('gpu') : editingNode.has_nvenc) &&
+                    allowGPUForCPUDraft
+                  }
                   onChange={(e) => setAllowGPUForCPUDraft(e.target.checked)}
                 />
                 Allow GPU workers to fill in for CPU tasks when idle

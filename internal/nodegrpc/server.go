@@ -46,6 +46,7 @@ type RemoteNode struct {
 	CPUCores              int         `json:"cpu_cores"`
 	HasNVENC              bool        `json:"has_nvenc"`
 	NVENCCodecs           []string    `json:"nvenc_codecs,omitempty"`
+	Capabilities          []string    `json:"capabilities"`
 	CacheDir              string      `json:"cache_dir"`
 	CacheInput            bool        `json:"cache_input"`
 	CacheFreeBytes        int64       `json:"cache_free_bytes"`
@@ -117,6 +118,7 @@ func (h *Hub) SetStore(store *db.DB) {
 				CPUCores:      r.CPUCores,
 				HasNVENC:      r.HasNVENC,
 				NVENCCodecs:   r.NVENCCodecs,
+				Capabilities:  NodeCapabilities(r.HasNVENC),
 				CacheDir:      r.CacheDir,
 				AutoUpdate:    r.AutoUpdate,
 				RunOnStartup:   r.RunOnStartup,
@@ -247,6 +249,9 @@ func (h *Hub) SetNodeOverflow(nodeID string, allowCPUForGPU, allowGPUForCPU bool
 		h.mu.Unlock()
 		return fmt.Errorf("node %q not found", nodeID)
 	}
+	if !n.HasNVENC {
+		allowGPUForCPU = false
+	}
 	n.AllowCPUForGPU = allowCPUForGPU
 	n.AllowGPUForCPU = allowGPUForCPU
 	store := h.store
@@ -323,6 +328,14 @@ func (h *Hub) IsJobCancelled(jobID string) bool {
 	return cancelled
 }
 
+// NodeCapabilities returns the list of worker capabilities supported by a node.
+func NodeCapabilities(hasNVENC bool) []string {
+	if hasNVENC {
+		return []string{"cpu", "gpu"}
+	}
+	return []string{"cpu"}
+}
+
 // ListNodes returns a snapshot of all currently online remote nodes.
 func (h *Hub) ListNodes() []RemoteNode {
 	h.mu.RLock()
@@ -332,6 +345,7 @@ func (h *Hub) ListNodes() []RemoteNode {
 		if n.Online {
 			cp := *n
 			cp.Incompatible = !version.IsCompatible(cp.Version)
+			cp.Capabilities = NodeCapabilities(cp.HasNVENC)
 			out = append(out, cp)
 		}
 	}
@@ -348,6 +362,7 @@ func (h *Hub) GetNode(nodeID string) (RemoteNode, bool) {
 	}
 	cp := *n
 	cp.Incompatible = !version.IsCompatible(cp.Version)
+	cp.Capabilities = NodeCapabilities(cp.HasNVENC)
 	return cp, true
 }
 
@@ -473,6 +488,7 @@ func (h *Hub) RegisterNode(_ context.Context, req *RegisterRequest) (*RegisterRe
 		CPUCores:              req.CPUCores,
 		HasNVENC:              req.HasNVENC,
 		NVENCCodecs:           req.NVENCCodecs,
+		Capabilities:          NodeCapabilities(req.HasNVENC),
 		CacheDir:              cacheDir,
 		CacheFreeBytes:        req.CacheFreeBytes,
 		Online:                true,
@@ -551,6 +567,9 @@ func (h *Hub) SetNodeWorkers(nodeID string, w NodeWorkers) error {
 	if !ok {
 		h.mu.Unlock()
 		return fmt.Errorf("node %q not found", nodeID)
+	}
+	if !n.HasNVENC {
+		w.GPU = 0
 	}
 	n.Workers = w
 	store := h.store
