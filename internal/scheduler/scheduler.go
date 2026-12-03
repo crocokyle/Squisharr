@@ -274,6 +274,10 @@ func (s *Scheduler) EnqueueLibrary(lib db.Library) (int, error) {
 // ExecuteJob runs a single compiled job, captures full stdout/stderr + orchestration logs,
 // verifies output, atomically replaces the original file, and records history.
 func (s *Scheduler) ExecuteJob(ctx context.Context, job *db.Job, mf db.MediaFile, lib db.Library, spec profile.TargetProfileSpec, compiled compiler.CompiledCommand) error {
+	return s.executeJob(ctx, job, mf, lib, spec, compiled, nil)
+}
+
+func (s *Scheduler) executeJob(ctx context.Context, job *db.Job, mf db.MediaFile, lib db.Library, spec profile.TargetProfileSpec, compiled compiler.CompiledCommand, onTranscodeDone func()) error {
 	start := time.Now().UTC()
 	job.Status = db.JobStatusRunning
 	job.StartedAt = &start
@@ -394,6 +398,9 @@ func (s *Scheduler) ExecuteJob(ctx context.Context, job *db.Job, mf db.MediaFile
 			_ = os.Remove(mf.Path)
 		}
 	} else {
+		if onTranscodeDone != nil {
+			onTranscodeDone()
+		}
 		var stageFn func(string)
 		var copyBackFn func(int64, int64, float64)
 		if s.Tracker != nil {
@@ -449,19 +456,106 @@ func (s *Scheduler) ExecuteJob(ctx context.Context, job *db.Job, mf db.MediaFile
 	return s.store.UpdateJobCompletion(job)
 }
 
+type slotPool struct {
+	mu                sync.Mutex
+	activeCounts      map[db.WorkerType]int
+	inFlight          map[string]bool
+	pendingDeliveries int
+}
+
+func newSlotPool() *slotPool {
+	return &slotPool{
+		activeCounts: map[db.WorkerType]int{
+			db.WorkerGPU: 0,
+			db.WorkerCPU: 0,
+			db.WorkerIO:  0,
+		},
+		inFlight: make(map[string]bool),
+	}
+}
+
+func (p *slotPool) tryAcquire(jobID string, slotType db.WorkerType, limits WorkerCounts) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.inFlight[jobID] {
+		return false
+	}
+	ioCap := limits.IO
+	if ioCap < 1 {
+		ioCap = 1
+	}
+	// Backpressure: pause new GPU/CPU dispatches if too many finished outputs await I/O delivery.
+	if slotType != db.WorkerIO && p.pendingDeliveries >= max(2, ioCap*2) {
+		return false
+	}
+	// Prioritize pending I/O deliveries over starting new I/O remux jobs.
+	if slotType == db.WorkerIO && p.pendingDeliveries > 0 {
+		return false
+	}
+	limit := limits.IO
+	switch slotType {
+	case db.WorkerGPU:
+		limit = limits.GPU
+	case db.WorkerCPU:
+		limit = limits.CPU
+	}
+	if p.activeCounts[slotType] >= limit {
+		return false
+	}
+	p.activeCounts[slotType]++
+	p.inFlight[jobID] = true
+	return true
+}
+
+func (p *slotPool) handoffToIO(ctx context.Context, jobID string, fromSlot db.WorkerType, getLimits func() WorkerCounts) (heldSlot db.WorkerType, wasDelivery bool) {
+	if fromSlot == db.WorkerIO {
+		return db.WorkerIO, false
+	}
+	p.mu.Lock()
+	p.activeCounts[fromSlot]--
+	p.pendingDeliveries++
+	p.mu.Unlock()
+
+	for {
+		p.mu.Lock()
+		ioLimit := getLimits().IO
+		if ioLimit < 1 {
+			ioLimit = 1
+		}
+		if p.activeCounts[db.WorkerIO] < ioLimit {
+			p.activeCounts[db.WorkerIO]++
+			p.mu.Unlock()
+			return db.WorkerIO, true
+		}
+		p.mu.Unlock()
+
+		select {
+		case <-ctx.Done():
+			return "", true
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+}
+
+func (p *slotPool) release(jobID string, heldSlot db.WorkerType, wasDelivery bool) {
+	p.mu.Lock()
+	if heldSlot != "" && p.activeCounts[heldSlot] > 0 {
+		p.activeCounts[heldSlot]--
+	}
+	if wasDelivery && p.pendingDeliveries > 0 {
+		p.pendingDeliveries--
+	}
+	delete(p.inFlight, jobID)
+	p.mu.Unlock()
+}
+
 // Start runs the background worker dispatch loop until ctx is canceled,
 // respecting live GPU, CPU, and I/O worker concurrency limits.
 func (s *Scheduler) Start(ctx context.Context) {
 	ticker := time.NewTicker(2 * time.Second)
 	defer ticker.Stop()
 
-	var activeMu sync.Mutex
-	activeCounts := map[db.WorkerType]int{
-		db.WorkerGPU: 0,
-		db.WorkerCPU: 0,
-		db.WorkerIO:  0,
-	}
-	inFlight := make(map[string]bool)
+	pool := newSlotPool()
 
 	for {
 		select {
@@ -478,35 +572,35 @@ func (s *Scheduler) Start(ctx context.Context) {
 			limits := s.GetWorkerCounts()
 
 			tryDispatch := func(j db.Job, slotType db.WorkerType, forceCPU bool) bool {
-				activeMu.Lock()
-				if inFlight[j.ID] {
-					activeMu.Unlock()
+				if !pool.tryAcquire(j.ID, slotType, limits) {
 					return false
 				}
-				limit := limits.IO
-				switch slotType {
-				case db.WorkerGPU:
-					limit = limits.GPU
-				case db.WorkerCPU:
-					limit = limits.CPU
-				}
-				if activeCounts[slotType] >= limit {
-					activeMu.Unlock()
-					return false
-				}
-				activeCounts[slotType]++
-				inFlight[j.ID] = true
-				activeMu.Unlock()
 
 				j.WorkerType = slotType
 				go func(job db.Job, slot db.WorkerType, useCPU bool) {
+					var slotMu sync.Mutex
+					heldSlot := slot
+					wasDelivery := false
 					defer func() {
-						activeMu.Lock()
-						activeCounts[slot]--
-						delete(inFlight, job.ID)
-						activeMu.Unlock()
+						slotMu.Lock()
+						hs, wd := heldSlot, wasDelivery
+						slotMu.Unlock()
+						pool.release(job.ID, hs, wd)
 					}()
-					s.dispatchJob(ctx, &job, useCPU)
+					onTranscodeDone := func() {
+						if slot == db.WorkerIO {
+							return
+						}
+						if s.Tracker != nil {
+							s.Tracker.SetStage(job.ID, "Waiting for I/O")
+						}
+						nextSlot, delivery := pool.handoffToIO(ctx, job.ID, slot, s.GetWorkerCounts)
+						slotMu.Lock()
+						heldSlot = nextSlot
+						wasDelivery = delivery
+						slotMu.Unlock()
+					}
+					s.dispatchJobWithHandoff(ctx, &job, useCPU, onTranscodeDone)
 				}(j, slotType, forceCPU)
 				return true
 			}
@@ -518,19 +612,19 @@ func (s *Scheduler) Start(ctx context.Context) {
 
 			// Track whether native jobs remain queued for each worker type after Pass 1.
 			hasNativeQueued := map[db.WorkerType]bool{}
-			activeMu.Lock()
+			pool.mu.Lock()
 			for i := range queued {
-				if !inFlight[queued[i].ID] {
+				if !pool.inFlight[queued[i].ID] {
 					hasNativeQueued[queued[i].WorkerType] = true
 				}
 			}
-			activeMu.Unlock()
+			pool.mu.Unlock()
 
 			// Pass 2: Overflow fill-in only when a worker type has no native jobs queued.
 			for i := range queued {
-				activeMu.Lock()
-				alreadyRunning := inFlight[queued[i].ID]
-				activeMu.Unlock()
+				pool.mu.Lock()
+				alreadyRunning := pool.inFlight[queued[i].ID]
+				pool.mu.Unlock()
 				if alreadyRunning {
 					continue
 				}
@@ -605,6 +699,10 @@ func (s *Scheduler) resolveJobContext(job *db.Job) (*db.Library, *db.MediaFile, 
 }
 
 func (s *Scheduler) dispatchJob(ctx context.Context, job *db.Job, forceCPU bool) {
+	s.dispatchJobWithHandoff(ctx, job, forceCPU, nil)
+}
+
+func (s *Scheduler) dispatchJobWithHandoff(ctx context.Context, job *db.Job, forceCPU bool, onTranscodeDone func()) {
 	lib, mf, spec, probe, diff, err := s.resolveJobContext(job)
 	if err != nil || !lib.Enabled {
 		return
@@ -626,7 +724,7 @@ func (s *Scheduler) dispatchJob(ctx context.Context, job *db.Job, forceCPU bool)
 		enc = compiler.CPUProvider{}
 	}
 	compiled := compiler.Compile(diff, spec, &probe, enc, inputPath, tempOut)
-	_ = s.ExecuteJob(ctx, job, *mf, *lib, spec, compiled)
+	_ = s.executeJob(ctx, job, *mf, *lib, spec, compiled, onTranscodeDone)
 }
 
 // ClaimRemoteJob claims the next queued job compatible with the remote node's capabilities.

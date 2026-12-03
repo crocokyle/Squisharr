@@ -184,15 +184,66 @@ func main() {
 				activeMu.Unlock()
 
 				go func(job nodegrpc.ClaimJobResponse, workerType string) {
+					var slotMu sync.Mutex
+					heldType := workerType
 					defer func() {
+						slotMu.Lock()
+						ht := heldType
+						slotMu.Unlock()
 						activeMu.Lock()
 						delete(activeJobIDs, job.JobID)
+						if ht != "" && activeByType[ht] > 0 {
+							activeByType[ht]--
+						}
+						activeMu.Unlock()
+					}()
+					onTranscodeDone := func() {
+						if workerType == "io" {
+							return
+						}
+						// Release GPU/CPU slot immediately so another transcode can start,
+						// then acquire an I/O slot for uploading the finished file to the server.
+						activeMu.Lock()
 						if activeByType[workerType] > 0 {
 							activeByType[workerType]--
 						}
 						activeMu.Unlock()
-					}()
-					runRemoteJob(ctx, conn, serverAddr, nodeID, cacheDir, ffmpegPath, job)
+						slotMu.Lock()
+						heldType = ""
+						slotMu.Unlock()
+
+						var progResp nodegrpc.JobProgressResponse
+						_ = conn.Invoke(ctx, "/"+nodegrpc.ServiceName+"/ReportJobProgress", &nodegrpc.JobProgressRequest{
+							JobID:  job.JobID,
+							NodeID: nodeID,
+							Stage:  "Waiting for I/O",
+						}, &progResp)
+
+						for {
+							activeMu.Lock()
+							ioLimit := workers.IO
+							if ioLimit < 1 {
+								ioLimit = 1
+							}
+							if activeByType["io"] < ioLimit {
+								activeByType["io"]++
+								activeJobIDs[job.JobID] = "io"
+								activeMu.Unlock()
+								slotMu.Lock()
+								heldType = "io"
+								slotMu.Unlock()
+								return
+							}
+							activeMu.Unlock()
+
+							select {
+							case <-ctx.Done():
+								return
+							case <-time.After(100 * time.Millisecond):
+							}
+						}
+					}
+					runRemoteJob(ctx, conn, serverAddr, nodeID, cacheDir, ffmpegPath, job, onTranscodeDone)
 				}(claimResp, wt)
 			}
 		}
@@ -210,7 +261,7 @@ func buildHTTPStreamURL(serverAddr, streamPath string, httpPort int) string {
 	return fmt.Sprintf("http://%s:%d%s", host, httpPort, streamPath)
 }
 
-func runRemoteJob(ctx context.Context, conn *grpc.ClientConn, serverAddr, nodeID, cacheDir, ffmpegPath string, job nodegrpc.ClaimJobResponse) {
+func runRemoteJob(ctx context.Context, conn *grpc.ClientConn, serverAddr, nodeID, cacheDir, ffmpegPath string, job nodegrpc.ClaimJobResponse, onTranscodeDone func()) {
 	log.Printf("Claimed job %s (%s): %s", job.JobID, job.WorkerType, job.InputPath)
 	start := time.Now()
 	var logBuf bytes.Buffer
@@ -337,6 +388,10 @@ func runRemoteJob(ctx context.Context, conn *grpc.ClientConn, serverAddr, nodeID
 		log.Printf("Job %s failed (exit=%d): %v", job.JobID, exitCode, err)
 		reportCompletion(ctx, conn, nodeID, job.JobID, exitCode, fmt.Sprintf("ffmpeg failed: %v", err), logBuf.String(), time.Since(start))
 		return
+	}
+
+	if onTranscodeDone != nil {
+		onTranscodeDone()
 	}
 
 	var upProgResp nodegrpc.JobProgressResponse

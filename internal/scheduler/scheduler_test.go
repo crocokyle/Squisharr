@@ -374,3 +374,41 @@ func TestClaimRemoteJobLookaheadOverflowBackfill(t *testing.T) {
 		t.Fatalf("expected GPU job to backfill onto remote CPU slot, got %+v", resp)
 	}
 }
+
+func TestSlotPoolHandoffPriorityAndBackpressure(t *testing.T) {
+	pool := newSlotPool()
+	limits := WorkerCounts{GPU: 1, CPU: 1, IO: 1}
+
+	if !pool.tryAcquire("gpu-1", db.WorkerGPU, limits) {
+		t.Fatal("expected gpu-1 to acquire GPU slot")
+	}
+	if pool.activeCounts[db.WorkerGPU] != 1 {
+		t.Fatalf("expected 1 active GPU, got %d", pool.activeCounts[db.WorkerGPU])
+	}
+
+	// Handoff releases GPU immediately and acquires I/O slot.
+	held, delivery := pool.handoffToIO(context.Background(), "gpu-1", db.WorkerGPU, func() WorkerCounts { return limits })
+	if held != db.WorkerIO || !delivery {
+		t.Fatalf("expected handoff to WorkerIO delivery, got held=%s delivery=%v", held, delivery)
+	}
+	if pool.activeCounts[db.WorkerGPU] != 0 || pool.activeCounts[db.WorkerIO] != 1 {
+		t.Fatalf("unexpected activeCounts after handoff: %+v", pool.activeCounts)
+	}
+
+	// New I/O remux should be deferred while a delivery is pending/active.
+	if pool.tryAcquire("io-remux", db.WorkerIO, WorkerCounts{GPU: 1, CPU: 1, IO: 2}) {
+		t.Fatal("expected new I/O remux to defer while I/O delivery is pending")
+	}
+
+	// GPU slot is free immediately for gpu-2 while gpu-1 is in I/O delivery.
+	if !pool.tryAcquire("gpu-2", db.WorkerGPU, limits) {
+		t.Fatal("expected gpu-2 to acquire freed GPU slot while gpu-1 delivers on I/O")
+	}
+
+	// Release gpu-1 delivery and verify counts return to clean state.
+	pool.release("gpu-1", held, delivery)
+	if pool.activeCounts[db.WorkerIO] != 0 || pool.pendingDeliveries != 0 {
+		t.Fatalf("expected I/O and pendingDeliveries to be 0 after release, got io=%d pending=%d", pool.activeCounts[db.WorkerIO], pool.pendingDeliveries)
+	}
+	pool.release("gpu-2", db.WorkerGPU, false)
+}
