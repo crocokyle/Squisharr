@@ -85,3 +85,9 @@ To wipe and regenerate `./sample-media` with 240 thirty-minute heuristic test vi
 ```powershell
 .\scripts\regen-test-library.ps1 -TriggerScan
 ```
+
+---
+
+## License
+
+Squisharr is licensed under the [Squisharr Non-Commercial License](LICENSE). Commercial or for-profit use, sale, or monetization of the Software or any derivative work is strictly prohibited.
