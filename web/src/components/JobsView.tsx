@@ -558,8 +558,12 @@ export function JobTabsCard({
               <span>{label}</span>
               {typeof count === 'number' && (
                 <span className={`rounded-full px-1.5 py-0.5 font-mono text-[10px] ${
-                  id === 'failures' && count > 0
-                    ? 'bg-rose-500/20 text-rose-300'
+                  count > 0
+                    ? id === 'queue'
+                      ? 'bg-sky-500/20 text-sky-300'
+                      : id === 'success'
+                        ? 'bg-emerald-500/20 text-emerald-300'
+                        : 'bg-rose-500/20 text-rose-300'
                     : 'bg-neutral-800 text-neutral-400'
                 }`}>
                   {count}
