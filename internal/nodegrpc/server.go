@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"path/filepath"
 	"sort"
@@ -549,6 +550,8 @@ func (h *Hub) RegisterNode(_ context.Context, req *RegisterRequest) (*RegisterRe
 	}
 	wCopy := node.Workers
 	startupCopy := node.RunOnStartup
+	log.Printf("Remote node registered: id=%q hostname=%q v%s os=%s/%s cpu=%d nvenc=%v compatible=%v",
+		node.NodeID, node.Hostname, req.Version, req.OS, req.Arch, node.CPUCores, node.HasNVENC, compatible)
 	return &RegisterResponse{
 		Accepted:             true,
 		ServerVersion:        version.Version,
@@ -820,10 +823,12 @@ func (h *Hub) ClaimJob(ctx context.Context, req *ClaimJobRequest) (*ClaimJobResp
 			resp.HTTPPort = port
 		}
 	}
+	log.Printf("Remote node %q claimed job %s (worker=%s, file=%s)", req.NodeID, resp.JobID, resp.WorkerType, filepath.Base(resp.InputPath))
 	return resp, nil
 }
 
 func (h *Hub) CompleteJob(ctx context.Context, req *CompleteJobRequest) (*CompleteJobResponse, error) {
+	log.Printf("Remote node %q completed job %s (exit=%d, err=%q)", req.NodeID, req.JobID, req.ExitCode, req.ErrorSummary)
 	h.RevokeStreamToken(req.JobID)
 	h.cancelMu.Lock()
 	delete(h.cancelledJobs, req.JobID)
