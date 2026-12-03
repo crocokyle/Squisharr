@@ -3,6 +3,7 @@ package watcher
 import (
 	"context"
 	"io/fs"
+	"log"
 	"os"
 	"path/filepath"
 	"sync"
@@ -36,6 +37,8 @@ type Watcher struct {
 	candidates map[string]trackedCandidate
 	libraries  []db.Library
 	fsWatcher  *fsnotify.Watcher
+	walkCancel context.CancelFunc
+	closed     bool
 }
 
 // New creates a Watcher with sensible defaults (30s stability window, 60s polling fallback).
@@ -58,30 +61,78 @@ func New(opts Options, onStableFile func(ctx context.Context, libraryID int64, p
 	}, nil
 }
 
-// SetLibraries updates the watched library roots (adding directories to fsnotify).
+// SetLibraries updates the watched library roots and registers directory watches asynchronously.
 func (w *Watcher) SetLibraries(libs []db.Library) {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	w.libraries = libs
+	snapshot := make([]db.Library, len(libs))
+	copy(snapshot, libs)
 
+	w.mu.Lock()
+	w.libraries = snapshot
+	if w.walkCancel != nil {
+		w.walkCancel()
+	}
+	if w.closed {
+		w.mu.Unlock()
+		return
+	}
+	walkCtx, cancel := context.WithCancel(context.Background())
+	w.walkCancel = cancel
+	w.mu.Unlock()
+
+	go w.registerWatches(walkCtx, snapshot)
+}
+
+func (w *Watcher) registerWatches(ctx context.Context, libs []db.Library) {
+	added := 0
 	for _, lib := range libs {
-		if !lib.Enabled {
+		if !lib.Enabled || ctx.Err() != nil {
 			continue
 		}
 		for _, root := range lib.Paths {
-			_ = filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
-				if err == nil && d.IsDir() {
-					_ = w.fsWatcher.Add(p)
+			if ctx.Err() != nil {
+				return
+			}
+			err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
+				if err != nil {
+					return nil
+				}
+				if d.IsDir() {
+					w.mu.Lock()
+					closed := w.closed
+					w.mu.Unlock()
+					if closed {
+						return fs.SkipAll
+					}
+					if addErr := w.fsWatcher.Add(p); addErr == nil {
+						added++
+					}
 				}
 				return nil
 			})
+			if err != nil && ctx.Err() == nil {
+				log.Printf("folder watcher walk warning for %s: %v", root, err)
+			}
 		}
+	}
+	if ctx.Err() == nil && added > 0 {
+		log.Printf("Folder watcher registered %d directory watch(es)", added)
 	}
 }
 
 // Run starts the fsnotify event loop, polling fallback, and stability checker until ctx is canceled.
 func (w *Watcher) Run(ctx context.Context) error {
-	defer w.fsWatcher.Close()
+	defer func() {
+		w.mu.Lock()
+		w.closed = true
+		if w.walkCancel != nil {
+			w.walkCancel()
+		}
+		w.mu.Unlock()
+		_ = w.fsWatcher.Close()
+	}()
 
 	pollTicker := time.NewTicker(w.opts.PollInterval)
 	defer pollTicker.Stop()

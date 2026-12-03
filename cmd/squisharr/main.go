@@ -20,12 +20,15 @@ import (
 	"github.com/crocokyle/Squisharr/internal/scanner"
 	"github.com/crocokyle/Squisharr/internal/scheduler"
 	"github.com/crocokyle/Squisharr/internal/server"
+	"github.com/crocokyle/Squisharr/internal/version"
 	"github.com/crocokyle/Squisharr/internal/watcher"
 	"google.golang.org/grpc"
 )
 
 func main() {
 	cfg := config.Load()
+	log.Printf("Starting Squisharr v%s (http=:%d, grpc=:%d, config=%s, db=%s, cache=%s, logs=%s)",
+		version.Version, cfg.Port, cfg.GRPCPort, cfg.ConfigDir, cfg.DBPath, cfg.CacheDir, cfg.LogsDir)
 
 	for _, dir := range []string{cfg.ConfigDir, cfg.CacheDir, cfg.LogsDir} {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -37,6 +40,7 @@ func main() {
 	if err != nil {
 		log.Fatalf("failed to open database %s: %v", cfg.DBPath, err)
 	}
+	log.Printf("Opened database %s", cfg.DBPath)
 	defer func() {
 		if err := store.Close(); err != nil {
 			log.Printf("database close error: %v", err)
@@ -57,14 +61,14 @@ func main() {
 		enc = compiler.NVENCProvider{}
 		log.Printf("Detected NVIDIA NVENC encoder: %v", caps.Codecs)
 	} else {
-		log.Printf("NVENC unavailable, using CPU encoder provider")
+		log.Printf("NVENC unavailable, using CPU encoder provider: %v", err)
 	}
 
 	sched := scheduler.New(store, logStore, cfg, enc, "ffmpeg", "ffprobe")
 	if recovered, err := sched.RecoverOnStartup(); err != nil {
 		log.Printf("startup recovery warning: %v", err)
-	} else if recovered > 0 {
-		log.Printf("Recovered %d interrupted running jobs on startup", recovered)
+	} else {
+		log.Printf("Startup recovery complete (interrupted_jobs=%d)", recovered)
 	}
 
 	// Start scheduler worker dispatch loop.
@@ -86,7 +90,10 @@ func main() {
 	if err != nil {
 		log.Printf("folder watcher init warning: %v", err)
 	} else {
-		if libs, err := store.ListLibraries(); err == nil {
+		if libs, err := store.ListLibraries(); err != nil {
+			log.Printf("folder watcher library load warning: %v", err)
+		} else {
+			log.Printf("Folder watcher initialized (%d libraries); registering watches in background", len(libs))
 			fw.SetLibraries(libs)
 		}
 		go func() {
@@ -129,15 +136,28 @@ func main() {
 			}
 		})
 		go func() {
-			if libs, err := store.ListLibraries(); err == nil {
-				for _, lib := range libs {
-					if !lib.Enabled || ctx.Err() != nil {
-						continue
-					}
-					if _, err := scanner.ScanLibrary(ctx, store, lib, "ffprobe"); err == nil {
-						_, _ = sched.EnqueueLibrary(lib)
-					}
+			libs, err := store.ListLibraries()
+			if err != nil {
+				log.Printf("startup library scan skipped: list libraries failed: %v", err)
+				return
+			}
+			for _, lib := range libs {
+				if !lib.Enabled || ctx.Err() != nil {
+					continue
 				}
+				log.Printf("Startup scan starting for library %q (id=%d)", lib.Name, lib.ID)
+				stats, err := scanner.ScanLibrary(ctx, store, lib, "ffprobe")
+				if err != nil {
+					log.Printf("Startup scan failed for library %q (id=%d): %v", lib.Name, lib.ID, err)
+					continue
+				}
+				queued, err := sched.EnqueueLibrary(lib)
+				if err != nil {
+					log.Printf("Startup enqueue failed for library %q (id=%d): %v", lib.Name, lib.ID, err)
+					continue
+				}
+				log.Printf("Startup scan complete for library %q (id=%d): scanned=%d, probed=%d, cached=%d, errors=%d, queued=%d",
+					lib.Name, lib.ID, stats.Scanned, stats.Probed, stats.Cached, stats.Errors, queued)
 			}
 		}()
 	}
