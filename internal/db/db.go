@@ -809,7 +809,7 @@ func (d *DB) GetThroughputStats(granularity string, isTest bool) ([]ThroughputPo
 		 FROM jobs
 		 WHERE status = 'success' AND is_test = ? AND finished_at IS NOT NULL
 		 GROUP BY bucket
-		 ORDER BY bucket ASC
+		 ORDER BY bucket DESC
 		 LIMIT 60`, fmtStr, boolToInt(isTest),
 	)
 	if err != nil {
@@ -825,7 +825,14 @@ func (d *DB) GetThroughputStats(granularity string, isTest bool) ([]ThroughputPo
 		p.SavedGB = float64(p.SavedBytes) / (1024 * 1024 * 1024)
 		out = append(out, p)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	// Reverse so the most recent 60 buckets are returned in chronological order.
+	for i, j := 0, len(out)-1; i < j; i, j = i+1, j-1 {
+		out[i], out[j] = out[j], out[i]
+	}
+	return out, nil
 }
 
 // QueueBucketStats holds remaining bytes and rolling average throughput per worker type for ETA calculation.

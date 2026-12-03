@@ -499,7 +499,7 @@ func (s *Server) handleDashboardStatsForMode(isTest bool) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		granularity := r.URL.Query().Get("granularity")
 		if granularity == "" {
-			granularity = "daily"
+			granularity = "minute"
 		}
 		series, err := s.store.GetThroughputStats(granularity, isTest)
 		if err != nil {

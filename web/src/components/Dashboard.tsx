@@ -17,7 +17,7 @@ interface DashboardProps {
 }
 
 export function Dashboard({ mode = 'live', refreshKey = 0 }: DashboardProps) {
-  const [granularity, setGranularity] = useState<'minute' | 'hourly' | 'daily' | 'weekly'>('daily');
+  const [granularity, setGranularity] = useState<'minute' | 'hourly' | 'daily' | 'weekly'>('minute');
   const [showSavedGB, setShowSavedGB] = useState(true);
   const [stats, setStats] = useState<DashboardStats | null>(null);
 
