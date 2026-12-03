@@ -9,6 +9,77 @@ interface TableProps {
   onOpenHistory: (fileId: number, filePath: string) => void;
 }
 
+interface TaskDiffItem {
+  type: 'video_transcode' | 'audio_filter' | 'subtitle_filter' | 'container_remux';
+  target_codec?: string;
+  target_height?: number;
+  tonemap_sdr?: boolean;
+  preserve_hdr10?: boolean;
+  max_channels?: number;
+  target_format?: string;
+  strip_all?: boolean;
+}
+
+function getWorkerCriteriaBadges(job: EnrichedJob): { label: string; tone: 'gpu' | 'cpu' | 'io' }[] {
+  const badges: { label: string; tone: 'gpu' | 'cpu' | 'io' }[] = [];
+  let tasks: TaskDiffItem[] = [];
+  try {
+    const parsed = JSON.parse(job.task_diff_json || '[]');
+    if (Array.isArray(parsed)) tasks = parsed;
+  } catch {
+    return badges;
+  }
+
+  let hasVideo = false;
+  for (const t of tasks) {
+    if (t.type === 'video_transcode') {
+      hasVideo = true;
+      const parts: string[] = [];
+      if (t.target_codec) parts.push(t.target_codec.toUpperCase());
+      if (t.target_height && t.target_height > 0) parts.push(`${t.target_height}p`);
+      if (t.tonemap_sdr) parts.push('HDR→SDR');
+      else if (t.preserve_hdr10) parts.push('HDR10');
+      badges.push({
+        label: `Video: ${parts.join(' ') || 'Transcode'}`,
+        tone: 'gpu',
+      });
+    } else if (t.type === 'audio_filter') {
+      const reencode =
+        (t.target_codec && t.target_codec !== 'copy' && t.target_codec !== 'ignore') ||
+        (t.max_channels && t.max_channels > 0);
+      if (reencode) {
+        const parts: string[] = [];
+        if (t.target_codec && t.target_codec !== 'copy') parts.push(t.target_codec.toUpperCase());
+        if (t.max_channels && t.max_channels > 0) parts.push(`≤${t.max_channels}ch`);
+        badges.push({
+          label: `Audio: ${parts.join(' ') || 'Transcode'}`,
+          tone: 'cpu',
+        });
+      } else {
+        badges.push({ label: 'Audio Track Filter', tone: 'io' });
+      }
+    } else if (t.type === 'subtitle_filter') {
+      badges.push({
+        label: t.strip_all ? 'Strip Subs' : `Subs: ${(t.target_format || 'filter').toUpperCase()}`,
+        tone: 'io',
+      });
+    } else if (t.type === 'container_remux') {
+      badges.push({
+        label: `Remux: ${(t.target_format || 'container').toUpperCase()}`,
+        tone: 'io',
+      });
+    }
+  }
+
+  if (hasVideo && job.worker_type === 'cpu') {
+    badges.push({ label: 'CPU Backfill', tone: 'cpu' });
+  } else if (!hasVideo && job.worker_type === 'gpu') {
+    badges.push({ label: 'GPU Backfill', tone: 'gpu' });
+  }
+
+  return badges;
+}
+
 function JobTable({ tab, mode = 'live', refreshKey = 0, onOpenHistory }: TableProps) {
   const [jobs, setJobs] = useState<EnrichedJob[]>([]);
   const [loading, setLoading] = useState(true);
@@ -117,9 +188,28 @@ function JobTable({ tab, mode = 'live', refreshKey = 0, onOpenHistory }: TablePr
                 {job.file_path}
               </td>
               <td className="px-4 py-3 font-mono text-xs">
-                <span className={`inline-block rounded-md px-2 py-0.5 font-semibold ${workerBadgeClass}`}>
-                  {job.worker_type.toUpperCase()}
-                </span>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className={`inline-block rounded-md px-2 py-0.5 font-semibold ${workerBadgeClass}`}>
+                    {job.worker_type.toUpperCase()}
+                  </span>
+                  {(tab === 'active' || tab === 'queue') &&
+                    getWorkerCriteriaBadges(job).map((badge, idx) => {
+                      const toneClass =
+                        badge.tone === 'gpu'
+                          ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
+                          : badge.tone === 'cpu'
+                            ? 'border-amber-500/30 bg-amber-500/10 text-amber-300'
+                            : 'border-sky-500/30 bg-sky-500/10 text-sky-300';
+                      return (
+                        <span
+                          key={`${badge.label}-${idx}`}
+                          className={`inline-block rounded-md border px-1.5 py-0.5 font-sans text-[11px] font-medium ${toneClass}`}
+                        >
+                          {badge.label}
+                        </span>
+                      );
+                    })}
+                </div>
               </td>
               {tab === 'active' && (
                 <td className="min-w-[180px] px-4 py-3">
