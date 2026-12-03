@@ -28,8 +28,8 @@ export default function App() {
     api.getWorkers().then((w) => setWorkersPaused(Boolean(w.paused))).catch(() => {});
   }, []);
 
-  const togglePauseAll = async () => {
-    const res = await api.setWorkersPaused(!workersPaused);
+  const setPaused = async (paused: boolean) => {
+    const res = await api.setWorkersPaused(paused);
     setWorkersPaused(Boolean(res.paused));
   };
 
@@ -96,29 +96,34 @@ export default function App() {
             </div>
           </div>
 
-          <button
-            onClick={togglePauseAll}
-            title={workersPaused ? 'Click to resume all workers' : 'Click to pause all workers'}
-            className={`inline-flex items-center gap-2 rounded-xl px-5 py-2.5 text-sm font-semibold shadow-lg transition-all ${
-              workersPaused
-                ? 'border border-amber-500/60 bg-amber-500 text-black hover:bg-amber-400'
-                : 'border border-emerald-500/60 bg-emerald-500 text-black hover:bg-emerald-400'
-            }`}
-          >
-            {workersPaused ? (
-              <>
-                <Pause className="h-4 w-4 fill-current" /> Paused
-              </>
-            ) : (
-              <>
-                <span className="relative flex h-2.5 w-2.5">
+          <div className="inline-flex rounded-xl border border-neutral-800 bg-neutral-950 p-1 shadow-lg">
+            <button
+              onClick={() => setPaused(false)}
+              className={`inline-flex items-center gap-2 rounded-lg px-4 py-2 text-sm font-semibold transition-all ${
+                !workersPaused
+                  ? 'bg-emerald-500 text-black'
+                  : 'text-neutral-400 hover:bg-neutral-900 hover:text-neutral-200'
+              }`}
+            >
+              {!workersPaused && (
+                <span className="relative flex h-2 w-2">
                   <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-black/60 opacity-75" />
-                  <span className="relative inline-flex h-2.5 w-2.5 rounded-full bg-black" />
+                  <span className="relative inline-flex h-2 w-2 rounded-full bg-black" />
                 </span>
-                <Play className="h-4 w-4 fill-current animate-pulse" /> Running
-              </>
-            )}
-          </button>
+              )}
+              <Play className="h-4 w-4 fill-current" /> Running
+            </button>
+            <button
+              onClick={() => setPaused(true)}
+              className={`inline-flex items-center gap-2 rounded-lg px-4 py-2 text-sm font-semibold transition-all ${
+                workersPaused
+                  ? 'bg-amber-500 text-black'
+                  : 'text-neutral-400 hover:bg-neutral-900 hover:text-neutral-200'
+              }`}
+            >
+              <Pause className="h-4 w-4 fill-current" /> Paused
+            </button>
+          </div>
 
           <nav className="flex flex-wrap items-center gap-1">
             {navItems.map(({ id, label, icon: Icon }) => (
