@@ -35,9 +35,9 @@ export function JobsView({ tab, onOpenHistory }: Props) {
   };
 
   return (
-    <div className="rounded-xl border border-slate-800 bg-slate-900/60 overflow-hidden">
-      <div className="flex items-center justify-between border-b border-slate-800 px-5 py-3.5">
-        <h2 className="text-sm font-semibold uppercase tracking-wider text-slate-300">
+    <div className="rounded-xl border border-neutral-800/80 bg-neutral-950 overflow-hidden">
+      <div className="flex items-center justify-between border-b border-neutral-800/80 px-5 py-3.5">
+        <h2 className="text-sm font-semibold uppercase tracking-wider text-neutral-300">
           {tab === 'queue' && 'Queued Jobs'}
           {tab === 'active' && 'Active Transcodes'}
           {tab === 'success' && 'Completed (In-Place Replaced — No Staging Area)'}
@@ -55,7 +55,7 @@ export function JobsView({ tab, onOpenHistory }: Props) {
       ) : (
         <div className="overflow-x-auto">
           <table className="w-full text-left text-sm">
-            <thead className="border-b border-slate-800 bg-slate-950/60 text-xs uppercase text-slate-400">
+            <thead className="border-b border-neutral-800/80 bg-black text-xs uppercase text-neutral-400">
               <tr>
                 <th className="px-4 py-3">File</th>
                 <th className="px-4 py-3">Worker</th>
@@ -66,12 +66,12 @@ export function JobsView({ tab, onOpenHistory }: Props) {
                 <th className="px-4 py-3 text-right">Actions</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-800/70">
+            <tbody className="divide-y divide-neutral-800/60">
               {jobs.map((job) => (
                 <tr
                   key={job.id}
                   onClick={() => onOpenHistory(job.file_id, job.file_path)}
-                  className="cursor-pointer transition-colors hover:bg-slate-800/40"
+                  className="cursor-pointer transition-colors hover:bg-neutral-900/60"
                 >
                   <td className="max-w-xs truncate px-4 py-3 font-medium text-slate-200" title={job.file_path}>
                     {job.file_path}

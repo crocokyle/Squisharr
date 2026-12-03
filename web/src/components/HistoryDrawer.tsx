@@ -41,9 +41,9 @@ export function HistoryDrawer({ fileId, filePath, onClose }: Props) {
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex justify-end bg-black/60 backdrop-blur-xs">
-      <div className="flex h-full w-full max-w-2xl flex-col border-l border-slate-800 bg-slate-900 shadow-2xl">
-        <div className="flex items-center justify-between border-b border-slate-800 px-6 py-4">
+    <div className="fixed inset-0 z-50 flex justify-end bg-black/80 backdrop-blur-xs">
+      <div className="flex h-full w-full max-w-2xl flex-col border-l border-neutral-800 bg-black shadow-2xl">
+        <div className="flex items-center justify-between border-b border-neutral-800 px-6 py-4">
           <div className="min-w-0">
             <h2 className="text-lg font-semibold text-white">File Job History</h2>
             <p className="truncate text-xs text-slate-400" title={filePath}>{filePath}</p>
@@ -61,7 +61,7 @@ export function HistoryDrawer({ fileId, filePath, onClose }: Props) {
           {jobs.map((job) => {
             const isExpanded = expandedLogId === job.id;
             return (
-              <div key={job.id} className="rounded-xl border border-slate-800 bg-slate-950/70 p-4">
+              <div key={job.id} className="rounded-xl border border-neutral-800 bg-neutral-950 p-4">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
                     <span className={`rounded-full px-2.5 py-0.5 text-xs font-medium uppercase ${
@@ -92,7 +92,7 @@ export function HistoryDrawer({ fileId, filePath, onClose }: Props) {
                 )}
 
                 {job.ffmpeg_command && (
-                  <pre className="mt-2 overflow-x-auto rounded-lg bg-slate-900 p-2 text-[11px] text-slate-400">
+                  <pre className="mt-2 overflow-x-auto rounded-lg border border-neutral-800/80 bg-black p-2 text-[11px] text-neutral-400">
                     {job.ffmpeg_command}
                   </pre>
                 )}

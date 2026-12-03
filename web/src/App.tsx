@@ -38,8 +38,8 @@ export default function App() {
 
   if (auth && auth.enabled && !auth.authenticated) {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-slate-950 p-4">
-        <form onSubmit={handleLogin} className="w-full max-w-sm space-y-4 rounded-2xl border border-slate-800 bg-slate-900 p-6 shadow-2xl">
+      <div className="flex min-h-screen items-center justify-center bg-black p-4">
+        <form onSubmit={handleLogin} className="w-full max-w-sm space-y-4 rounded-2xl border border-neutral-800 bg-neutral-950 p-6 shadow-2xl">
           <div className="flex items-center gap-2 text-white">
             <Lock className="h-5 w-5 text-sky-400" />
             <h1 className="text-lg font-semibold">Squisharr Sign In</h1>
@@ -49,14 +49,14 @@ export default function App() {
             placeholder="Username"
             value={username}
             onChange={(e) => setUsername(e.target.value)}
-            className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
+            className="w-full rounded-lg border border-neutral-800 bg-black px-3 py-2 text-sm text-white"
           />
           <input
             type="password"
             placeholder="Password"
             value={password}
             onChange={(e) => setPassword(e.target.value)}
-            className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
+            className="w-full rounded-lg border border-neutral-800 bg-black px-3 py-2 text-sm text-white"
           />
           <button type="submit" className="w-full rounded-lg bg-sky-500 py-2 text-sm font-semibold text-slate-950 hover:bg-sky-400">
             Sign In
@@ -76,8 +76,8 @@ export default function App() {
   ];
 
   return (
-    <div className="min-h-screen bg-slate-950 text-slate-100">
-      <header className="border-b border-slate-800 bg-slate-900/80 backdrop-blur-xs">
+    <div className="min-h-screen bg-black text-neutral-100">
+      <header className="border-b border-neutral-800/80 bg-black/90 backdrop-blur-xs">
         <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-4 px-6 py-3.5">
           <div className="flex items-center gap-3">
             <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-sky-500/20 font-bold text-sky-400">
@@ -97,7 +97,7 @@ export default function App() {
                 className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition-colors ${
                   tab === id
                     ? 'bg-sky-500/20 text-sky-300'
-                    : 'text-slate-400 hover:bg-slate-800 hover:text-slate-200'
+                    : 'text-neutral-400 hover:bg-neutral-900 hover:text-neutral-200'
                 }`}
               >
                 <Icon className="h-3.5 w-3.5" />

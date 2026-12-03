@@ -102,7 +102,7 @@ export function SetupWizard() {
 
   return (
     <div className="grid gap-6 lg:grid-cols-2">
-      <form onSubmit={handleCreateProfile} className="space-y-4 rounded-xl border border-slate-800 bg-slate-900/60 p-5">
+      <form onSubmit={handleCreateProfile} className="space-y-4 rounded-xl border border-neutral-800/80 bg-neutral-950 p-5">
         <h2 className="text-base font-semibold text-white">Step 1: What Does Success Look Like? (Target Profile)</h2>
         {statusMsg && <p className="rounded-lg bg-sky-500/15 px-3 py-2 text-xs text-sky-300">{statusMsg}</p>}
         <div className="grid gap-3 sm:grid-cols-2">
@@ -173,7 +173,7 @@ export function SetupWizard() {
         </button>
       </form>
 
-      <div className="space-y-4 rounded-xl border border-slate-800 bg-slate-900/60 p-5">
+      <div className="space-y-4 rounded-xl border border-neutral-800/80 bg-neutral-950 p-5">
         <h2 className="text-base font-semibold text-white">Libraries</h2>
         <form onSubmit={handleCreateLibrary} className="grid gap-2 sm:grid-cols-3">
           <input placeholder="Library Name" value={libName} onChange={(e) => setLibName(e.target.value)} className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white" />
@@ -190,7 +190,7 @@ export function SetupWizard() {
 
         <div className="space-y-2">
           {libraries.map((lib) => (
-            <div key={lib.id} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-800 bg-slate-950/70 p-3">
+            <div key={lib.id} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-neutral-800 bg-black p-3">
               <div>
                 <div className="font-medium text-white">{lib.name}</div>
                 <div className="text-xs text-slate-400">{lib.paths.join(', ')}</div>
@@ -220,8 +220,8 @@ export function SetupWizard() {
       </div>
 
       {confirmAutoDeleteLib && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4">
-          <div className="max-w-md rounded-xl border-2 border-rose-500 bg-slate-900 p-6 shadow-2xl">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 p-4">
+          <div className="max-w-md rounded-xl border-2 border-rose-500 bg-neutral-950 p-6 shadow-2xl">
             <div className="flex items-center gap-3 text-rose-400">
               <AlertTriangle className="h-7 w-7 shrink-0" />
               <h3 className="text-lg font-bold uppercase">Danger: Enable Auto-Delete Failures?</h3>

@@ -39,14 +39,14 @@ export function Dashboard() {
   return (
     <div className="space-y-6">
       <div className="grid gap-4 md:grid-cols-4">
-        <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-4">
-          <div className="flex items-center gap-2 text-xs font-medium uppercase text-slate-400">
+        <div className="rounded-xl border border-neutral-800/80 bg-neutral-950 p-4">
+          <div className="flex items-center gap-2 text-xs font-medium uppercase text-neutral-400">
             <Clock className="h-4 w-4 text-sky-400" /> Global Queue ETA
           </div>
           <div className="mt-2 text-2xl font-bold text-white">
             {stats ? formatDurationSec(stats.estimated_eta_sec) : '—'}
           </div>
-          <div className="mt-1 text-xs text-slate-500">{totalQueued} queued files</div>
+          <div className="mt-1 text-xs text-neutral-500">{totalQueued} queued files</div>
         </div>
 
         {([
@@ -56,15 +56,15 @@ export function Dashboard() {
         ] as const).map(({ key, label, icon: Icon, color }) => {
           const bucket = stats?.queue_buckets.find((b) => b.worker_type === key);
           return (
-            <div key={key} className="rounded-xl border border-slate-800 bg-slate-900/60 p-4">
+            <div key={key} className="rounded-xl border border-neutral-800/80 bg-neutral-950 p-4">
               <div className="flex items-center justify-between">
-                <span className="flex items-center gap-2 text-xs font-medium uppercase text-slate-400">
+                <span className="flex items-center gap-2 text-xs font-medium uppercase text-neutral-400">
                   <Icon className={`h-4 w-4 ${color}`} /> {label}
                 </span>
                 <div className="flex items-center gap-1.5">
                   <button
                     onClick={() => adjustWorker(key, -1)}
-                    className="rounded-md border border-slate-700 bg-slate-800 p-1 text-slate-300 hover:bg-slate-700"
+                    className="rounded-md border border-neutral-800 bg-black p-1 text-neutral-300 hover:bg-neutral-900"
                   >
                     <Minus className="h-3.5 w-3.5" />
                   </button>
@@ -73,13 +73,13 @@ export function Dashboard() {
                   </span>
                   <button
                     onClick={() => adjustWorker(key, 1)}
-                    className="rounded-md border border-slate-700 bg-slate-800 p-1 text-slate-300 hover:bg-slate-700"
+                    className="rounded-md border border-neutral-800 bg-black p-1 text-neutral-300 hover:bg-neutral-900"
                   >
                     <Plus className="h-3.5 w-3.5" />
                   </button>
                 </div>
               </div>
-              <div className="mt-2 text-xs text-slate-400">
+              <div className="mt-2 text-xs text-neutral-400">
                 Backlog: {bucket?.queued_count ?? 0} ({formatBytes(bucket?.queued_bytes)})
               </div>
             </div>
@@ -87,23 +87,23 @@ export function Dashboard() {
         })}
       </div>
 
-      <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-5">
+      <div className="rounded-xl border border-neutral-800/80 bg-neutral-950 p-5">
         <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
           <div>
             <h2 className="text-base font-semibold text-white">Transcode Throughput</h2>
-            <p className="text-xs text-slate-400">Completed files and storage space saved over time</p>
+            <p className="text-xs text-neutral-400">Completed files and storage space saved over time</p>
           </div>
           <div className="flex items-center gap-3">
-            <label className="flex items-center gap-2 text-xs text-slate-300">
+            <label className="flex items-center gap-2 text-xs text-neutral-300">
               <input
                 type="checkbox"
                 checked={showSavedGB}
                 onChange={(e) => setShowSavedGB(e.target.checked)}
-                className="rounded border-slate-700 bg-slate-800"
+                className="rounded border-neutral-700 bg-black"
               />
               Overlay Space Saved (GB)
             </label>
-            <div className="inline-flex rounded-lg border border-slate-800 bg-slate-950 p-0.5 text-xs">
+            <div className="inline-flex rounded-lg border border-neutral-800 bg-black p-0.5 text-xs">
               {(['hourly', 'daily', 'weekly'] as const).map((g) => (
                 <button
                   key={g}
@@ -122,12 +122,12 @@ export function Dashboard() {
         <div className="h-64 w-full">
           <ResponsiveContainer width="100%" height="100%">
             <LineChart data={stats?.throughput ?? []}>
-              <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" />
-              <XAxis dataKey="bucket" stroke="#64748b" fontSize={12} />
+              <CartesianGrid strokeDasharray="3 3" stroke="#171717" />
+              <XAxis dataKey="bucket" stroke="#737373" fontSize={12} />
               <YAxis yAxisId="left" stroke="#38bdf8" fontSize={12} />
               {showSavedGB && <YAxis yAxisId="right" orientation="right" stroke="#34d399" fontSize={12} />}
               <Tooltip
-                contentStyle={{ backgroundColor: '#0f172a', borderColor: '#334155', fontSize: '12px' }}
+                contentStyle={{ backgroundColor: '#000000', borderColor: '#262626', fontSize: '12px' }}
               />
               <Line yAxisId="left" type="monotone" dataKey="count" name="Transcodes" stroke="#38bdf8" strokeWidth={2} dot={false} />
               {showSavedGB && (
