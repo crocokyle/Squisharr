@@ -2,6 +2,8 @@
 
 Declarative media transcoder with GPU/CPU/I/O worker pools, smart Test Mode sampling, and a live web dashboard.
 
+![Squisharr Dashboard](docs/dashboard.jpg)
+
 ## Features
 
 - **Declarative Target Profiles**: Configure desired container (`mkv`, `mp4`, `m4v`, `webm`, `mov`), metadata/chapter stripping, accepted video codecs (`hevc`, `av1`, `h264`, `vp9`), quality presets & advanced encoder overrides (`cq`, `ten_bit`, `encoder_preset`, `max_bitrate_kbps`), resolution rules, HDR/Dolby Vision Profile 5 handling, audio codec/channel/language rules, subtitle policies, size guardrails, and idle CPU/GPU overflow backfill.
