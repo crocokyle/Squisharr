@@ -172,7 +172,7 @@ func runRemoteJob(ctx context.Context, conn *grpc.ClientConn, nodeID, cacheDir, 
 		_ = conn.Invoke(ctx, "/"+nodegrpc.ServiceName+"/ReportJobProgress", &nodegrpc.JobProgressRequest{
 			JobID:   job.JobID,
 			NodeID:  nodeID,
-			Stage:   "Streaming to node",
+			Stage:   "Sending to node",
 			LogText: logBuf.String(),
 		}, &progResp)
 		fmt.Fprintf(&logBuf, "[orchestration] streaming source via gRPC to %s\n", stagedInput)
@@ -260,7 +260,7 @@ func runRemoteJob(ctx context.Context, conn *grpc.ClientConn, nodeID, cacheDir, 
 		JobID:   job.JobID,
 		NodeID:  nodeID,
 		Percent: 100,
-		Stage:   "Streaming to server",
+		Stage:   "Sending to server",
 		LogText: logBuf.String(),
 	}, &upProgResp)
 	fmt.Fprintf(&logBuf, "[orchestration] streaming output via gRPC back to server\n")

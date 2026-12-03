@@ -53,6 +53,25 @@ func VerifyAndDeliver(
 	outputDir string,
 	libRoots []string,
 ) (string, VerificationResult, error) {
+	return VerifyAndDeliverWithStage(ctx, ffprobePath, origPath, tempOutPath, targetExt, requireSmaller, maxSizeRatio, outputDir, libRoots, nil)
+}
+
+// VerifyAndDeliverWithStage behaves like VerifyAndDeliver while reporting individual stage transitions.
+func VerifyAndDeliverWithStage(
+	ctx context.Context,
+	ffprobePath string,
+	origPath string,
+	tempOutPath string,
+	targetExt string,
+	requireSmaller bool,
+	maxSizeRatio float64,
+	outputDir string,
+	libRoots []string,
+	onStage func(string),
+) (string, VerificationResult, error) {
+	if onStage != nil {
+		onStage("Verifying output (ffprobe)")
+	}
 	var ver VerificationResult
 
 	origInfo, err := os.Stat(origPath)
@@ -139,6 +158,9 @@ func VerifyAndDeliver(
 	finalPath := filepath.Join(dir, fmt.Sprintf("%s.%s", stem, targetExt))
 
 	swapPath := filepath.Join(dir, fmt.Sprintf(".%s.squisharr.swap.%s", stem, targetExt))
+	if onStage != nil {
+		onStage("Copying back (SHA-256)")
+	}
 	if err := moveFile(tempOutPath, swapPath); err != nil {
 		_ = os.Remove(swapPath)
 		return "", ver, fmt.Errorf("stage swap in target dir: %w", err)

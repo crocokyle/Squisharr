@@ -280,7 +280,7 @@ func (s *Scheduler) ExecuteJob(ctx context.Context, job *db.Job, mf db.MediaFile
 	if inputPath != "" && inputPath != mf.Path {
 		stagedInput = inputPath
 		if s.Tracker != nil {
-			s.Tracker.SetStage(job.ID, "Copying to cache")
+			s.Tracker.SetStage(job.ID, "Copying to cache (SHA-256)")
 		}
 		fmt.Fprintf(&logBuf, "[orchestration] staging_input=%s -> %s\n", mf.Path, stagedInput)
 		if copyErr := CopyFile(mf.Path, stagedInput); copyErr != nil {
@@ -360,13 +360,14 @@ func (s *Scheduler) ExecuteJob(ctx context.Context, job *db.Job, mf db.MediaFile
 			_ = os.Remove(mf.Path)
 		}
 	} else {
+		var stageFn func(string)
 		if s.Tracker != nil {
-			s.Tracker.SetStage(job.ID, "Validating & copying back")
+			stageFn = func(st string) { s.Tracker.SetStage(job.ID, st) }
 		}
-		finalPath, ver, verErr := VerifyAndDeliver(
+		finalPath, ver, verErr := VerifyAndDeliverWithStage(
 			ctx, s.ffprobePath, mf.Path, tempOutPath,
 			compiled.OutputExt, spec.Guardrail.RequireSmaller, spec.Guardrail.MaxSizeRatio,
-			lib.OutputDir, lib.Paths,
+			lib.OutputDir, lib.Paths, stageFn,
 		)
 		verBytes, _ := json.Marshal(ver)
 		job.VerificationJSON = string(verBytes)
@@ -649,8 +650,9 @@ func (s *Scheduler) CompleteRemoteJob(ctx context.Context, req *nodegrpc.Complet
 
 	remoteOut := filepath.Join(s.GetCacheDir(), fmt.Sprintf("%s.remote.out", job.ID))
 	defer os.Remove(remoteOut)
+	var stageFn func(string)
 	if s.Tracker != nil {
-		s.Tracker.SetStage(job.ID, "Validating & delivering")
+		stageFn = func(st string) { s.Tracker.SetStage(job.ID, st) }
 		defer s.Tracker.Delete(job.ID)
 	}
 	s.liveLogMu.Lock()
@@ -668,9 +670,9 @@ func (s *Scheduler) CompleteRemoteJob(ctx context.Context, req *nodegrpc.Complet
 		return &nodegrpc.CompleteJobResponse{OK: true}, nil
 	}
 
-	finalPath, ver, err := VerifyAndDeliver(
+	finalPath, ver, err := VerifyAndDeliverWithStage(
 		ctx, s.ffprobePath, mf.Path, remoteOut, diff.TargetContainer,
-		spec.Guardrail.RequireSmaller, spec.Guardrail.MaxSizeRatio, lib.OutputDir, lib.Paths,
+		spec.Guardrail.RequireSmaller, spec.Guardrail.MaxSizeRatio, lib.OutputDir, lib.Paths, stageFn,
 	)
 	verBytes, _ := json.Marshal(ver)
 	job.VerificationJSON = string(verBytes)

@@ -333,7 +333,7 @@ function JobTable({ tab, mode = 'live', refreshKey = 0, nodeFilter = 'all', onOp
                     </span>
                   )}
                   <span className="truncate">
-                    {tab === 'active' ? (job.file_path.split(/[\\/]/).pop() || job.file_path) : job.file_path}
+                    {job.file_path.split(/[\\/]/).pop() || job.file_path}
                   </span>
                 </div>
               </td>
@@ -362,10 +362,8 @@ function JobTable({ tab, mode = 'live', refreshKey = 0, nodeFilter = 'all', onOp
                 </div>
               </td>
               {tab === 'active' && (
-                <td className="px-4 py-3 text-xs whitespace-nowrap">
-                  <span className="inline-flex items-center rounded-md border border-neutral-800 bg-black px-2 py-0.5 font-medium text-neutral-200">
-                    {job.stage || 'Running'}
-                  </span>
+                <td className="px-4 py-3 text-xs text-neutral-300 whitespace-nowrap">
+                  {job.stage || 'Running'}
                 </td>
               )}
               {tab === 'active' && (
