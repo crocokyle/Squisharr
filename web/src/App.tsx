@@ -30,7 +30,7 @@ export default function App() {
 
   const [tab, setTab] = useState<NavTab>(() => tabFromPath(window.location.pathname));
   const [historyTarget, setHistoryTarget] = useState<{ id: number; path: string; mode: 'live' | 'test' } | null>(null);
-  const [workersPaused, setWorkersPaused] = useState<boolean>(false);
+  const [workersPaused, setWorkersPaused] = useState<boolean>(true);
   const [liveJobCounts, setLiveJobCounts] = useState<JobStatusCounts | undefined>();
 
   const navigate = (next: NavTab) => {

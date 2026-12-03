@@ -180,3 +180,10 @@ func TestVerifyAndDeliverToOutputDirPreservesOriginal(t *testing.T) {
 		t.Fatalf("expected delivered file %q to exist: %v", finalPath, err)
 	}
 }
+
+func TestSchedulerStartsPausedByDefault(t *testing.T) {
+	sched := New(nil, nil, config.Config{}, nil, "", "")
+	if !sched.IsPaused() {
+		t.Fatalf("expected new scheduler to start paused by default")
+	}
+}

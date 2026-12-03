@@ -72,6 +72,7 @@ func New(store *db.DB, logStore *logs.Store, cfg config.Config, encoder compiler
 		ffmpegPath:    ffmpegPath,
 		ffprobePath:   ffprobePath,
 		counts:        counts,
+		paused:        true,
 		activeCancels: make(map[string]context.CancelFunc),
 	}
 }
