@@ -891,7 +891,7 @@ test.describe('Squisharr Web UI', () => {
   test('Queue and Active Jobs tables have visible resizable column handles and Active Jobs shows Size column', async ({ page }) => {
     const errors = trackErrors(page);
 
-    await page.route('**/api/jobs/running', async (route) => {
+    await page.route('**/api/jobs/active', async (route) => {
       await route.fulfill({
         status: 200,
         contentType: 'application/json',
@@ -946,6 +946,40 @@ test.describe('Squisharr Web UI', () => {
     let iqEnabled = true;
     let queueSort = 'none';
 
+    await page.route('**/api/jobs/queue', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify([
+          {
+            id: 'q-sort-1',
+            file_id: 201,
+            library_id: 1,
+            library_name: 'Movies',
+            worker_type: 'gpu',
+            status: 'queued',
+            original_size_bytes: 1024 * 1024 * 1024,
+            file_path: '/media/MovieA.mkv',
+            video_codec: 'h264',
+            resolution: '1920x1080',
+            task_diff_json: JSON.stringify([{ type: 'video_transcode', target_codec: 'hevc' }]),
+          },
+          {
+            id: 'q-sort-2',
+            file_id: 202,
+            library_id: 1,
+            library_name: 'Movies',
+            worker_type: 'gpu',
+            status: 'queued',
+            original_size_bytes: 3 * 1024 * 1024 * 1024,
+            file_path: '/media/MovieB.mkv',
+            video_codec: 'hevc',
+            resolution: '3840x2160',
+            task_diff_json: JSON.stringify([{ type: 'video_transcode', target_codec: 'hevc' }]),
+          },
+        ]),
+      });
+    });
     await page.route('**/api/workers', async (route) => {
       if (route.request().method() === 'GET') {
         await route.fulfill({
@@ -958,8 +992,8 @@ test.describe('Squisharr Web UI', () => {
       await route.continue();
     });
     await page.route('**/api/workers/intelligent-queuing', async (route) => {
-      const body = route.request().postDataJSON() as { intelligent_queuing: boolean };
-      iqEnabled = body.intelligent_queuing;
+      const body = route.request().postDataJSON() as { enabled: boolean };
+      iqEnabled = body.enabled;
       await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ intelligent_queuing: iqEnabled }) });
     });
     await page.route('**/api/workers/queue-sort', async (route) => {
