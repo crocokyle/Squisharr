@@ -261,14 +261,14 @@ export function Dashboard({ mode = 'live', refreshKey = 0, onStats, onNodesChang
           return (
             <div className="rounded-xl border border-neutral-800/80 bg-neutral-950 p-4">
               <div className="flex items-center gap-2 text-xs font-medium uppercase text-neutral-400">
-                <CheckCircle2 className="h-4 w-4 text-sky-400" /> Library Progress
+                <CheckCircle2 className="h-4 w-4 text-sky-400" /> Media Conversion Progress
               </div>
               <div className="mt-2 flex items-baseline justify-between gap-2">
                 <span className="text-2xl font-bold text-white">
                   {stats ? `${libPct.toFixed(1)}%` : '—'}
                 </span>
                 <span className="font-mono text-xs text-neutral-400">
-                  {libDone}/{libTotal}
+                  {libDone}/{libTotal} files
                 </span>
               </div>
               <div className="mt-2 h-2 w-full overflow-hidden rounded-full bg-neutral-800">
