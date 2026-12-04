@@ -2,7 +2,7 @@
 
 Declarative media transcoder with GPU/CPU/I/O worker pools, smart Test Mode sampling, and a live web dashboard.
 
-![Squisharr Dashboard](docs/dashboard.jpg)
+![Squisharr Dashboard](docs/dashboard.png)
 
 ## Features
 
