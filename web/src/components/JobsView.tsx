@@ -8,6 +8,8 @@ interface TableProps {
   refreshKey?: number;
   nodeFilter?: string;
   nodeLabels?: Record<string, string>;
+  queueSort?: string;
+  onQueueSortFromHeader?: (nextSort: string) => void;
   onOpenHistory: (fileId: number, filePath: string) => void;
 }
 
@@ -135,7 +137,37 @@ function getWorkerCriteriaBadges(job: EnrichedJob): { label: string; title: stri
 
 type SortKey = 'file' | 'library' | 'codec' | 'resolution' | 'tasks' | 'fps' | 'progress' | 'eta' | 'status' | 'bottleneck' | 'original' | 'output' | 'ratio' | 'time';
 
-function JobTable({ tab, mode = 'live', refreshKey = 0, nodeFilter = 'all', nodeLabels = {}, onOpenHistory }: TableProps) {
+const SORT_KEY_TO_QUEUE_SORT: Partial<Record<SortKey, { asc: string; desc: string }>> = {
+  file: { asc: 'filename_asc', desc: 'filename_desc' },
+  codec: { asc: 'video_codec_asc', desc: 'video_codec_desc' },
+  resolution: { asc: 'resolution_asc', desc: 'resolution_desc' },
+  original: { asc: 'size_asc', desc: 'size_desc' },
+};
+
+function queueSortToHeaderSort(qs?: string): { key: SortKey; dir: 'asc' | 'desc' } | null {
+  switch (qs) {
+    case 'filename_asc':
+      return { key: 'file', dir: 'asc' };
+    case 'filename_desc':
+      return { key: 'file', dir: 'desc' };
+    case 'video_codec_asc':
+      return { key: 'codec', dir: 'asc' };
+    case 'video_codec_desc':
+      return { key: 'codec', dir: 'desc' };
+    case 'resolution_asc':
+      return { key: 'resolution', dir: 'asc' };
+    case 'resolution_desc':
+      return { key: 'resolution', dir: 'desc' };
+    case 'size_asc':
+      return { key: 'original', dir: 'asc' };
+    case 'size_desc':
+      return { key: 'original', dir: 'desc' };
+    default:
+      return null;
+  }
+}
+
+function JobTable({ tab, mode = 'live', refreshKey = 0, nodeFilter = 'all', nodeLabels = {}, queueSort, onQueueSortFromHeader, onOpenHistory }: TableProps) {
   const [jobs, setJobs] = useState<EnrichedJob[]>([]);
   const [loading, setLoading] = useState(true);
   const [pageIndex, setPageIndex] = useState(0);
@@ -202,11 +234,14 @@ function JobTable({ tab, mode = 'live', refreshKey = 0, nodeFilter = 'all', node
   const pageSize = 50;
 
   const toggleSort = (key: SortKey) => {
-    if (sortKey === key) {
-      setSortDir((d) => (d === 'asc' ? 'desc' : 'asc'));
-    } else {
-      setSortKey(key);
-      setSortDir('asc');
+    const nextDir: 'asc' | 'desc' = sortKey === key ? (sortDir === 'asc' ? 'desc' : 'asc') : 'asc';
+    setSortKey(key);
+    setSortDir(nextDir);
+    if (tab === 'queue' && onQueueSortFromHeader) {
+      const mapping = SORT_KEY_TO_QUEUE_SORT[key];
+      if (mapping) {
+        onQueueSortFromHeader(mapping[nextDir]);
+      }
     }
   };
 
@@ -332,7 +367,13 @@ function JobTable({ tab, mode = 'live', refreshKey = 0, nodeFilter = 'all', node
   useEffect(() => {
     setPageIndex(0);
     if (tab === 'queue') {
-      setSortKey(null);
+      const mapped = queueSortToHeaderSort(queueSort);
+      if (mapped) {
+        setSortKey(mapped.key);
+        setSortDir(mapped.dir);
+      } else {
+        setSortKey(null);
+      }
     }
     load(true);
     const timer = setInterval(() => {
@@ -340,6 +381,17 @@ function JobTable({ tab, mode = 'live', refreshKey = 0, nodeFilter = 'all', node
     }, 2000);
     return () => clearInterval(timer);
   }, [tab, mode, refreshKey]);
+
+  useEffect(() => {
+    if (tab !== 'queue') return;
+    const mapped = queueSortToHeaderSort(queueSort);
+    if (mapped) {
+      setSortKey(mapped.key);
+      setSortDir(mapped.dir);
+    } else if (queueSort === 'none') {
+      setSortKey(null);
+    }
+  }, [tab, queueSort]);
 
   const handleRequeue = async (e: React.MouseEvent, id: string) => {
     e.stopPropagation();
@@ -929,8 +981,18 @@ export function ActiveJobsCard({
         }
       })
       .catch(() => {});
+    const onWorkersChanged = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ intelligent_queuing?: boolean }>).detail;
+      if (detail && typeof detail.intelligent_queuing === 'boolean') {
+        setIntelligentQueuing(detail.intelligent_queuing);
+      }
+    };
+    window.addEventListener('squisharr:workers-changed', onWorkersChanged);
     const t = setInterval(loadNodes, 5000);
-    return () => clearInterval(t);
+    return () => {
+      window.removeEventListener('squisharr:workers-changed', onWorkersChanged);
+      clearInterval(t);
+    };
   }, [mode]);
 
   const nodeTabs =
@@ -1117,6 +1179,33 @@ export function JobTabsCard({
     }
   };
 
+  const handleQueueSortFromHeader = async (next: string) => {
+    const prevSort = queueSort;
+    const prevIQ = intelligentQueuing;
+    setQueueSort(next);
+    if (prevIQ) setIntelligentQueuing(false);
+    setSavingSort(true);
+    try {
+      if (prevIQ) {
+        await api.setIntelligentQueuing(false);
+      }
+      const res = await api.setQueueSort(next);
+      const finalSort = res.queue_sort || next;
+      setQueueSort(finalSort);
+      window.dispatchEvent(
+        new CustomEvent('squisharr:workers-changed', {
+          detail: { intelligent_queuing: false, queue_sort: finalSort },
+        }),
+      );
+      setLocalRefresh((k) => k + 1);
+    } catch {
+      setQueueSort(prevSort);
+      setIntelligentQueuing(prevIQ);
+    } finally {
+      setSavingSort(false);
+    }
+  };
+
   const handleRequeueAll = async () => {
     await api.requeueAll(mode === 'test');
     setLocalRefresh((k) => k + 1);
@@ -1230,7 +1319,14 @@ export function JobTabsCard({
           )}
         </div>
       </div>
-      <JobTable tab={subTab} mode={mode} refreshKey={refreshKey + localRefresh} onOpenHistory={onOpenHistory} />
+      <JobTable
+        tab={subTab}
+        mode={mode}
+        refreshKey={refreshKey + localRefresh}
+        queueSort={queueSort}
+        onQueueSortFromHeader={mode === 'live' ? handleQueueSortFromHeader : undefined}
+        onOpenHistory={onOpenHistory}
+      />
     </div>
   );
 }
