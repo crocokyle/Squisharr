@@ -8,7 +8,7 @@ on:
 
 env:
   REGISTRY: ghcr.io
-  IMAGE_NAME: ${{ github.repository }}
+  IMAGE_NAME: crocokyle/squisharr
 
 jobs:
   test:
@@ -49,8 +49,8 @@ jobs:
       - name: Seed sample media, profile, and library for E2E
         run: |
           docker exec squisharr-ci mkdir -p /media/ci-sample/nested/subdir
-          docker exec squisharr-ci ffmpeg -y -loglevel error -f lavfi -i testsrc=duration=8:size=1280x720:rate=24 -f lavfi -i sine=frequency=1000:duration=8 -c:v libx264 -c:a aac /media/ci-sample/sample1.mkv
-          docker exec squisharr-ci ffmpeg -y -loglevel error -f lavfi -i testsrc=duration=8:size=1920x1080:rate=24 -f lavfi -i sine=frequency=500:duration=8 -c:v libx264 -c:a ac3 /media/ci-sample/nested/subdir/sample2.mkv
+          docker exec squisharr-ci ffmpeg -y -loglevel error -f lavfi -i testsrc=duration=25:size=1280x720:rate=24 -f lavfi -i sine=frequency=1000:duration=25 -c:v libx264 -preset ultrafast -c:a aac /media/ci-sample/sample1.mkv
+          docker exec squisharr-ci ffmpeg -y -loglevel error -f lavfi -i testsrc=duration=25:size=1920x1080:rate=24 -f lavfi -i sine=frequency=500:duration=25 -c:v libx264 -preset ultrafast -c:a ac3 /media/ci-sample/nested/subdir/sample2.mkv
           curl -sf -X POST http://127.0.0.1:8484/api/profiles \
             -H 'Content-Type: application/json' \
             -d '{"name":"CI HEVC","config_json":"{\"container\":{\"mode\":\"any_of\",\"target\":\"mkv\"},\"video\":{\"mode\":\"any_of\",\"codecs\":[\"hevc\"],\"quality_preset\":\"balanced\"},\"audio\":{\"mode\":\"any_of\",\"codecs\":[\"aac\"],\"max_channels\":2},\"subtitles\":{\"mode\":\"keep_all\"},\"guardrail\":{\"require_smaller\":false,\"max_size_ratio\":1.0}}"}' >/dev/null
