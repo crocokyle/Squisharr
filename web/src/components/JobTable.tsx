@@ -575,8 +575,8 @@ export function JobTable({ tab, mode = 'live', refreshKey = 0, nodeFilter = 'all
             {tab === 'active' && renderSortHeader('progress', 'Progress')}
             {tab === 'active' && renderSortHeader('eta', 'ETA')}
             {tab === 'failures' && renderSortHeader('status', 'Status', '', statusHelpButton)}
-            {renderSortHeader('original', tab === 'queue' || tab === 'active' ? 'Size' : 'Original')}
-            {(tab === 'success' || tab === 'failures') && renderSortHeader('output', 'After')}
+            {renderSortHeader('original', tab === 'success' ? 'Original' : 'Size')}
+            {tab === 'success' && renderSortHeader('output', 'After')}
             {tab === 'success' && renderSortHeader('ratio', 'Ratio')}
             {(tab === 'success' || tab === 'failures') && renderSortHeader('time', 'Time')}
             <th
@@ -764,7 +764,7 @@ export function JobTable({ tab, mode = 'live', refreshKey = 0, nodeFilter = 'all
               <td className={`px-4 ${tab === 'active' ? 'py-1.5 text-xs whitespace-nowrap' : 'py-3'} text-neutral-300`}>
                 {formatBytes(job.original_size_bytes)}
               </td>
-              {(tab === 'success' || tab === 'failures') && (
+              {tab === 'success' && (
                 <td className={`px-4 py-3 ${
                   job.output_size_bytes && job.output_size_bytes > job.original_size_bytes
                     ? 'text-amber-400'
@@ -786,7 +786,7 @@ export function JobTable({ tab, mode = 'live', refreshKey = 0, nodeFilter = 'all
                     : '—'}
                 </td>
               )}
-              {(tab === 'success' || tab === 'failures') && (
+              {tab === 'success' && (
                 <td className="whitespace-nowrap px-4 py-3 text-xs text-neutral-400">
                   {new Date(job.finished_at || job.queued_at).toLocaleString()}
                 </td>
