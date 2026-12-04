@@ -888,6 +888,7 @@ export function ActiveJobsCard({
                       if (typeof res.intelligent_queuing === 'boolean') {
                         setIntelligentQueuing(res.intelligent_queuing);
                       }
+                      window.dispatchEvent(new CustomEvent('squisharr:workers-changed', { detail: res }));
                     } catch {
                       setIntelligentQueuing(!next);
                     } finally {
@@ -979,6 +980,53 @@ export function JobTabsCard({
 }) {
   const [subTab, setSubTab] = useState<'queue' | 'success' | 'failures'>('queue');
   const [localRefresh, setLocalRefresh] = useState(0);
+  const [intelligentQueuing, setIntelligentQueuing] = useState(true);
+  const [queueSort, setQueueSort] = useState('none');
+  const [savingSort, setSavingSort] = useState(false);
+
+  useEffect(() => {
+    if (mode !== 'live') return;
+    const syncWorkers = () => {
+      api.getWorkers('live')
+        .then((w) => {
+          if (typeof w.intelligent_queuing === 'boolean') {
+            setIntelligentQueuing(w.intelligent_queuing);
+          }
+          if (w.queue_sort) {
+            setQueueSort(w.queue_sort);
+          }
+        })
+        .catch(() => {});
+    };
+    syncWorkers();
+    const onWorkersChanged = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ intelligent_queuing?: boolean; queue_sort?: string }>).detail;
+      if (detail && typeof detail.intelligent_queuing === 'boolean') {
+        setIntelligentQueuing(detail.intelligent_queuing);
+      }
+      if (detail && detail.queue_sort) {
+        setQueueSort(detail.queue_sort);
+      }
+      setLocalRefresh((k) => k + 1);
+    };
+    window.addEventListener('squisharr:workers-changed', onWorkersChanged);
+    return () => window.removeEventListener('squisharr:workers-changed', onWorkersChanged);
+  }, [mode, refreshKey]);
+
+  const handleQueueSortChange = async (next: string) => {
+    const prev = queueSort;
+    setQueueSort(next);
+    setSavingSort(true);
+    try {
+      const res = await api.setQueueSort(next);
+      if (res.queue_sort) setQueueSort(res.queue_sort);
+      setLocalRefresh((k) => k + 1);
+    } catch {
+      setQueueSort(prev);
+    } finally {
+      setSavingSort(false);
+    }
+  };
 
   const handleRequeueAll = async () => {
     await api.requeueAll(mode === 'test');
@@ -993,7 +1041,46 @@ export function JobTabsCard({
   return (
     <div className="rounded-xl border border-neutral-800/80 bg-neutral-950 overflow-hidden">
       <div className="grid grid-cols-1 items-center gap-2 border-b border-neutral-800/80 px-5 py-3 sm:grid-cols-3">
-        <div className="hidden sm:block" />
+        <div className="flex items-center">
+          {mode === 'live' && subTab === 'queue' && (
+            <select
+              aria-label="Queue sort strategy"
+              value={queueSort}
+              disabled={intelligentQueuing || savingSort}
+              title={
+                intelligentQueuing
+                  ? 'Disable "Intelligent hardware queuing" to use manual queue sorting'
+                  : 'Manual queue sort order'
+              }
+              onChange={(e) => handleQueueSortChange(e.target.value)}
+              className="rounded-lg border border-neutral-800 bg-black px-2.5 py-1.5 text-xs text-neutral-200 focus:border-sky-500 focus:outline-none disabled:cursor-not-allowed disabled:opacity-45"
+            >
+              <option value="none">No Sort</option>
+              <option value="scanned_asc">Oldest (Scanned)</option>
+              <option value="scanned_desc">Newest (Scanned)</option>
+              <option value="modified_asc">Oldest (Modified)</option>
+              <option value="modified_desc">Newest (Modified)</option>
+              <option value="size_asc">Smallest</option>
+              <option value="size_desc">Largest</option>
+              <option value="video_codec_asc">Video Codec A-Z</option>
+              <option value="video_codec_desc">Video Codec Z-A</option>
+              <option value="audio_codec_asc">Audio Codec A-Z</option>
+              <option value="audio_codec_desc">Audio Codec Z-A</option>
+              <option value="container_asc">Container A-Z</option>
+              <option value="container_desc">Container Z-A</option>
+              <option value="filename_asc">Filename A-Z</option>
+              <option value="filename_desc">Filename Z-A</option>
+              <option value="path_asc">Path A-Z</option>
+              <option value="path_desc">Path Z-A</option>
+              <option value="bitrate_asc">Bitrate smallest</option>
+              <option value="bitrate_desc">Bitrate largest</option>
+              <option value="resolution_asc">Resolution smallest</option>
+              <option value="resolution_desc">Resolution largest</option>
+              <option value="duration_asc">Duration smallest</option>
+              <option value="duration_desc">Duration largest</option>
+            </select>
+          )}
+        </div>
         <div className="flex justify-center">
           <div className="inline-flex rounded-lg border border-neutral-800 bg-black p-0.5 text-xs">
           {([

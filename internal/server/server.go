@@ -234,6 +234,9 @@ func New(cfg config.Config, store *db.DB, logStore *logs.Store, sched *scheduler
 			if iq, err := store.GetAppSetting("intelligent_queuing"); err == nil && iq == "false" {
 				sched.SetIntelligentQueuing(false)
 			}
+			if qs, err := store.GetAppSetting("queue_sort"); err == nil && db.IsValidQueueSort(qs) {
+				sched.SetQueueSort(qs)
+			}
 			allowCPU, _ := store.GetAppSetting("local_allow_cpu_for_gpu")
 			allowGPU, _ := store.GetAppSetting("local_allow_gpu_for_cpu")
 			sched.SetLocalOverflow(allowCPU == "true", allowGPU == "true")
@@ -291,6 +294,7 @@ func (s *Server) Handler() http.Handler {
 	api.HandleFunc("PUT /api/workers", s.handleSetWorkers)
 	api.HandleFunc("POST /api/workers/paused", s.handleSetWorkersPaused)
 	api.HandleFunc("POST /api/workers/intelligent-queuing", s.handleSetIntelligentQueuing)
+	api.HandleFunc("POST /api/workers/queue-sort", s.handleSetQueueSort)
 	api.HandleFunc("GET /api/dashboard/stats", s.handleDashboardStatsForMode(false))
 
 	api.HandleFunc("GET /api/jobs/queue", s.handleJobsByStatus(db.JobStatusQueued, false))
@@ -698,6 +702,7 @@ func (s *Server) handleGetWorkers(w http.ResponseWriter, r *http.Request) {
 		"io":                  c.IO,
 		"paused":              paused,
 		"intelligent_queuing": s.sched.GetIntelligentQueuing(),
+		"queue_sort":          s.sched.GetQueueSort(),
 	})
 }
 
@@ -741,6 +746,25 @@ func (s *Server) handleSetIntelligentQueuing(w http.ResponseWriter, r *http.Requ
 			val = "true"
 		}
 		_ = s.store.SetAppSetting("intelligent_queuing", val)
+	}
+	s.handleGetWorkers(w, r)
+}
+
+func (s *Server) handleSetQueueSort(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Sort string `json:"sort"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json"})
+		return
+	}
+	if !db.IsValidQueueSort(req.Sort) {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid queue sort"})
+		return
+	}
+	s.sched.SetQueueSort(req.Sort)
+	if s.store != nil {
+		_ = s.store.SetAppSetting("queue_sort", req.Sort)
 	}
 	s.handleGetWorkers(w, r)
 }
@@ -858,7 +882,13 @@ func (s *Server) handleDashboardStatsForMode(isTest bool) http.HandlerFunc {
 
 func (s *Server) handleJobsByStatus(status db.JobStatus, isTest bool) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		jobs, err := s.store.ListEnrichedJobsByStatus(status, isTest, 200)
+		var jobs []db.EnrichedJob
+		var err error
+		if status == db.JobStatusQueued && s.sched != nil && !s.sched.GetIntelligentQueuing() {
+			jobs, err = s.store.ListEnrichedQueuedJobsSorted(isTest, 200, s.sched.GetQueueSort())
+		} else {
+			jobs, err = s.store.ListEnrichedJobsByStatus(status, isTest, 200)
+		}
 		if err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 			return

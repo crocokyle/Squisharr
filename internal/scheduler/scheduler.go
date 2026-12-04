@@ -51,7 +51,8 @@ type Scheduler struct {
 	localAllowCPUForGPU bool
 	localAllowGPUForCPU bool
 	intelligentQueuing  bool
-	cpuSampler         metrics.CPUSampler
+	queueSort           string
+	cpuSampler          metrics.CPUSampler
 	cancelMu           sync.Mutex
 	activeCancels map[string]context.CancelFunc
 	claimMu       sync.Mutex
@@ -250,6 +251,26 @@ func (s *Scheduler) SetIntelligentQueuing(enabled bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.intelligentQueuing = enabled
+}
+
+// GetQueueSort returns the manual queue sorting strategy (used when intelligent queuing is disabled).
+func (s *Scheduler) GetQueueSort() string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.queueSort == "" {
+		return db.QueueSortNone
+	}
+	return s.queueSort
+}
+
+// SetQueueSort sets the manual queue sorting strategy.
+func (s *Scheduler) SetQueueSort(sortKey string) {
+	if !db.IsValidQueueSort(sortKey) {
+		sortKey = db.QueueSortNone
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.queueSort = sortKey
 }
 
 // NodeHeadroom captures live hardware utilization percentages on a node.
@@ -691,11 +712,17 @@ func (s *Scheduler) Start(ctx context.Context) {
 			if s.IsPaused() {
 				continue
 			}
-			queued, err := s.store.ListEnabledQueuedJobs(500)
+			smart := s.GetIntelligentQueuing()
+			var queued []db.Job
+			var err error
+			if smart {
+				queued, err = s.store.ListEnabledQueuedJobs(500)
+			} else {
+				queued, err = s.store.ListEnabledQueuedJobsSorted(500, s.GetQueueSort())
+			}
 			if err != nil || len(queued) == 0 {
 				continue
 			}
-			smart := s.GetIntelligentQueuing()
 			limits := s.GetWorkerCounts()
 			var bnCtx BottleneckContext
 			var localHR NodeHeadroom
@@ -985,11 +1012,17 @@ func (s *Scheduler) ClaimRemoteJob(_ context.Context, req *nodegrpc.ClaimJobRequ
 	s.claimMu.Lock()
 	defer s.claimMu.Unlock()
 
-	queued, err := s.store.ListEnabledQueuedJobs(100)
+	smart := s.GetIntelligentQueuing()
+	var queued []db.Job
+	var err error
+	if smart {
+		queued, err = s.store.ListEnabledQueuedJobs(100)
+	} else {
+		queued, err = s.store.ListEnabledQueuedJobsSorted(100, s.GetQueueSort())
+	}
 	if err != nil || len(queued) == 0 {
 		return &nodegrpc.ClaimJobResponse{HasJob: false}, nil
 	}
-	smart := s.GetIntelligentQueuing()
 	var bnCtx BottleneckContext
 	if smart {
 		bnCtx = s.buildBottleneckContext(req.NodeID)
