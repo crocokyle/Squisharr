@@ -1154,8 +1154,29 @@ test.describe('Squisharr Web UI', () => {
       await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ job_id: 'hist-job-1', log: 'line 1' }) });
     });
 
-    await page.goto('/test-mode');
-    await page.getByRole('button', { name: /Test Profile/ }).click();
+    await page.route('**/api/jobs/queue', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify([
+          {
+            id: 'hist-q-1',
+            file_id: 1,
+            library_id: 1,
+            library_name: 'Movies',
+            worker_type: 'gpu',
+            status: 'queued',
+            original_size_bytes: 1000,
+            file_path: '/media/MovieHist.mkv',
+            video_codec: 'h264',
+            resolution: '1920x1080',
+            task_diff_json: '[]',
+          },
+        ]),
+      });
+    });
+
+    await page.goto('/');
     await page.locator('tbody tr').first().click();
     await expect(page.getByRole('button', { name: 'Copy Command' })).toBeVisible();
     await expect(page.getByRole('button', { name: 'Copy Logs' })).toBeVisible();
