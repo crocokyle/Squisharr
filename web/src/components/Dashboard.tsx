@@ -617,6 +617,38 @@ export function Dashboard({ mode = 'live', refreshKey = 0, onStats, onNodesChang
         </div>
       )}
 
+      {mode === 'live' && (stats?.library_progress?.length ?? 0) > 0 && (
+        <div className="rounded-xl border border-neutral-800/80 bg-neutral-950 p-4">
+          <div className="mb-3 text-xs font-semibold uppercase tracking-wider text-neutral-400">
+            Library Progress
+          </div>
+          <div className="space-y-2.5">
+            {stats?.library_progress?.map((lib) => {
+              const pct = lib.total > 0 ? Math.min(100, (lib.completed / lib.total) * 100) : 0;
+              return (
+                <div key={lib.library_id} className="flex items-center gap-3">
+                  <span className="w-36 shrink-0 truncate text-xs font-medium text-neutral-200" title={lib.name}>
+                    {lib.name}
+                  </span>
+                  <div className="h-2 flex-1 overflow-hidden rounded-full bg-neutral-800">
+                    <div
+                      className="h-full rounded-full bg-sky-500 transition-all duration-300"
+                      style={{ width: `${pct}%` }}
+                    />
+                  </div>
+                  <span className="w-12 shrink-0 text-right font-mono text-xs font-semibold text-white">
+                    {pct.toFixed(1)}%
+                  </span>
+                  <span className="w-28 shrink-0 text-right font-mono text-xs text-neutral-400">
+                    {lib.completed}/{lib.total} files
+                  </span>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
       <div className={mode === 'live' ? 'grid gap-4 lg:grid-cols-2' : ''}>
         <div className="rounded-xl border border-neutral-800/80 bg-neutral-950 p-5">
           <div className="mb-4 flex flex-wrap items-center justify-between gap-3">

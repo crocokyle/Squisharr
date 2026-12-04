@@ -1117,6 +1117,41 @@ func (d *DB) GetLibraryProgress(isTest bool) (completed int64, total int64, err 
 	return completed, total, err
 }
 
+// LibraryProgressItem holds per-library completion counts for dashboard progress bars.
+type LibraryProgressItem struct {
+	LibraryID int64  `json:"library_id"`
+	Name      string `json:"name"`
+	Completed int64  `json:"completed"`
+	Total     int64  `json:"total"`
+}
+
+// GetPerLibraryProgress returns completion counts for each enabled library.
+func (d *DB) GetPerLibraryProgress() ([]LibraryProgressItem, error) {
+	rows, err := d.sql.Query(
+		`SELECT l.id, l.name,
+			COALESCE(SUM(CASE WHEN m.status IN ('compliant', 'success', 'ignored') THEN 1 ELSE 0 END), 0),
+			COUNT(m.id)
+		 FROM libraries l
+		 LEFT JOIN media_files m ON m.library_id = l.id
+		 WHERE l.enabled = 1
+		 GROUP BY l.id, l.name
+		 ORDER BY l.id ASC`,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []LibraryProgressItem
+	for rows.Next() {
+		var item LibraryProgressItem
+		if err := rows.Scan(&item.LibraryID, &item.Name, &item.Completed, &item.Total); err != nil {
+			return nil, err
+		}
+		out = append(out, item)
+	}
+	return out, rows.Err()
+}
+
 // GetThroughputStats aggregates completed transcodes by minute, hour, day, or week for the given mode,
 // shifting UTC finished_at timestamps by tzOffsetMinutes into the client's local timezone.
 func (d *DB) GetThroughputStats(granularity string, isTest bool, tzOffsetMinutes ...int) ([]ThroughputPoint, error) {

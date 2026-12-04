@@ -90,6 +90,13 @@ export interface JobStatusCounts {
   failures: number;
 }
 
+export interface LibraryProgressItem {
+  library_id: number;
+  name: string;
+  completed: number;
+  total: number;
+}
+
 export interface DashboardStats {
   throughput: ThroughputPoint[];
   queue_buckets: QueueBucketStats[];
@@ -98,6 +105,7 @@ export interface DashboardStats {
   total_completed_count: number;
   library_completed_count?: number;
   library_total_count?: number;
+  library_progress?: LibraryProgressItem[];
   workers: WorkerCounts;
   test_running?: boolean;
   job_counts?: JobStatusCounts;

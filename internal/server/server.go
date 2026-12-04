@@ -846,6 +846,13 @@ func (s *Server) handleDashboardStatsForMode(isTest bool) http.HandlerFunc {
 			return
 		}
 		libCompleted, libTotal, _ := s.store.GetLibraryProgress(isTest)
+		var libProgress []db.LibraryProgressItem
+		if !isTest {
+			libProgress, _ = s.store.GetPerLibraryProgress()
+		}
+		if libProgress == nil {
+			libProgress = []db.LibraryProgressItem{}
+		}
 		jobCounts, _ := s.store.GetJobStatusCounts(isTest)
 		var workers any
 		testRunning := false
@@ -876,6 +883,7 @@ func (s *Server) handleDashboardStatsForMode(isTest bool) http.HandlerFunc {
 			"total_completed_count":   completedCount,
 			"library_completed_count": libCompleted,
 			"library_total_count":     libTotal,
+			"library_progress":        libProgress,
 			"workers":                 workers,
 			"test_running":          testRunning,
 			"job_counts":            jobCounts,
