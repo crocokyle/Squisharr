@@ -424,7 +424,7 @@ func (d *DB) DeleteMediaFileByPathOrDir(libraryID int64, targetPath string) (int
 			}
 		}
 		_, _ = d.sql.Exec(
-			`DELETE FROM media_files WHERE id = ? AND NOT EXISTS (SELECT 1 FROM jobs WHERE file_id = ? AND status = 'running' AND is_test = 0)`,
+			`DELETE FROM media_files WHERE id = ? AND NOT EXISTS (SELECT 1 FROM jobs WHERE file_id = ? AND status IN ('running', 'success', 'failed') AND is_test = 0)`,
 			id, id,
 		)
 	}
@@ -432,7 +432,7 @@ func (d *DB) DeleteMediaFileByPathOrDir(libraryID int64, targetPath string) (int
 }
 
 // PruneMissingFilesForLibrary removes queued live jobs and media_files for libraryID whose paths
-// are absent from the seen set (unless a live job is currently running for that file).
+// are absent from the seen set (unless a live job is currently running or recorded in history).
 func (d *DB) PruneMissingFilesForLibrary(libraryID int64, seen map[string]struct{}) (int64, error) {
 	rows, err := d.sql.Query(`SELECT id, path FROM media_files WHERE library_id = ?`, libraryID)
 	if err != nil {
@@ -466,7 +466,7 @@ func (d *DB) PruneMissingFilesForLibrary(libraryID int64, seen map[string]struct
 			}
 		}
 		_, _ = d.sql.Exec(
-			`DELETE FROM media_files WHERE id = ? AND NOT EXISTS (SELECT 1 FROM jobs WHERE file_id = ? AND status = 'running' AND is_test = 0)`,
+			`DELETE FROM media_files WHERE id = ? AND NOT EXISTS (SELECT 1 FROM jobs WHERE file_id = ? AND status IN ('running', 'success', 'failed') AND is_test = 0)`,
 			id, id,
 		)
 	}

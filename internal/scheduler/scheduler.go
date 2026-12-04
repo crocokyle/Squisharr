@@ -610,7 +610,11 @@ func (s *Scheduler) executeJob(ctx context.Context, job *db.Job, mf db.MediaFile
 			fmt.Fprintf(&logBuf, "\n[orchestration] verification_failed=%s\n", verErr.Error())
 		} else {
 			job.Status = db.JobStatusSuccess
-			_ = s.store.UpdateMediaFileStatus(mf.ID, db.FileStatusSuccess, finalPath)
+			newPath := ""
+			if lib.OutputDir == "" && finalPath != mf.Path {
+				newPath = finalPath
+			}
+			_ = s.store.UpdateMediaFileStatus(mf.ID, db.FileStatusSuccess, newPath)
 			fmt.Fprintf(&logBuf, "\n[orchestration] atomic_replace=%s original=%d output=%d\n", finalPath, ver.OriginalSize, ver.OutputSize)
 		}
 	}
