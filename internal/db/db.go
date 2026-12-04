@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -329,6 +330,57 @@ func (d *DB) UpdateLibrary(lib *Library) error {
 func (d *DB) DeleteLibrary(id int64) error {
 	_, err := d.sql.Exec(`DELETE FROM libraries WHERE id = ?`, id)
 	return err
+}
+
+// ClearLibraryQueueOnPathChange removes queued live jobs for libraryID, resets queued media files
+// to pending, and deletes media_files no longer covered by newPaths (unless a job is running).
+func (d *DB) ClearLibraryQueueOnPathChange(libraryID int64, newPaths []string) error {
+	now := time.Now().UTC()
+	if _, err := d.sql.Exec(`DELETE FROM jobs WHERE library_id = ? AND status = 'queued' AND is_test = 0`, libraryID); err != nil {
+		return err
+	}
+	if _, err := d.sql.Exec(`UPDATE media_files SET status = ?, updated_at = ? WHERE library_id = ? AND status = ?`,
+		string(FileStatusPending), now, libraryID, string(FileStatusQueued)); err != nil {
+		return err
+	}
+	rows, err := d.sql.Query(`SELECT id, path FROM media_files WHERE library_id = ?`, libraryID)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+
+	var toDelete []int64
+	for rows.Next() {
+		var id int64
+		var p string
+		if err := rows.Scan(&id, &p); err != nil {
+			return err
+		}
+		if !pathUnderAnyRoot(p, newPaths) {
+			toDelete = append(toDelete, id)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, id := range toDelete {
+		_, _ = d.sql.Exec(
+			`DELETE FROM media_files WHERE id = ? AND NOT EXISTS (SELECT 1 FROM jobs WHERE file_id = ? AND status = 'running' AND is_test = 0)`,
+			id, id,
+		)
+	}
+	return nil
+}
+
+func pathUnderAnyRoot(filePath string, roots []string) bool {
+	cleanFile := filepath.Clean(filePath)
+	for _, root := range roots {
+		cleanRoot := filepath.Clean(root)
+		if rel, err := filepath.Rel(cleanRoot, cleanFile); err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			return true
+		}
+	}
+	return false
 }
 
 // GetMediaFileByPath returns a MediaFile by its path, or sql.ErrNoRows if not found.

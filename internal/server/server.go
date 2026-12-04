@@ -640,12 +640,31 @@ func (s *Server) handleUpdateLibrary(w http.ResponseWriter, r *http.Request) {
 	}
 	req.Paths = paths
 	req.ID = id
+	prevLib, prevErr := s.store.GetLibrary(id)
+	pathsChanged := prevErr == nil && !equalStringSlices(prevLib.Paths, req.Paths)
+	if pathsChanged {
+		if cerr := s.store.ClearLibraryQueueOnPathChange(id, req.Paths); cerr != nil {
+			log.Printf("clear library queue warning for id=%d: %v", id, cerr)
+		}
+	}
 	if err := s.store.UpdateLibrary(&req); err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
 	}
 	s.notifyLibrariesChanged(&req)
 	writeJSON(w, http.StatusOK, req)
+}
+
+func equalStringSlices(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if strings.TrimSpace(a[i]) != strings.TrimSpace(b[i]) {
+			return false
+		}
+	}
+	return true
 }
 
 func (s *Server) handleDeleteLibrary(w http.ResponseWriter, r *http.Request) {

@@ -948,3 +948,62 @@ func TestStartStartupScansResumesPendingFiles(t *testing.T) {
 	srv.scanMu.RUnlock()
 	t.Fatalf("expected startup scan to resume pending file into queue; jobs=%d scanState=%+v", len(jobs), state)
 }
+
+func TestUpdateLibraryPathClearsQueueAndOutOfScopeFiles(t *testing.T) {
+	cfg := config.Config{
+		Port:      8484,
+		ConfigDir: t.TempDir(),
+		CacheDir:  t.TempDir(),
+		LogsDir:   t.TempDir(),
+	}
+	store, err := db.Open(filepath.Join(cfg.ConfigDir, "test.db"))
+	if err != nil {
+		t.Fatalf("db.Open: %v", err)
+	}
+	defer store.Close()
+
+	root := t.TempDir()
+	tvDir := filepath.Join(root, "tv")
+	moviesDir := filepath.Join(root, "movies")
+	_ = os.MkdirAll(tvDir, 0o755)
+	_ = os.MkdirAll(moviesDir, 0o755)
+
+	prof, _ := store.CreateProfile("HEVC", `{}`)
+	lib, err := store.CreateLibrary("TV", []string{root}, prof.ID, true, false)
+	if err != nil {
+		t.Fatalf("CreateLibrary: %v", err)
+	}
+
+	tvFile := &db.MediaFile{LibraryID: lib.ID, Path: filepath.Join(tvDir, "ep1.mkv"), SizeBytes: 100, MtimeNS: 1, Status: db.FileStatusQueued}
+	movieFile := &db.MediaFile{LibraryID: lib.ID, Path: filepath.Join(moviesDir, "predator.mkv"), SizeBytes: 200, MtimeNS: 1, Status: db.FileStatusQueued}
+	_ = store.UpsertMediaFile(tvFile)
+	_ = store.UpsertMediaFile(movieFile)
+	_ = store.CreateJob(&db.Job{ID: "job-tv", FileID: tvFile.ID, LibraryID: lib.ID, WorkerType: db.WorkerGPU, Status: db.JobStatusQueued, OriginalSizeBytes: 100})
+	_ = store.CreateJob(&db.Job{ID: "job-movie", FileID: movieFile.ID, LibraryID: lib.ID, WorkerType: db.WorkerGPU, Status: db.JobStatusQueued, OriginalSizeBytes: 200})
+
+	logStore, _ := logs.NewStore(cfg.LogsDir)
+	sched := scheduler.New(store, logStore, cfg, compiler.CPUProvider{}, "ffmpeg", "ffprobe")
+	srv := New(cfg, store, logStore, sched, compiler.CPUProvider{})
+	handler := srv.Handler()
+
+	updBody, _ := json.Marshal(map[string]any{
+		"name":       "TV",
+		"paths":      []string{tvDir},
+		"enabled":    true,
+		"profile_id": prof.ID,
+	})
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodPut, fmt.Sprintf("/api/libraries/%d", lib.ID), bytes.NewReader(updBody)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("PUT /api/libraries/%d status=%d: %s", lib.ID, rec.Code, rec.Body.String())
+	}
+
+	queuedJobs, _ := store.ListJobsByStatus(db.JobStatusQueued, 10)
+	if len(queuedJobs) != 0 {
+		t.Fatalf("expected queued jobs to be cleared on path change, got %d", len(queuedJobs))
+	}
+	files, _ := store.ListMediaFilesByLibrary(lib.ID)
+	if len(files) != 1 || files[0].Path != tvFile.Path {
+		t.Fatalf("expected only %s to remain after path change, got %+v", tvFile.Path, files)
+	}
+}
