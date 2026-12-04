@@ -887,4 +887,159 @@ test.describe('Squisharr Web UI', () => {
 
     expect(errors).toEqual([]);
   });
+
+  test('Queue and Active Jobs tables have visible resizable column handles and Active Jobs shows Size column', async ({ page }) => {
+    const errors = trackErrors(page);
+
+    await page.route('**/api/jobs/running', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify([
+          {
+            id: 'active-size-1',
+            file_id: 101,
+            library_id: 1,
+            node_id: 'local',
+            worker_type: 'gpu',
+            status: 'running',
+            stage: 'Transcoding',
+            progress_percent: 45,
+            fps: 120,
+            eta_sec: 15,
+            original_size_bytes: 2 * 1024 * 1024 * 1024,
+            file_path: '/media/ActiveMovie.mkv',
+            task_diff_json: JSON.stringify([{ type: 'video_transcode', target_codec: 'hevc' }]),
+          },
+        ]),
+      });
+    });
+
+    await page.goto('/');
+    await expect(page.getByRole('heading', { name: 'Active Jobs' })).toBeVisible();
+    await expect(page.getByRole('columnheader', { name: 'Size' }).first()).toBeVisible();
+    await expect(page.getByText('2.00 GB').first()).toBeVisible();
+
+    const fileResizer = page.getByRole('separator', { name: 'Resize File column' }).first();
+    await expect(fileResizer).toBeVisible();
+    const box = await fileResizer.boundingBox();
+    if (!box) throw new Error('Expected File resizer boundingBox');
+
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(box.x + box.width / 2 + 60, box.y + box.height / 2);
+    await page.mouse.up();
+
+    const saved = await page.evaluate(() => localStorage.getItem('squisharr_job_col_widths'));
+    expect(saved).toBeTruthy();
+    expect(JSON.parse(saved || '{}')['active:file']).toBeGreaterThan(0);
+
+    await fileResizer.dblclick();
+    const afterReset = await page.evaluate(() => JSON.parse(localStorage.getItem('squisharr_job_col_widths') || '{}'));
+    expect(afterReset['active:file']).toBeUndefined();
+
+    expect(errors).toEqual([]);
+  });
+
+  test('Queue table header sorting syncs dropdown and disables intelligent queuing', async ({ page }) => {
+    const errors = trackErrors(page);
+    let iqEnabled = true;
+    let queueSort = 'none';
+
+    await page.route('**/api/workers', async (route) => {
+      if (route.request().method() === 'GET') {
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({ gpu: 1, cpu: 1, io: 1, paused: false, intelligent_queuing: iqEnabled, queue_sort: queueSort }),
+        });
+        return;
+      }
+      await route.continue();
+    });
+    await page.route('**/api/workers/intelligent-queuing', async (route) => {
+      const body = route.request().postDataJSON() as { intelligent_queuing: boolean };
+      iqEnabled = body.intelligent_queuing;
+      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ intelligent_queuing: iqEnabled }) });
+    });
+    await page.route('**/api/workers/queue-sort', async (route) => {
+      const body = route.request().postDataJSON() as { queue_sort: string };
+      queueSort = body.queue_sort;
+      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ queue_sort: queueSort }) });
+    });
+
+    await page.goto('/');
+    const sortSelect = page.getByLabel('Queue sort strategy');
+    await expect(sortSelect).toBeDisabled();
+
+    // Click Queue's Size header -> disables intelligent queuing and selects size_asc, then size_desc on second click.
+    await page.getByRole('columnheader', { name: 'Size' }).last().click();
+    await expect(sortSelect).toBeEnabled();
+    await expect(sortSelect).toHaveValue('size_asc');
+    expect(iqEnabled).toBe(false);
+    expect(queueSort).toBe('size_asc');
+
+    await page.getByRole('columnheader', { name: 'Size' }).last().click();
+    await expect(sortSelect).toHaveValue('size_desc');
+    expect(queueSort).toBe('size_desc');
+
+    expect(errors).toEqual([]);
+  });
+
+  test('Header shows separate update available badge and Dashboard deduplicates same-drive Library Drive Space', async ({ page }) => {
+    const errors = trackErrors(page);
+
+    await page.route('**/api/health', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ status: 'ok', version: '0.4.35', latest_version: '0.5.0', update_available: true }),
+      });
+    });
+    await page.route('**/api/dashboard/stats*', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          throughput: [{ bucket: '2026-12-04 14:00', count: 3, failed_count: 1, saved_bytes: 1024 * 1024 * 1024, saved_gb: 1.0 }],
+          queue_buckets: [],
+          estimated_eta_sec: 0,
+          total_saved_bytes: 1024 * 1024 * 1024,
+          total_completed_count: 3,
+          library_completed_count: 3,
+          library_total_count: 4,
+          library_disk_space: [
+            { library_id: 1, name: 'TV, Movies', path: '/media/TV, /media/Movies', total_bytes: 1000e9, free_bytes: 400e9, used_bytes: 600e9 },
+          ],
+          workers: { gpu: 1, cpu: 1, io: 1, paused: false },
+        }),
+      });
+    });
+
+    await page.goto('/');
+    const header = page.locator('header');
+    await expect(header.getByText('v0.4.35', { exact: true })).toBeVisible();
+    await expect(header.getByText('v0.5.0 available', { exact: true })).toBeVisible();
+    await expect(page.getByText('TV, Movies')).toBeVisible();
+    await expect(page.getByRole('progressbar', { name: 'TV, Movies free drive space' })).toBeVisible();
+
+    expect(errors).toEqual([]);
+  });
+
+  test('Settings Nodes tab opens shared Node Settings modal from Actions wheel', async ({ page }) => {
+    const errors = trackErrors(page);
+
+    await page.goto('/settings/nodes');
+    await expect(page.getByRole('heading', { name: 'Remote Nodes' })).toBeVisible();
+    await expect(page.getByRole('columnheader', { name: 'Cache Directory' })).toHaveCount(0);
+
+    await page.getByRole('button', { name: /^Settings for / }).first().click();
+    const dialog = page.getByRole('dialog', { name: 'Node Settings' });
+    await expect(dialog).toBeVisible();
+    await expect(dialog.getByLabel('Cache Directory')).toBeVisible();
+    await dialog.getByRole('button', { name: 'Close Node Settings' }).click();
+    await expect(dialog).toHaveCount(0);
+
+    expect(errors).toEqual([]);
+  });
 });

@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/crocokyle/Squisharr/internal/db"
 )
@@ -146,5 +147,58 @@ func TestScanLibrarySkipsWhenDisabled(t *testing.T) {
 	}
 	if len(files) != 0 {
 		t.Fatalf("expected 0 media files recorded for disabled library, got %d", len(files))
+	}
+}
+
+func TestScanLibraryPrunesDeletedFilesAndPreservesRemaining(t *testing.T) {
+	store, err := db.Open(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer store.Close()
+
+	root := t.TempDir()
+	keepPath := filepath.Join(root, "keep.mkv")
+	gonePath := filepath.Join(root, "gone.mkv")
+	_ = os.WriteFile(keepPath, []byte("keep"), 0o644)
+	_ = os.WriteFile(gonePath, []byte("gone"), 0o644)
+
+	prof, _ := store.CreateProfile("Default", `{}`)
+	lib, _ := store.CreateLibrary("Movies", []string{root}, prof.ID, true, false)
+
+	keepInfo, _ := os.Stat(keepPath)
+	goneInfo, _ := os.Stat(gonePath)
+	mfKeep := &db.MediaFile{LibraryID: lib.ID, Path: keepPath, SizeBytes: keepInfo.Size(), MtimeNS: keepInfo.ModTime().UnixNano(), FFprobeJSON: `{"streams":[]}`, Status: db.FileStatusQueued}
+	mfGone := &db.MediaFile{LibraryID: lib.ID, Path: gonePath, SizeBytes: goneInfo.Size(), MtimeNS: goneInfo.ModTime().UnixNano(), FFprobeJSON: `{"streams":[]}`, Status: db.FileStatusQueued}
+	_ = store.UpsertMediaFile(mfKeep)
+	_ = store.UpsertMediaFile(mfGone)
+	_ = store.CreateJob(&db.Job{ID: "job-keep", FileID: mfKeep.ID, LibraryID: lib.ID, WorkerType: db.WorkerGPU, ProfileVersion: 1, Status: db.JobStatusQueued, QueuedAt: time.Now().UTC()})
+	_ = store.CreateJob(&db.Job{ID: "job-gone", FileID: mfGone.ID, LibraryID: lib.ID, WorkerType: db.WorkerGPU, ProfileVersion: 1, Status: db.JobStatusQueued, QueuedAt: time.Now().UTC()})
+
+	// Delete gone.mkv from disk and rescan; cached keep.mkv remains and gone.mkv is pruned.
+	_ = os.Remove(gonePath)
+	stats, err := ScanLibrary(context.Background(), store, *lib, "nonexistent-ffprobe")
+	if err != nil {
+		t.Fatalf("ScanLibrary: %v", err)
+	}
+	if stats.Cached != 1 {
+		t.Fatalf("expected 1 cached file, got %+v", stats)
+	}
+	queued, _ := store.ListEnrichedJobsByStatus(db.JobStatusQueued, false, 10)
+	if len(queued) != 1 || queued[0].FilePath != keepPath {
+		t.Fatalf("expected only %s remaining in queue, got %+v", keepPath, queued)
+	}
+}
+
+func TestLibraryCoversPathPreventsCrossLibraryStealing(t *testing.T) {
+	tvLib := &db.Library{ID: 1, Name: "TV", Enabled: true, Paths: []string{filepath.FromSlash("/media/Libraries/TV")}}
+	if !libraryCoversPath(tvLib, filepath.FromSlash("/media/Libraries/TV/Show/ep.mkv")) {
+		t.Fatal("expected TV library to cover its own episode")
+	}
+	if libraryCoversPath(tvLib, filepath.FromSlash("/media/Libraries/TV2/Movie.mkv")) {
+		t.Fatal("expected TV library NOT to cover sibling prefix /media/Libraries/TV2")
+	}
+	if libraryCoversPath(tvLib, filepath.FromSlash("/media/Downloads/radarr/Movie.mkv")) {
+		t.Fatal("expected TV library NOT to cover /media/Downloads/radarr")
 	}
 }

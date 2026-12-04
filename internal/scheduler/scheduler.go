@@ -579,42 +579,12 @@ func (s *Scheduler) executeJob(ctx context.Context, job *db.Job, mf db.MediaFile
 				s.Tracker.SetStageProgress(job.ID, "Move to library", pct, eta)
 			}
 		}
-		var verErr error
-		var finalPath string
-		var ver VerificationResult
-		if lib.ThoroughHealthCheck {
-			if s.Tracker != nil {
-				s.Tracker.SetStageProgress(job.ID, "Health check (output)", 98, 2.0)
-			}
-			if hcErr := RunThoroughHealthCheck(ctx, s.ffmpegPath, tempOutPath); hcErr != nil {
-				_ = os.Remove(tempOutPath)
-				verErr = hcErr
-			}
-		}
-		if verErr == nil {
-			finalPath, ver, verErr = VerifyAndDeliverWithCallbacks(
-				ctx, s.ffprobePath, mf.Path, tempOutPath,
-				compiled.OutputExt, spec.Guardrail.RequireSmaller, spec.Guardrail.MaxSizeRatio,
-				lib.OutputDir, lib.Paths, stageFn, copyBackFn,
-			)
-		}
-		verBytes, _ := json.Marshal(ver)
-		job.VerificationJSON = string(verBytes)
-		if ver.OutputSize > 0 {
-			job.OutputSizeBytes = &ver.OutputSize
-		}
+		finalPath, ver, verErr := s.finalizeTranscode(
+			ctx, job, mf, lib, spec.Guardrail.RequireSmaller, spec.Guardrail.MaxSizeRatio, tempOutPath, compiled.OutputExt, stageFn, copyBackFn,
+		)
 		if verErr != nil {
-			job.Status = db.JobStatusFailed
-			job.ErrorSummary = verErr.Error()
-			_ = s.store.UpdateMediaFileStatus(mf.ID, db.FileStatusFailed, "")
 			fmt.Fprintf(&logBuf, "\n[orchestration] verification_failed=%s\n", verErr.Error())
 		} else {
-			job.Status = db.JobStatusSuccess
-			newPath := ""
-			if lib.OutputDir == "" && finalPath != mf.Path {
-				newPath = finalPath
-			}
-			_ = s.store.UpdateMediaFileStatus(mf.ID, db.FileStatusSuccess, newPath)
 			fmt.Fprintf(&logBuf, "\n[orchestration] atomic_replace=%s original=%d output=%d\n", finalPath, ver.OriginalSize, ver.OutputSize)
 		}
 	}
@@ -627,6 +597,59 @@ func (s *Scheduler) executeJob(ctx context.Context, job *db.Job, mf db.MediaFile
 	}
 
 	return s.store.UpdateJobCompletion(job)
+}
+
+func (s *Scheduler) finalizeTranscode(
+	ctx context.Context,
+	job *db.Job,
+	mf db.MediaFile,
+	lib db.Library,
+	requireSmaller bool,
+	maxSizeRatio float64,
+	outputPath string,
+	targetExt string,
+	stageFn func(string),
+	copyBackFn func(int64, int64, float64),
+) (string, VerificationResult, error) {
+	var verErr error
+	var finalPath string
+	var ver VerificationResult
+	if lib.ThoroughHealthCheck {
+		if stageFn != nil {
+			stageFn("Health check (output)")
+		} else if s.Tracker != nil {
+			s.Tracker.SetStageProgress(job.ID, "Health check (output)", 98, 2.0)
+		}
+		if hcErr := RunThoroughHealthCheck(ctx, s.ffmpegPath, outputPath); hcErr != nil {
+			_ = os.Remove(outputPath)
+			verErr = hcErr
+		}
+	}
+	if verErr == nil {
+		finalPath, ver, verErr = VerifyAndDeliverWithCallbacks(
+			ctx, s.ffprobePath, mf.Path, outputPath,
+			targetExt, requireSmaller, maxSizeRatio,
+			lib.OutputDir, lib.Paths, stageFn, copyBackFn,
+		)
+	}
+	verBytes, _ := json.Marshal(ver)
+	job.VerificationJSON = string(verBytes)
+	if ver.OutputSize > 0 {
+		job.OutputSizeBytes = &ver.OutputSize
+	}
+	if verErr != nil {
+		job.Status = db.JobStatusFailed
+		job.ErrorSummary = verErr.Error()
+		_ = s.store.UpdateMediaFileStatus(mf.ID, db.FileStatusFailed, "")
+		return "", ver, verErr
+	}
+	job.Status = db.JobStatusSuccess
+	newPath := ""
+	if lib.OutputDir == "" && finalPath != mf.Path {
+		newPath = finalPath
+	}
+	_ = s.store.UpdateMediaFileStatus(mf.ID, db.FileStatusSuccess, newPath)
+	return finalPath, ver, nil
 }
 
 type slotPool struct {
@@ -1221,40 +1244,9 @@ func (s *Scheduler) CompleteRemoteJob(ctx context.Context, req *nodegrpc.Complet
 		return &nodegrpc.CompleteJobResponse{OK: true}, nil
 	}
 
-	var verErr error
-	var finalPath string
-	var ver VerificationResult
-	if lib.ThoroughHealthCheck {
-		if stageFn != nil {
-			stageFn("Health check (output)")
-		}
-		verErr = RunThoroughHealthCheck(ctx, s.ffmpegPath, remoteOut)
-	}
-	if verErr == nil {
-		finalPath, ver, verErr = VerifyAndDeliverWithCallbacks(
-			ctx, s.ffprobePath, mf.Path, remoteOut, diff.TargetContainer,
-			spec.Guardrail.RequireSmaller, spec.Guardrail.MaxSizeRatio, lib.OutputDir, lib.Paths, stageFn, copyBackFn,
-		)
-	}
-	err = verErr
-	verBytes, _ := json.Marshal(ver)
-	job.VerificationJSON = string(verBytes)
-	job.OutputSizeBytes = &ver.OutputSize
-
-	if err != nil {
-		job.Status = db.JobStatusFailed
-		job.ErrorSummary = err.Error()
-		_ = s.store.UpdateJobCompletion(&job)
-		_ = s.store.UpdateMediaFileStatus(mf.ID, db.FileStatusFailed, "")
-		return &nodegrpc.CompleteJobResponse{OK: true}, nil
-	}
-
-	job.Status = db.JobStatusSuccess
+	_, _, _ = s.finalizeTranscode(
+		ctx, &job, *mf, *lib, spec.Guardrail.RequireSmaller, spec.Guardrail.MaxSizeRatio, remoteOut, diff.TargetContainer, stageFn, copyBackFn,
+	)
 	_ = s.store.UpdateJobCompletion(&job)
-	newPath := ""
-	if lib.OutputDir == "" && finalPath != mf.Path {
-		newPath = finalPath
-	}
-	_ = s.store.UpdateMediaFileStatus(mf.ID, db.FileStatusSuccess, newPath)
 	return &nodegrpc.CompleteJobResponse{OK: true}, nil
 }

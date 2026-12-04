@@ -468,3 +468,112 @@ func TestDeleteMediaFileByPathOrDirAndPruneMissing(t *testing.T) {
 		t.Fatalf("expected only %s remaining in queue, got %+v", mf3.Path, queued)
 	}
 }
+
+func TestPruneOutOfScopeFilesRejectsSiblingPrefix(t *testing.T) {
+	store, err := Open(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer store.Close()
+
+	p, _ := store.CreateProfile("HEVC", `{}`)
+	moviesDir := filepath.FromSlash("/media/Libraries/Movies")
+	lib, _ := store.CreateLibrary("Movies", []string{moviesDir}, p.ID, true, false)
+
+	inScope := &MediaFile{LibraryID: lib.ID, Path: filepath.Join(moviesDir, "Predator (1987).mkv"), SizeBytes: 100, MtimeNS: 1, Status: FileStatusQueued}
+	siblingPrefix := &MediaFile{LibraryID: lib.ID, Path: filepath.FromSlash("/media/Libraries/Movies2/Extra.mkv"), SizeBytes: 200, MtimeNS: 1, Status: FileStatusQueued}
+	downloadsDir := &MediaFile{LibraryID: lib.ID, Path: filepath.FromSlash("/media/Downloads/radarr/Movie.mkv"), SizeBytes: 300, MtimeNS: 1, Status: FileStatusQueued}
+	for _, mf := range []*MediaFile{inScope, siblingPrefix, downloadsDir} {
+		_ = store.UpsertMediaFile(mf)
+		_ = store.CreateJob(&Job{ID: "job-" + filepath.Base(mf.Path), FileID: mf.ID, LibraryID: lib.ID, WorkerType: WorkerGPU, ProfileVersion: 1, Status: JobStatusQueued, QueuedAt: time.Now().UTC()})
+	}
+
+	if err := store.PruneOutOfScopeFilesForLibrary(lib.ID, lib.Paths); err != nil {
+		t.Fatalf("PruneOutOfScopeFilesForLibrary: %v", err)
+	}
+
+	queued, err := store.ListEnrichedJobsByStatus(JobStatusQueued, false, 10)
+	if err != nil {
+		t.Fatalf("ListEnrichedJobsByStatus: %v", err)
+	}
+	if len(queued) != 1 || queued[0].FilePath != inScope.Path {
+		t.Fatalf("expected only %q in queue, got %+v", inScope.Path, queued)
+	}
+}
+
+func TestThroughputStatsIncludesFailuresSeparately(t *testing.T) {
+	store, err := Open(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer store.Close()
+
+	p, _ := store.CreateProfile("HEVC", `{}`)
+	lib, _ := store.CreateLibrary("Movies", []string{"/media/Movies"}, p.ID, true, false)
+
+	mfOK := &MediaFile{LibraryID: lib.ID, Path: "/media/Movies/ok.mkv", SizeBytes: 2000, MtimeNS: 1, Status: FileStatusSuccess}
+	mfFail := &MediaFile{LibraryID: lib.ID, Path: "/media/Movies/fail.mkv", SizeBytes: 5000, MtimeNS: 1, Status: FileStatusFailed}
+	_ = store.UpsertMediaFile(mfOK)
+	_ = store.UpsertMediaFile(mfFail)
+
+	now := time.Now().UTC()
+	outOK := int64(1000)
+	outFail := int64(6000)
+	_ = store.CreateJob(&Job{
+		ID: "ok-1", FileID: mfOK.ID, LibraryID: lib.ID, WorkerType: WorkerGPU, ProfileVersion: 1,
+		Status: JobStatusSuccess, OriginalSizeBytes: 2000, OutputSizeBytes: &outOK,
+		QueuedAt: now, FinishedAt: &now,
+	})
+	_ = store.CreateJob(&Job{
+		ID: "fail-1", FileID: mfFail.ID, LibraryID: lib.ID, WorkerType: WorkerGPU, ProfileVersion: 1,
+		Status: JobStatusFailed, OriginalSizeBytes: 5000, OutputSizeBytes: &outFail,
+		ErrorSummary: "rejected by size guardrail", QueuedAt: now, FinishedAt: &now,
+	})
+
+	pts, err := store.GetThroughputStats("daily", false)
+	if err != nil {
+		t.Fatalf("GetThroughputStats: %v", err)
+	}
+	if len(pts) != 1 {
+		t.Fatalf("expected 1 bucket, got %d", len(pts))
+	}
+	if pts[0].Count != 1 || pts[0].FailedCount != 1 || pts[0].SavedBytes != 1000 {
+		t.Fatalf("expected Count=1 FailedCount=1 SavedBytes=1000, got %+v", pts[0])
+	}
+}
+
+func TestLibraryRoundTripRetention(t *testing.T) {
+	store, err := Open(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer store.Close()
+
+	p, _ := store.CreateProfile("HEVC", `{}`)
+	created, err := store.CreateLibrary("TV", []string{"/media/libraries/tv"}, p.ID, true, true)
+	if err != nil {
+		t.Fatalf("CreateLibrary: %v", err)
+	}
+	created.OutputDir = "/media/out"
+	created.CacheDir = "/cache/tv"
+	created.ThoroughHealthCheck = true
+	if err := store.UpdateLibrary(created); err != nil {
+		t.Fatalf("UpdateLibrary(init): %v", err)
+	}
+	got, err := store.GetLibrary(created.ID)
+	if err != nil {
+		t.Fatalf("GetLibrary: %v", err)
+	}
+	if len(got.Paths) != 1 || got.Paths[0] != "/media/libraries/tv" || !got.AutoDeleteFailures || !got.ThoroughHealthCheck || got.OutputDir != "/media/out" || got.CacheDir != "/cache/tv" {
+		t.Fatalf("unexpected library fields on GetLibrary: %+v", got)
+	}
+	got.Paths = []string{"/media/libraries/anime"}
+	got.ThoroughHealthCheck = false
+	if err := store.UpdateLibrary(got); err != nil {
+		t.Fatalf("UpdateLibrary: %v", err)
+	}
+	reloaded, _ := store.GetLibrary(created.ID)
+	if len(reloaded.Paths) != 1 || reloaded.Paths[0] != "/media/libraries/anime" || reloaded.ThoroughHealthCheck {
+		t.Fatalf("expected updated library fields to persist, got %+v", reloaded)
+	}
+}

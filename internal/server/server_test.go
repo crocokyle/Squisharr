@@ -1007,3 +1007,92 @@ func TestUpdateLibraryPathClearsQueueAndOutOfScopeFiles(t *testing.T) {
 		t.Fatalf("expected only %s to remain after path change, got %+v", tvFile.Path, files)
 	}
 }
+
+func TestDashboardStatsLibraryDiskSpaceDeduplicatesSameDrive(t *testing.T) {
+	t.Setenv("SQUISHARR_DISABLE_UPDATE_CHECK", "1")
+	cfg := config.Config{
+		ConfigDir: t.TempDir(),
+		CacheDir:  t.TempDir(),
+	}
+	store, err := db.Open(filepath.Join(cfg.ConfigDir, "test.db"))
+	if err != nil {
+		t.Fatalf("db.Open: %v", err)
+	}
+	defer store.Close()
+
+	base := t.TempDir()
+	tvDir := filepath.Join(base, "TV")
+	moviesDir := filepath.Join(base, "Movies")
+	_ = os.MkdirAll(tvDir, 0o755)
+	_ = os.MkdirAll(moviesDir, 0o755)
+
+	prof, _ := store.CreateProfile("HEVC", `{}`)
+	_, _ = store.CreateLibrary("TV", []string{tvDir}, prof.ID, true, false)
+	_, _ = store.CreateLibrary("Movies", []string{moviesDir}, prof.ID, true, false)
+
+	logStore, _ := logs.NewStore(t.TempDir())
+	sched := scheduler.New(store, logStore, cfg, compiler.CPUProvider{}, "ffmpeg", "ffprobe")
+	srv := New(cfg, store, logStore, sched, compiler.CPUProvider{})
+
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/dashboard/stats?granularity=minute", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/dashboard/stats status=%d: %s", rec.Code, rec.Body.String())
+	}
+	var payload struct {
+		LibraryDiskSpace []struct {
+			Name       string `json:"name"`
+			TotalBytes uint64 `json:"total_bytes"`
+			FreeBytes  uint64 `json:"free_bytes"`
+		} `json:"library_disk_space"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if len(payload.LibraryDiskSpace) != 1 {
+		t.Fatalf("expected 1 deduplicated drive entry, got %+v", payload.LibraryDiskSpace)
+	}
+	if payload.LibraryDiskSpace[0].Name != "TV, Movies" || payload.LibraryDiskSpace[0].TotalBytes == 0 {
+		t.Fatalf("unexpected deduplicated drive entry: %+v", payload.LibraryDiskSpace[0])
+	}
+}
+
+func TestForceRescanEndpointClearsQueueAndTriggersScan(t *testing.T) {
+	t.Setenv("SQUISHARR_DISABLE_UPDATE_CHECK", "1")
+	cfg := config.Config{
+		ConfigDir: t.TempDir(),
+		CacheDir:  t.TempDir(),
+	}
+	store, err := db.Open(filepath.Join(cfg.ConfigDir, "test.db"))
+	if err != nil {
+		t.Fatalf("db.Open: %v", err)
+	}
+	defer store.Close()
+
+	dir := t.TempDir()
+	prof, _ := store.CreateProfile("HEVC", `{}`)
+	lib, _ := store.CreateLibrary("Movies", []string{dir}, prof.ID, true, false)
+	mf := &db.MediaFile{LibraryID: lib.ID, Path: filepath.Join(dir, "old.mkv"), SizeBytes: 100, MtimeNS: 1, Status: db.FileStatusQueued}
+	_ = store.UpsertMediaFile(mf)
+	_ = store.CreateJob(&db.Job{ID: "q-old", FileID: mf.ID, LibraryID: lib.ID, WorkerType: db.WorkerGPU, ProfileVersion: 1, Status: db.JobStatusQueued, QueuedAt: time.Now().UTC()})
+
+	logStore, _ := logs.NewStore(t.TempDir())
+	sched := scheduler.New(store, logStore, cfg, compiler.CPUProvider{}, "ffmpeg", "ffprobe")
+	srv := New(cfg, store, logStore, sched, compiler.CPUProvider{})
+
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/libraries/%d/scan?force=true", lib.ID), nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /api/libraries/%d/scan?force=true status=%d: %s", lib.ID, rec.Code, rec.Body.String())
+	}
+
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		queued, _ := store.ListJobsByStatus(db.JobStatusQueued, 10)
+		if len(queued) == 0 {
+			return
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	t.Fatal("expected force rescan to clear deleted file's queued job")
+}

@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -601,5 +602,28 @@ func TestReportRemoteProgressCancelsOrphanedJob(t *testing.T) {
 	}
 	if !resp.Cancelled {
 		t.Fatalf("expected Cancelled=true for non-running/interrupted job, got %+v", resp)
+	}
+}
+
+func TestVerifyAndDeliverMaxSizeRatioOver100Percent(t *testing.T) {
+	dir := t.TempDir()
+	origPath := filepath.Join(dir, "orig.mkv")
+	outOK := filepath.Join(dir, "out-115pct.mkv")
+	outTooBig := filepath.Join(dir, "out-135pct.mkv")
+
+	_ = os.WriteFile(origPath, make([]byte, 1000), 0o644)
+	_ = os.WriteFile(outOK, make([]byte, 1150), 0o644)
+	_ = os.WriteFile(outTooBig, make([]byte, 1350), 0o644)
+
+	// 135% exceeds 130% (1.30) guardrail and must be rejected before ffprobe runs.
+	_, verBig, err := VerifyAndDeliver(context.Background(), "nonexistent-ffprobe", origPath, outTooBig, "mkv", true, 1.30, "", nil)
+	if err == nil || !strings.Contains(err.Error(), "rejected by size guardrail") {
+		t.Fatalf("expected size guardrail rejection for 135%% vs 130%% max, got err=%v ver=%+v", err, verBig)
+	}
+
+	// 115% is under 130% (1.30), so it must NOT be rejected by the size guardrail (only fails later on nonexistent ffprobe).
+	_, verOK, err := VerifyAndDeliver(context.Background(), "nonexistent-ffprobe", origPath, outOK, "mkv", true, 1.30, "", nil)
+	if err != nil && strings.Contains(err.Error(), "rejected by size guardrail") {
+		t.Fatalf("did not expect size guardrail rejection for 115%% vs 130%% max, got err=%v ver=%+v", err, verOK)
 	}
 }

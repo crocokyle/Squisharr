@@ -1,0 +1,181 @@
+package db
+
+import (
+	"database/sql"
+	"encoding/json"
+	"time"
+)
+
+// RemoteNodeRecord represents a persisted remote node and its live worker/pause configuration.
+type RemoteNodeRecord struct {
+	NodeID         string
+	Hostname       string
+	CPUCores       int
+	HasNVENC       bool
+	NVENCCodecs    []string
+	CacheDir       string
+	Paused         bool
+	GPUWorkers     int
+	CPUWorkers     int
+	IOWorkers      int
+	AutoUpdate     bool
+	RunOnStartup   bool
+	RunMode        string
+	AllowCPUForGPU bool
+	AllowGPUForCPU bool
+	LastHeartbeat  time.Time
+}
+
+// SaveNodeToken persists a remote node pairing token in SQLite.
+func (d *DB) SaveNodeToken(token string, expiresAt time.Time) error {
+	now := time.Now().UTC()
+	_, err := d.sql.Exec(
+		`INSERT OR REPLACE INTO node_tokens (token, expires_at, created_at) VALUES (?, ?, ?)`,
+		token, expiresAt.UTC(), now,
+	)
+	return err
+}
+
+// ValidateNodeToken returns true if token exists in SQLite and has not expired.
+func (d *DB) ValidateNodeToken(token string) bool {
+	if token == "" {
+		return false
+	}
+	var expiresAt time.Time
+	err := d.sql.QueryRow(`SELECT expires_at FROM node_tokens WHERE token = ?`, token).Scan(&expiresAt)
+	if err != nil {
+		return false
+	}
+	if time.Now().UTC().After(expiresAt) {
+		_, _ = d.sql.Exec(`DELETE FROM node_tokens WHERE token = ?`, token)
+		return false
+	}
+	return true
+}
+
+// UpsertRemoteNode inserts or updates a remote node's hardware metadata while preserving existing settings on reconnect.
+func (d *DB) UpsertRemoteNode(n RemoteNodeRecord) error {
+	codecsJSON, _ := json.Marshal(n.NVENCCodecs)
+	runMode := n.RunMode
+	if runMode != "tray" {
+		runMode = "windowed"
+	}
+	_, err := d.sql.Exec(
+		`INSERT INTO remote_nodes (node_id, hostname, cpu_cores, has_nvenc, nvenc_codecs_json, cache_dir, paused, gpu_workers, cpu_workers, io_workers, auto_update, run_on_startup, run_mode, allow_cpu_for_gpu, allow_gpu_for_cpu, last_heartbeat)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		 ON CONFLICT(node_id) DO UPDATE SET
+		   hostname=CASE WHEN remote_nodes.hostname != '' THEN remote_nodes.hostname ELSE excluded.hostname END,
+		   cpu_cores=excluded.cpu_cores,
+		   has_nvenc=excluded.has_nvenc,
+		   nvenc_codecs_json=excluded.nvenc_codecs_json,
+		   cache_dir=CASE WHEN remote_nodes.cache_dir != '' THEN remote_nodes.cache_dir ELSE excluded.cache_dir END,
+		   last_heartbeat=excluded.last_heartbeat`,
+		n.NodeID, n.Hostname, n.CPUCores, boolToInt(n.HasNVENC), string(codecsJSON),
+		n.CacheDir, boolToInt(n.Paused), n.GPUWorkers, n.CPUWorkers, n.IOWorkers, boolToInt(n.AutoUpdate), boolToInt(n.RunOnStartup), runMode, boolToInt(n.AllowCPUForGPU), boolToInt(n.AllowGPUForCPU), n.LastHeartbeat.UTC(),
+	)
+	return err
+}
+
+// UpdateRemoteNodeOverflow persists a remote node's CPU/GPU worker overflow preferences.
+func (d *DB) UpdateRemoteNodeOverflow(nodeID string, allowCPUForGPU, allowGPUForCPU bool) error {
+	_, err := d.sql.Exec(
+		`UPDATE remote_nodes SET allow_cpu_for_gpu = ?, allow_gpu_for_cpu = ? WHERE node_id = ?`,
+		boolToInt(allowCPUForGPU), boolToInt(allowGPUForCPU), nodeID,
+	)
+	return err
+}
+
+// UpdateRemoteNodeAutoUpdate persists a remote node's automatic update preference.
+func (d *DB) UpdateRemoteNodeAutoUpdate(nodeID string, autoUpdate bool) error {
+	_, err := d.sql.Exec(`UPDATE remote_nodes SET auto_update = ? WHERE node_id = ?`, boolToInt(autoUpdate), nodeID)
+	return err
+}
+
+// UpdateRemoteNodeLaunchSettings persists a remote node's startup and tray/windowed preferences.
+func (d *DB) UpdateRemoteNodeLaunchSettings(nodeID string, runOnStartup bool, runMode string) error {
+	if runMode != "tray" {
+		runMode = "windowed"
+	}
+	_, err := d.sql.Exec(
+		`UPDATE remote_nodes SET run_on_startup = ?, run_mode = ? WHERE node_id = ?`,
+		boolToInt(runOnStartup), runMode, nodeID,
+	)
+	return err
+}
+
+// UpdateRemoteNodeSettings persists a remote node's paused state, worker counts, and cache directory.
+func (d *DB) UpdateRemoteNodeSettings(nodeID string, paused bool, gpu, cpu, io int, cacheDir string) error {
+	_, err := d.sql.Exec(
+		`UPDATE remote_nodes SET paused = ?, gpu_workers = ?, cpu_workers = ?, io_workers = ?, cache_dir = ? WHERE node_id = ?`,
+		boolToInt(paused), gpu, cpu, io, cacheDir, nodeID,
+	)
+	return err
+}
+
+// UpdateRemoteNodeHostname updates a remote node's display name (hostname).
+func (d *DB) UpdateRemoteNodeHostname(nodeID, hostname string) error {
+	_, err := d.sql.Exec(`UPDATE remote_nodes SET hostname = ? WHERE node_id = ?`, hostname, nodeID)
+	return err
+}
+
+// DeleteRemoteNode removes a persisted remote node record by ID.
+func (d *DB) DeleteRemoteNode(nodeID string) error {
+	_, err := d.sql.Exec(`DELETE FROM remote_nodes WHERE node_id = ?`, nodeID)
+	return err
+}
+
+// GetAppSetting reads a string setting from app_settings, returning "" if unset.
+func (d *DB) GetAppSetting(key string) (string, error) {
+	var val string
+	err := d.sql.QueryRow(`SELECT value FROM app_settings WHERE key = ?`, key).Scan(&val)
+	if err == sql.ErrNoRows {
+		return "", nil
+	}
+	return val, err
+}
+
+// SetAppSetting stores a string setting in app_settings.
+func (d *DB) SetAppSetting(key, value string) error {
+	_, err := d.sql.Exec(
+		`INSERT INTO app_settings (key, value) VALUES (?, ?)
+		 ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+		key, value,
+	)
+	return err
+}
+
+// ListRemoteNodes returns all persisted remote nodes.
+func (d *DB) ListRemoteNodes() ([]RemoteNodeRecord, error) {
+	rows, err := d.sql.Query(
+		`SELECT node_id, hostname, cpu_cores, has_nvenc, nvenc_codecs_json, cache_dir, paused, gpu_workers, cpu_workers, io_workers, auto_update, run_on_startup, run_mode, allow_cpu_for_gpu, allow_gpu_for_cpu, last_heartbeat
+		 FROM remote_nodes ORDER BY node_id ASC`,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []RemoteNodeRecord
+	for rows.Next() {
+		var r RemoteNodeRecord
+		var hasNV, paused, autoUpd, runStartup, allowCPU, allowGPU int
+		var codecsJSON string
+		if err := rows.Scan(
+			&r.NodeID, &r.Hostname, &r.CPUCores, &hasNV, &codecsJSON, &r.CacheDir,
+			&paused, &r.GPUWorkers, &r.CPUWorkers, &r.IOWorkers, &autoUpd, &runStartup, &r.RunMode, &allowCPU, &allowGPU, &r.LastHeartbeat,
+		); err != nil {
+			return nil, err
+		}
+		r.HasNVENC = hasNV != 0
+		r.Paused = paused != 0
+		r.AutoUpdate = autoUpd != 0
+		r.RunOnStartup = runStartup != 0
+		r.AllowCPUForGPU = allowCPU != 0
+		r.AllowGPUForCPU = allowGPU != 0
+		if r.RunMode != "tray" {
+			r.RunMode = "windowed"
+		}
+		_ = json.Unmarshal([]byte(codecsJSON), &r.NVENCCodecs)
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}

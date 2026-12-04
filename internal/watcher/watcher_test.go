@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -152,4 +153,65 @@ func TestFindLibraryForPathRejectsSiblingDirs(t *testing.T) {
 	if libID, ok := w.findLibraryForPath(filepath.FromSlash("/media/Libraries/Movies/Predator.mkv")); !ok || libID != 2 {
 		t.Fatalf("expected Movies (id=2), got id=%d ok=%v", libID, ok)
 	}
+}
+
+func TestWatcherOnRemovedAndPollPrune(t *testing.T) {
+	root := t.TempDir()
+	keepFile := filepath.Join(root, "keep.mkv")
+	delFile := filepath.Join(root, "sub", "delete.mkv")
+	_ = os.MkdirAll(filepath.Dir(delFile), 0o755)
+	_ = os.WriteFile(keepFile, []byte("keep"), 0o644)
+	_ = os.WriteFile(delFile, []byte("del"), 0o644)
+
+	w, err := New(Options{
+		StabilityWindow: 50 * time.Millisecond,
+		PollInterval:    50 * time.Millisecond,
+	}, nil)
+	if err != nil {
+		t.Fatalf("New watcher: %v", err)
+	}
+
+	var mu sync.Mutex
+	var removedPaths []string
+	var prunedLibID int64
+	var lastSeen map[string]struct{}
+
+	w.SetOnRemoved(func(_ context.Context, libraryID int64, path string) {
+		mu.Lock()
+		defer mu.Unlock()
+		removedPaths = append(removedPaths, path)
+	})
+	w.SetOnPollPrune(func(_ context.Context, libraryID int64, seen map[string]struct{}) {
+		mu.Lock()
+		defer mu.Unlock()
+		prunedLibID = libraryID
+		lastSeen = seen
+	})
+	w.SetLibraries([]db.Library{{ID: 7, Name: "Movies", Enabled: true, Paths: []string{root}}})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() { _ = w.Run(ctx) }()
+
+	// Seed a pending candidate and verify Remove deletes candidate & invokes SetOnRemoved.
+	w.RecordObservation(7, delFile, 3, 1, time.Now())
+	time.Sleep(150 * time.Millisecond)
+	_ = os.Remove(delFile)
+
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		mu.Lock()
+		gotRemoved := len(removedPaths) > 0
+		gotPruned := prunedLibID == 7 && lastSeen != nil
+		_, keepPresent := lastSeen[keepFile]
+		_, delPresent := lastSeen[delFile]
+		mu.Unlock()
+		if gotRemoved && gotPruned && keepPresent && !delPresent {
+			return
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	t.Fatalf("expected watcher remove + poll prune to run; removedPaths=%v prunedLibID=%d lastSeen=%v", removedPaths, prunedLibID, lastSeen)
 }
