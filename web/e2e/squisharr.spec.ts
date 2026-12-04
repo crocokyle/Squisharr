@@ -917,10 +917,11 @@ test.describe('Squisharr Web UI', () => {
 
     await page.goto('/');
     await expect(page.getByRole('heading', { name: 'Active Jobs' })).toBeVisible();
-    await expect(page.getByRole('columnheader', { name: 'Size' }).first()).toBeVisible();
-    await expect(page.getByText('2.00 GB').first()).toBeVisible();
+    const activeCard = page.locator('.rounded-xl', { has: page.getByRole('heading', { name: 'Active Jobs' }) }).first();
+    await expect(activeCard.locator('th', { hasText: 'Size' })).toBeVisible();
+    await expect(activeCard.getByText('2.00 GB')).toBeVisible();
 
-    const fileResizer = page.getByRole('separator', { name: 'Resize File column' }).first();
+    const fileResizer = activeCard.getByRole('separator', { name: 'Resize File column' });
     await expect(fileResizer).toBeVisible();
     const box = await fileResizer.boundingBox();
     if (!box) throw new Error('Expected File resizer boundingBox');
@@ -1007,13 +1008,14 @@ test.describe('Squisharr Web UI', () => {
     await expect(sortSelect).toBeDisabled();
 
     // Click Queue's Size header -> disables intelligent queuing and selects size_asc, then size_desc on second click.
-    await page.getByRole('columnheader', { name: 'Size' }).last().click();
+    const queueCard = page.locator('.rounded-xl', { has: page.getByLabel('Queue sort strategy') }).first();
+    await queueCard.locator('th', { hasText: 'Size' }).click();
     await expect(sortSelect).toBeEnabled();
     await expect(sortSelect).toHaveValue('size_asc');
     expect(iqEnabled).toBe(false);
     expect(queueSort).toBe('size_asc');
 
-    await page.getByRole('columnheader', { name: 'Size' }).last().click();
+    await queueCard.locator('th', { hasText: 'Size' }).click();
     await expect(sortSelect).toHaveValue('size_desc');
     expect(queueSort).toBe('size_desc');
 
