@@ -17,6 +17,8 @@ test.describe('Squisharr Web UI', () => {
 
     await page.goto('/');
     await expect(page.getByText('Global Queue ETA')).toBeVisible();
+    await expect(page.getByText('Library Drive Space')).toBeVisible();
+    await expect(page.getByRole('progressbar', { name: /free drive space/ })).toBeVisible();
     await expect(page.getByRole('heading', { name: 'Active Jobs' })).toBeVisible();
     await expect(page.getByText('Transcode Throughput')).toBeVisible();
     await expect(page.getByRole('button', { name: 'minute' })).toHaveClass(/bg-sky-500\/20/);
@@ -530,7 +532,7 @@ test.describe('Squisharr Web UI', () => {
           {
             node_id: 'local',
             hostname: 'Host (local)',
-            version: '0.4.28',
+            version: '0.4.29',
             incompatible: false,
             is_local: true,
             cpu_cores: 8,
@@ -615,7 +617,7 @@ test.describe('Squisharr Web UI', () => {
         body: JSON.stringify({
           status: 'update_queued',
           node_id: 'anuhea',
-          target_version: '0.4.28',
+          target_version: '0.4.29',
           filename: 'squisharr-node-windows-amd64.exe',
         }),
       });
@@ -674,7 +676,7 @@ test.describe('Squisharr Web UI', () => {
           {
             node_id: 'cpu-only',
             hostname: 'cachyos-crunktop',
-            version: '0.4.28',
+            version: '0.4.29',
             incompatible: false,
             is_local: false,
             cpu_cores: 16,
@@ -783,7 +785,7 @@ test.describe('Squisharr Web UI', () => {
           {
             node_id: 'anuhea',
             hostname: 'Anuhea',
-            version: '0.4.28',
+            version: '0.4.29',
             os: 'windows',
             arch: 'amd64',
             incompatible: false,

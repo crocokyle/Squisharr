@@ -910,6 +910,45 @@ func (s *Server) handleDashboardStatsForMode(isTest bool) http.HandlerFunc {
 		if libProgress == nil {
 			libProgress = []db.LibraryProgressItem{}
 		}
+		type libraryDiskSpace struct {
+			LibraryID  int64  `json:"library_id"`
+			Name       string `json:"name"`
+			Path       string `json:"path"`
+			TotalBytes uint64 `json:"total_bytes"`
+			FreeBytes  uint64 `json:"free_bytes"`
+			UsedBytes  uint64 `json:"used_bytes"`
+			Error      string `json:"error,omitempty"`
+		}
+		libDiskSpace := []libraryDiskSpace{}
+		if !isTest {
+			if libs, err := s.store.ListLibraries(); err == nil {
+				for _, lib := range libs {
+					rootPath := ""
+					if len(lib.Paths) > 0 {
+						rootPath = lib.Paths[0]
+					}
+					item := libraryDiskSpace{
+						LibraryID: lib.ID,
+						Name:      lib.Name,
+						Path:      rootPath,
+					}
+					if rootPath == "" {
+						item.Error = "No root path configured"
+					} else if total, free, err := fsbrowse.DiskUsage(rootPath); err != nil {
+						item.Error = err.Error()
+					} else {
+						var used uint64
+						if total >= free {
+							used = total - free
+						}
+						item.TotalBytes = total
+						item.FreeBytes = free
+						item.UsedBytes = used
+					}
+					libDiskSpace = append(libDiskSpace, item)
+				}
+			}
+		}
 		jobCounts, _ := s.store.GetJobStatusCounts(isTest)
 		var workers any
 		testRunning := false
@@ -941,6 +980,7 @@ func (s *Server) handleDashboardStatsForMode(isTest bool) http.HandlerFunc {
 			"library_completed_count": libCompleted,
 			"library_total_count":     libTotal,
 			"library_progress":        libProgress,
+			"library_disk_space":      libDiskSpace,
 			"workers":                 workers,
 			"test_running":          testRunning,
 			"job_counts":            jobCounts,

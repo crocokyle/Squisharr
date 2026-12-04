@@ -98,6 +98,16 @@ export interface LibraryProgressItem {
   total: number;
 }
 
+export interface LibraryDiskSpaceItem {
+  library_id: number;
+  name: string;
+  path: string;
+  total_bytes: number;
+  free_bytes: number;
+  used_bytes: number;
+  error?: string;
+}
+
 export interface DashboardStats {
   throughput: ThroughputPoint[];
   queue_buckets: QueueBucketStats[];
@@ -107,6 +117,7 @@ export interface DashboardStats {
   library_completed_count?: number;
   library_total_count?: number;
   library_progress?: LibraryProgressItem[];
+  library_disk_space?: LibraryDiskSpaceItem[];
   workers: WorkerCounts;
   test_running?: boolean;
   job_counts?: JobStatusCounts;

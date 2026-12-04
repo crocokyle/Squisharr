@@ -62,3 +62,17 @@ func TestBrowseParentPathAndMissingDir(t *testing.T) {
 		t.Fatal("expected error for missing directory")
 	}
 }
+
+func TestDiskUsage(t *testing.T) {
+	root := t.TempDir()
+	total, free, err := DiskUsage(root)
+	if err != nil {
+		t.Fatalf("DiskUsage(%q): %v", root, err)
+	}
+	if total == 0 || free > total {
+		t.Fatalf("unexpected DiskUsage result: total=%d free=%d", total, free)
+	}
+	if _, _, err := DiskUsage(""); err == nil {
+		t.Fatal("expected error for empty path")
+	}
+}

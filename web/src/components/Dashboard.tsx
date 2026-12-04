@@ -222,7 +222,7 @@ export function Dashboard({ mode = 'live', refreshKey = 0, onStats, onNodesChang
 
   return (
     <div className="space-y-6">
-      <div className="grid gap-4 md:grid-cols-3">
+      <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <div className="rounded-xl border border-neutral-800/80 bg-neutral-950 p-4">
           <div className="flex items-center gap-2 text-xs font-medium uppercase text-neutral-400">
             <Clock className="h-4 w-4 text-sky-400" /> Global Queue ETA
@@ -277,6 +277,76 @@ export function Dashboard({ mode = 'live', refreshKey = 0, onStats, onNodesChang
                   style={{ width: `${libPct}%` }}
                 />
               </div>
+            </div>
+          );
+        })()}
+
+        {(() => {
+          const drives = stats?.library_disk_space ?? [];
+          return (
+            <div className="rounded-xl border border-neutral-800/80 bg-neutral-950 p-4">
+              <div className="flex items-center gap-2 text-xs font-medium uppercase text-neutral-400">
+                <HardDrive className="h-4 w-4 text-sky-400" /> Library Drive Space
+              </div>
+              {!stats ? (
+                <div className="mt-2 text-2xl font-bold text-white">—</div>
+              ) : drives.length === 0 ? (
+                <>
+                  <div className="mt-2 text-2xl font-bold text-white">—</div>
+                  <div className="mt-1 text-xs text-neutral-500">
+                    {mode === 'test' ? 'Unavailable in test mode' : 'No libraries configured'}
+                  </div>
+                </>
+              ) : (
+                <div className="mt-2.5 max-h-24 space-y-2 overflow-y-auto pr-1">
+                  {drives.map((d) => {
+                    if (d.error || !d.total_bytes) {
+                      return (
+                        <div key={d.library_id} title={d.error || d.path} className="space-y-1">
+                          <div className="flex items-center justify-between gap-2 text-xs">
+                            <span className="truncate font-medium text-neutral-200">{d.name}</span>
+                            <span className="shrink-0 font-mono text-[11px] text-rose-400">Unavailable</span>
+                          </div>
+                          <div className="h-1.5 w-full overflow-hidden rounded-full bg-neutral-800" />
+                        </div>
+                      );
+                    }
+                    const freePct = Math.max(0, Math.min(100, (d.free_bytes / d.total_bytes) * 100));
+                    const barColor =
+                      freePct < 10 ? 'bg-rose-500' : freePct < 20 ? 'bg-amber-500' : 'bg-emerald-500';
+                    const textColor =
+                      freePct < 10 ? 'text-rose-400' : freePct < 20 ? 'text-amber-400' : 'text-emerald-400';
+                    return (
+                      <div
+                        key={d.library_id}
+                        title={`${d.name} (${d.path}): ${formatBytes(d.free_bytes)} free of ${formatBytes(d.total_bytes)} (${freePct.toFixed(1)}% free)`}
+                        className="space-y-1"
+                      >
+                        <div className="flex items-baseline justify-between gap-2 text-xs">
+                          <span className="truncate font-medium text-neutral-200">{d.name}</span>
+                          <span className="shrink-0 font-mono text-[11px]">
+                            <span className={textColor}>{formatBytes(d.free_bytes)} free</span>
+                            <span className="text-neutral-500"> / {formatBytes(d.total_bytes)}</span>
+                          </span>
+                        </div>
+                        <div
+                          className="h-1.5 w-full overflow-hidden rounded-full bg-neutral-800"
+                          role="progressbar"
+                          aria-label={`${d.name} free drive space`}
+                          aria-valuenow={Math.round(freePct)}
+                          aria-valuemin={0}
+                          aria-valuemax={100}
+                        >
+                          <div
+                            className={`h-full rounded-full transition-all duration-300 ${barColor}`}
+                            style={{ width: `${freePct}%` }}
+                          />
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
             </div>
           );
         })()}
