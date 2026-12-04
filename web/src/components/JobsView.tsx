@@ -513,8 +513,10 @@ function JobTable({ tab, mode = 'live', refreshKey = 0, nodeFilter = 'all', node
             e.stopPropagation();
             resetTabColWidths();
           }}
-          className="absolute right-0 top-0 bottom-0 z-10 w-1.5 cursor-col-resize select-none transition-colors hover:bg-sky-500/70"
-        />
+          className="group/resizer absolute right-0 top-0 bottom-0 z-10 flex w-3 cursor-col-resize select-none items-center justify-center"
+        >
+          <span className="h-4 w-0.5 rounded-full bg-neutral-700 transition-colors group-hover/resizer:bg-sky-400" />
+        </div>
       </th>
     );
   };
