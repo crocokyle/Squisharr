@@ -581,6 +581,16 @@ func (s *Server) handleListLibraries(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, libs)
 }
 
+func normalizeSingleLibraryPath(paths []string) ([]string, bool) {
+	var clean []string
+	for _, p := range paths {
+		if t := strings.TrimSpace(p); t != "" {
+			clean = append(clean, t)
+		}
+	}
+	return clean, len(clean) == 1
+}
+
 func (s *Server) handleCreateLibrary(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Name               string   `json:"name"`
@@ -591,11 +601,16 @@ func (s *Server) handleCreateLibrary(w http.ResponseWriter, r *http.Request) {
 		OutputDir          string   `json:"output_dir"`
 		CacheDir           string   `json:"cache_dir"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Name == "" || len(req.Paths) == 0 {
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Name == "" {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "name, paths, and profile_id required"})
 		return
 	}
-	lib, err := s.store.CreateLibraryWithDirs(req.Name, req.Paths, req.ProfileID, req.Enabled, req.AutoDeleteFailures, req.OutputDir, req.CacheDir)
+	paths, ok := normalizeSingleLibraryPath(req.Paths)
+	if !ok {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "exactly one library path is required"})
+		return
+	}
+	lib, err := s.store.CreateLibraryWithDirs(req.Name, paths, req.ProfileID, req.Enabled, req.AutoDeleteFailures, req.OutputDir, req.CacheDir)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
@@ -615,6 +630,12 @@ func (s *Server) handleUpdateLibrary(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json"})
 		return
 	}
+	paths, ok := normalizeSingleLibraryPath(req.Paths)
+	if !ok {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "exactly one library path is required"})
+		return
+	}
+	req.Paths = paths
 	req.ID = id
 	if err := s.store.UpdateLibrary(&req); err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})

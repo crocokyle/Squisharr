@@ -264,7 +264,7 @@ export function SetupWizard() {
     setShowLibraryEditor(true);
     setEditingLibraryId(lib.id);
     setLibName(lib.name);
-    setLibPath(lib.paths.join(', '));
+    setLibPath(lib.paths[0] || '');
     setLibOutputDir(lib.output_dir || '');
     setLibCacheDir(lib.cache_dir || '');
     setSelectedProfileId(lib.profile_id);
@@ -302,11 +302,12 @@ export function SetupWizard() {
     e.preventDefault();
     setErrMsg('');
     setStatusMsg('');
-    const paths = libPath.split(',').map((s) => s.trim()).filter(Boolean);
-    if (!libName.trim() || paths.length === 0 || !selectedProfileId) {
-      setErrMsg('Library name, root paths, and target profile are required.');
+    const trimmedPath = libPath.trim();
+    if (!libName.trim() || !trimmedPath || !selectedProfileId) {
+      setErrMsg('Library name, root path, and target profile are required.');
       return;
     }
+    const paths = [trimmedPath];
     try {
       if (editingLibraryId !== null) {
         const existing = libraries.find((l) => l.id === editingLibraryId);
@@ -878,7 +879,7 @@ export function SetupWizard() {
               </div>
 
               <div className="text-xs text-neutral-300">
-                <label htmlFor="lib-paths" className="block">Root Paths (comma-separated)</label>
+                <label htmlFor="lib-paths" className="block">Root Path</label>
                 <div className="mt-1 flex items-center gap-2">
                   <input
                     id="lib-paths"
@@ -1041,7 +1042,7 @@ export function SetupWizard() {
         nodeLabel="Server"
         initialPath={
           browseTarget === 'paths'
-            ? libPath.split(',')[0]?.trim() || ''
+            ? libPath.trim()
             : browseTarget === 'output'
               ? libOutputDir.trim()
               : libCacheDir.trim()
@@ -1055,13 +1056,7 @@ export function SetupWizard() {
         }
         onSelect={(chosen) => {
           if (browseTarget === 'paths') {
-            const parts = libPath
-              .split(',')
-              .map((s) => s.trim())
-              .filter(Boolean);
-            if (!parts.includes(chosen)) {
-              setLibPath(parts.length === 0 ? chosen : [...parts, chosen].join(', '));
-            }
+            setLibPath(chosen);
           } else if (browseTarget === 'output') {
             setLibOutputDir(chosen);
           } else if (browseTarget === 'cache') {
