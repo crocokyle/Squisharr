@@ -142,7 +142,52 @@ function JobTable({ tab, mode = 'live', refreshKey = 0, nodeFilter = 'all', onOp
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('asc');
   const [deleteTarget, setDeleteTarget] = useState<EnrichedJob | null>(null);
   const [deleteErr, setDeleteErr] = useState('');
+  const [statusTooltipHover, setStatusTooltipHover] = useState(false);
+  const [statusTooltipPinned, setStatusTooltipPinned] = useState(false);
+  const [statusTooltipPos, setStatusTooltipPos] = useState<{ top: number; left: number } | null>(null);
+  const statusBtnRef = useRef<HTMLButtonElement | null>(null);
+  const statusPopoverRef = useRef<HTMLDivElement | null>(null);
   const fetchSeqRef = useRef(0);
+
+  const statusTooltipOpen = statusTooltipHover || statusTooltipPinned;
+
+  const updateStatusTooltipPos = () => {
+    const el = statusBtnRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    const width = 320;
+    const left = Math.max(12, Math.min(rect.left, window.innerWidth - width - 12));
+    setStatusTooltipPos({ top: rect.bottom + 8, left });
+  };
+
+  useEffect(() => {
+    if (!statusTooltipOpen) return;
+    updateStatusTooltipPos();
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setStatusTooltipHover(false);
+        setStatusTooltipPinned(false);
+      }
+    };
+    const onPointerDown = (e: MouseEvent) => {
+      const target = e.target as Node;
+      if (
+        statusBtnRef.current &&
+        !statusBtnRef.current.contains(target) &&
+        statusPopoverRef.current &&
+        !statusPopoverRef.current.contains(target)
+      ) {
+        setStatusTooltipPinned(false);
+        setStatusTooltipHover(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    document.addEventListener('mousedown', onPointerDown);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      document.removeEventListener('mousedown', onPointerDown);
+    };
+  }, [statusTooltipOpen]);
   const pageSize = 50;
 
   const toggleSort = (key: SortKey) => {
@@ -271,7 +316,7 @@ function JobTable({ tab, mode = 'live', refreshKey = 0, nodeFilter = 'all', onOp
     return <div className="p-6 text-center text-sm text-neutral-500">No jobs in {tab}.</div>;
   }
 
-  const renderSortHeader = (key: SortKey, label: string, extraClass = '') => {
+  const renderSortHeader = (key: SortKey, label: string, extraClass = '', afterLabel?: React.ReactNode) => {
     const active = sortKey === key;
     return (
       <th
@@ -285,10 +330,33 @@ function JobTable({ tab, mode = 'live', refreshKey = 0, nodeFilter = 'all', onOp
           ) : (
             <ArrowUpDown className="h-3 w-3 opacity-35" />
           )}
+          {afterLabel}
         </span>
       </th>
     );
   };
+
+  const statusHelpButton = (
+    <button
+      ref={statusBtnRef}
+      type="button"
+      aria-label="Job status explanations"
+      aria-expanded={statusTooltipOpen}
+      onMouseEnter={() => {
+        updateStatusTooltipPos();
+        setStatusTooltipHover(true);
+      }}
+      onMouseLeave={() => setStatusTooltipHover(false)}
+      onClick={(e) => {
+        e.stopPropagation();
+        updateStatusTooltipPos();
+        setStatusTooltipPinned((p) => !p);
+      }}
+      className="ml-0.5 inline-flex items-center justify-center rounded-full text-neutral-500 transition-colors hover:text-sky-400 focus:text-sky-400 focus:outline-none"
+    >
+      <HelpCircle className="h-3.5 w-3.5" />
+    </button>
+  );
 
   return (
     <div className="overflow-x-auto">
@@ -300,12 +368,12 @@ function JobTable({ tab, mode = 'live', refreshKey = 0, nodeFilter = 'all', onOp
             {tab !== 'active' && renderSortHeader('codec', 'Codec')}
             {tab !== 'active' && renderSortHeader('resolution', 'Resolution')}
             {renderSortHeader('tasks', 'Tasks')}
-            {tab === 'active' && renderSortHeader('status', 'Status')}
+            {tab === 'active' && renderSortHeader('status', 'Status', '', statusHelpButton)}
             {tab === 'active' && renderSortHeader('bottleneck', 'Bottleneck')}
             {tab === 'active' && renderSortHeader('fps', 'FPS')}
             {tab === 'active' && renderSortHeader('progress', 'Progress')}
             {tab === 'active' && renderSortHeader('eta', 'ETA')}
-            {tab === 'failures' && renderSortHeader('status', 'Status')}
+            {tab === 'failures' && renderSortHeader('status', 'Status', '', statusHelpButton)}
             {tab !== 'active' && renderSortHeader('original', tab === 'queue' ? 'Size' : 'Original')}
             {(tab === 'success' || tab === 'failures') && renderSortHeader('output', 'After')}
             {tab === 'success' && renderSortHeader('ratio', 'Ratio')}
@@ -592,6 +660,38 @@ function JobTable({ tab, mode = 'live', refreshKey = 0, nodeFilter = 'all', onOp
           </div>
         </div>
       )}
+      {statusTooltipOpen && statusTooltipPos && (
+        <div
+          ref={statusPopoverRef}
+          role="tooltip"
+          onMouseEnter={() => setStatusTooltipHover(true)}
+          onMouseLeave={() => setStatusTooltipHover(false)}
+          style={{ top: statusTooltipPos.top, left: statusTooltipPos.left }}
+          className="fixed z-50 w-80 rounded-xl border border-neutral-800 bg-neutral-950/95 p-3.5 text-xs normal-case font-normal leading-relaxed text-neutral-300 shadow-2xl ring-1 ring-white/5 backdrop-blur-sm"
+        >
+          <div className="mb-2 font-semibold text-white">
+            {tab === 'failures' ? 'Failure Statuses' : 'Job Stages'}
+          </div>
+          {tab === 'failures' ? (
+            <ul className="space-y-1.5 text-[11px] text-neutral-300">
+              <li><span className="font-medium text-amber-300">Rejected (size guardrail):</span> Transcode finished, but the new file wasn&apos;t smaller than the original, so your original was kept.</li>
+              <li><span className="font-medium text-rose-300">Probe / Verification failed:</span> FFprobe could not verify the output streams or duration.</li>
+              <li><span className="font-medium text-rose-300">FFmpeg error:</span> Encoding failed mid-job (open the row or Log to see details).</li>
+              <li><span className="font-medium text-neutral-200">Interrupted / Cancelled:</span> Stopped by a server restart, node disconnect, or manual cancel.</li>
+            </ul>
+          ) : (
+            <ul className="space-y-1.5 text-[11px] text-neutral-300">
+              <li><span className="font-medium text-sky-300">Copy to cache:</span> Copying the source file into local cache before encoding.</li>
+              <li><span className="font-medium text-sky-300">Sending to node:</span> Streaming the source file to a remote worker node.</li>
+              <li><span className="font-medium text-emerald-300">Transcoding / Running:</span> FFmpeg is actively encoding the media.</li>
+              <li><span className="font-medium text-sky-300">Sending to server:</span> Remote node is uploading the finished encode back to the server.</li>
+              <li><span className="font-medium text-sky-300">Verifying output:</span> Checking streams, duration, and size guardrails with FFprobe.</li>
+              <li><span className="font-medium text-sky-300">Move to library:</span> Delivering the verified file to your library and replacing the original.</li>
+            </ul>
+          )}
+        </div>
+      )}
+
       {deleteTarget && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4" role="dialog" aria-modal="true" aria-label="Delete Source File">
           <div className="w-full max-w-md space-y-4 rounded-xl border border-rose-500/30 bg-neutral-950 p-5 shadow-2xl">
