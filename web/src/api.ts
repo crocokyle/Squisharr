@@ -96,6 +96,8 @@ export interface DashboardStats {
   estimated_eta_sec: number;
   total_saved_bytes: number;
   total_completed_count: number;
+  library_completed_count?: number;
+  library_total_count?: number;
   workers: WorkerCounts;
   test_running?: boolean;
   job_counts?: JobStatusCounts;

@@ -1096,6 +1096,27 @@ func (d *DB) GetTotalSpaceSaved(isTest bool) (savedBytes int64, completedCount i
 	return savedBytes, completedCount, err
 }
 
+// GetLibraryProgress returns the number of completed files (compliant, success, ignored)
+// and total tracked files across enabled libraries (or completed vs total test jobs in test mode).
+func (d *DB) GetLibraryProgress(isTest bool) (completed int64, total int64, err error) {
+	if isTest {
+		err = d.sql.QueryRow(
+			`SELECT COALESCE(SUM(CASE WHEN status = 'success' THEN 1 ELSE 0 END), 0),
+				COUNT(*)
+			 FROM jobs WHERE is_test = 1`,
+		).Scan(&completed, &total)
+		return completed, total, err
+	}
+	err = d.sql.QueryRow(
+		`SELECT COALESCE(SUM(CASE WHEN m.status IN ('compliant', 'success', 'ignored') THEN 1 ELSE 0 END), 0),
+			COUNT(*)
+		 FROM media_files m
+		 JOIN libraries l ON l.id = m.library_id
+		 WHERE l.enabled = 1`,
+	).Scan(&completed, &total)
+	return completed, total, err
+}
+
 // GetThroughputStats aggregates completed transcodes by minute, hour, day, or week for the given mode,
 // shifting UTC finished_at timestamps by tzOffsetMinutes into the client's local timezone.
 func (d *DB) GetThroughputStats(granularity string, isTest bool, tzOffsetMinutes ...int) ([]ThroughputPoint, error) {

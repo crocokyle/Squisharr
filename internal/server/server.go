@@ -845,6 +845,7 @@ func (s *Server) handleDashboardStatsForMode(isTest bool) http.HandlerFunc {
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 			return
 		}
+		libCompleted, libTotal, _ := s.store.GetLibraryProgress(isTest)
 		jobCounts, _ := s.store.GetJobStatusCounts(isTest)
 		var workers any
 		testRunning := false
@@ -871,9 +872,11 @@ func (s *Server) handleDashboardStatsForMode(isTest bool) http.HandlerFunc {
 			"throughput":            series,
 			"queue_buckets":         buckets,
 			"estimated_eta_sec":     etaSec,
-			"total_saved_bytes":     savedBytes,
-			"total_completed_count": completedCount,
-			"workers":               workers,
+			"total_saved_bytes":       savedBytes,
+			"total_completed_count":   completedCount,
+			"library_completed_count": libCompleted,
+			"library_total_count":     libTotal,
+			"workers":                 workers,
 			"test_running":          testRunning,
 			"job_counts":            jobCounts,
 		})

@@ -8,7 +8,7 @@ import {
   Tooltip,
   CartesianGrid,
 } from 'recharts';
-import { Cpu, HardDrive, Zap, Minus, Plus, Clock, Database, Server, Settings, Trash2, X, ArrowUpCircle, AlertTriangle, FolderOpen } from 'lucide-react';
+import { Cpu, HardDrive, Zap, Minus, Plus, Clock, Database, CheckCircle2, Server, Settings, Trash2, X, ArrowUpCircle, AlertTriangle, FolderOpen } from 'lucide-react';
 import { api, DashboardStats, formatBytes, formatDurationSec, NodeUtilizationResponse, RemoteNode, WorkerCounts } from '../api';
 import { RunPauseControl } from './RunPauseControl';
 import { FileBrowserModal } from './FileBrowserModal';
@@ -222,7 +222,7 @@ export function Dashboard({ mode = 'live', refreshKey = 0, onStats, onNodesChang
 
   return (
     <div className="space-y-6">
-      <div className="grid gap-4 md:grid-cols-2">
+      <div className="grid gap-4 md:grid-cols-3">
         <div className="rounded-xl border border-neutral-800/80 bg-neutral-950 p-4">
           <div className="flex items-center gap-2 text-xs font-medium uppercase text-neutral-400">
             <Clock className="h-4 w-4 text-sky-400" /> Global Queue ETA
@@ -253,6 +253,33 @@ export function Dashboard({ mode = 'live', refreshKey = 0, onStats, onNodesChang
             {stats?.total_completed_count ?? 0} completed transcodes
           </div>
         </div>
+
+        {(() => {
+          const libDone = stats?.library_completed_count ?? 0;
+          const libTotal = stats?.library_total_count ?? 0;
+          const libPct = libTotal > 0 ? Math.min(100, (libDone / libTotal) * 100) : 0;
+          return (
+            <div className="rounded-xl border border-neutral-800/80 bg-neutral-950 p-4">
+              <div className="flex items-center gap-2 text-xs font-medium uppercase text-neutral-400">
+                <CheckCircle2 className="h-4 w-4 text-sky-400" /> Library Progress
+              </div>
+              <div className="mt-2 flex items-baseline justify-between gap-2">
+                <span className="text-2xl font-bold text-white">
+                  {stats ? `${libPct.toFixed(1)}%` : '—'}
+                </span>
+                <span className="font-mono text-xs text-neutral-400">
+                  {libDone}/{libTotal}
+                </span>
+              </div>
+              <div className="mt-2 h-2 w-full overflow-hidden rounded-full bg-neutral-800">
+                <div
+                  className="h-full rounded-full bg-sky-500 transition-all duration-300"
+                  style={{ width: `${libPct}%` }}
+                />
+              </div>
+            </div>
+          );
+        })()}
       </div>
 
       {mode === 'live' && (
