@@ -93,6 +93,14 @@ jobs:
             mcr.microsoft.com/playwright:v1.52.0-noble \
             sh -c "npm install --no-audit --no-fund && npx playwright test"
 
+      - name: Dump E2E failure diagnostics
+        if: failure()
+        run: |
+          docker logs squisharr-ci || true
+          for f in web/test-results/*/error-context.md; do
+            [ -f "$f" ] && echo "=== $f ===" && cat "$f"
+          done
+
       - name: Stop Squisharr container
         if: always()
         run: docker rm -f squisharr-ci || true
