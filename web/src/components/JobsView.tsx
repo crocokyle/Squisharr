@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import { RotateCcw, EyeOff, History, XCircle, Cpu, Zap, HardDrive, Trash2, ArrowUp, ArrowDown, ArrowUpDown, HelpCircle } from 'lucide-react';
 import { api, EnrichedJob, formatBytes, formatDurationSec, JobStatusCounts, RemoteNode } from '../api';
 
@@ -7,6 +7,7 @@ interface TableProps {
   mode?: 'live' | 'test';
   refreshKey?: number;
   nodeFilter?: string;
+  nodeLabels?: Record<string, string>;
   onOpenHistory: (fileId: number, filePath: string) => void;
 }
 
@@ -134,7 +135,7 @@ function getWorkerCriteriaBadges(job: EnrichedJob): { label: string; title: stri
 
 type SortKey = 'file' | 'library' | 'codec' | 'resolution' | 'tasks' | 'fps' | 'progress' | 'eta' | 'status' | 'bottleneck' | 'original' | 'output' | 'ratio' | 'time';
 
-function JobTable({ tab, mode = 'live', refreshKey = 0, nodeFilter = 'all', onOpenHistory }: TableProps) {
+function JobTable({ tab, mode = 'live', refreshKey = 0, nodeFilter = 'all', nodeLabels = {}, onOpenHistory }: TableProps) {
   const [jobs, setJobs] = useState<EnrichedJob[]>([]);
   const [loading, setLoading] = useState(true);
   const [pageIndex, setPageIndex] = useState(0);
@@ -257,6 +258,37 @@ function JobTable({ tab, mode = 'live', refreshKey = 0, nodeFilter = 'all', onOp
     return copy;
   }, [filteredJobs, sortKey, sortDir]);
 
+  const groupByNode = tab === 'active' && nodeFilter === 'all';
+  const getNodeLabel = (nodeId?: string) => {
+    const key = nodeId || 'local';
+    if (key === 'local') return nodeLabels[key] || 'Host (local)';
+    return nodeLabels[key] || key;
+  };
+
+  const displayJobs = useMemo(() => {
+    if (!groupByNode) return sortedJobs;
+    const groups = new Map<string, EnrichedJob[]>();
+    for (const job of sortedJobs) {
+      const key = job.node_id || 'local';
+      const list = groups.get(key);
+      if (list) {
+        list.push(job);
+      } else {
+        groups.set(key, [job]);
+      }
+    }
+    const keys = Array.from(groups.keys()).sort((a, b) => {
+      if (a === 'local') return -1;
+      if (b === 'local') return 1;
+      return getNodeLabel(a).localeCompare(getNodeLabel(b));
+    });
+    const out: EnrichedJob[] = [];
+    for (const k of keys) {
+      out.push(...(groups.get(k) ?? []));
+    }
+    return out;
+  }, [groupByNode, sortedJobs, nodeLabels]);
+
   const load = (showSpinner = false) => {
     const seq = ++fetchSeqRef.current;
     if (showSpinner) setLoading(true);
@@ -302,11 +334,11 @@ function JobTable({ tab, mode = 'live', refreshKey = 0, nodeFilter = 'all', onOp
     load(false);
   };
 
-  const totalPages = Math.max(1, Math.ceil(sortedJobs.length / pageSize));
+  const totalPages = Math.max(1, Math.ceil(displayJobs.length / pageSize));
   const safePage = Math.min(pageIndex, totalPages - 1);
   const pagedJobs = useMemo(
-    () => sortedJobs.slice(safePage * pageSize, (safePage + 1) * pageSize),
-    [sortedJobs, safePage],
+    () => displayJobs.slice(safePage * pageSize, (safePage + 1) * pageSize),
+    [displayJobs, safePage],
   );
 
   if (loading) {
@@ -382,7 +414,10 @@ function JobTable({ tab, mode = 'live', refreshKey = 0, nodeFilter = 'all', onOp
           </tr>
         </thead>
         <tbody className="divide-y divide-neutral-800/60">
-          {pagedJobs.map((job) => {
+          {pagedJobs.map((job, idx) => {
+            const nodeKey = job.node_id || 'local';
+            const prevNodeKey = idx > 0 ? pagedJobs[idx - 1].node_id || 'local' : null;
+            const showNodeGroupRow = groupByNode && nodeKey !== prevNodeKey;
             const stLower = (job.stage || '').toLowerCase();
             const isIOStage =
               tab === 'active' &&
@@ -410,11 +445,18 @@ function JobTable({ tab, mode = 'live', refreshKey = 0, nodeFilter = 'all', onOp
                   : 'bg-sky-500';
 
             return (
-            <tr
-              key={job.id}
-              onClick={() => onOpenHistory(job.file_id, job.file_path)}
-              className={`cursor-pointer transition-colors ${workerRowClass}`}
-            >
+            <Fragment key={job.id}>
+              {showNodeGroupRow && (
+                <tr className="border-y border-neutral-800/80 bg-neutral-900/90">
+                  <td colSpan={8} className="px-4 py-1 text-[11px] font-semibold tracking-wide text-neutral-300">
+                    {getNodeLabel(nodeKey)}
+                  </td>
+                </tr>
+              )}
+              <tr
+                onClick={() => onOpenHistory(job.file_id, job.file_path)}
+                className={`cursor-pointer transition-colors ${workerRowClass}`}
+              >
               <td className={`max-w-xs px-4 ${tab === 'active' ? 'py-1.5' : 'py-3'} font-medium text-neutral-200`} title={job.file_path}>
                 <div className="flex items-center gap-2 min-w-0">
                   {tab === 'queue' && job.worker_type === 'gpu' && (
@@ -628,6 +670,7 @@ function JobTable({ tab, mode = 'live', refreshKey = 0, nodeFilter = 'all', onOp
                 </div>
               </td>
             </tr>
+            </Fragment>
             );
           })}
         </tbody>
@@ -791,6 +834,14 @@ export function ActiveJobsCard({
           })),
         ];
 
+  const nodeLabels = useMemo(() => {
+    const map: Record<string, string> = { local: 'Host (local)' };
+    for (const n of nodes) {
+      map[n.node_id] = n.is_local ? 'Host (local)' : n.hostname || n.node_id;
+    }
+    return map;
+  }, [nodes]);
+
   return (
     <div className="rounded-xl border border-neutral-800/80 bg-neutral-950">
       <div className="grid grid-cols-1 items-center gap-3 border-b border-neutral-800/80 px-5 py-3.5 sm:grid-cols-3">
@@ -889,7 +940,7 @@ export function ActiveJobsCard({
           </span>
         </div>
       </div>
-      <JobTable tab="active" mode={mode} refreshKey={refreshKey} nodeFilter={selectedNode} onOpenHistory={onOpenHistory} />
+      <JobTable tab="active" mode={mode} refreshKey={refreshKey} nodeFilter={selectedNode} nodeLabels={nodeLabels} onOpenHistory={onOpenHistory} />
     </div>
   );
 }
