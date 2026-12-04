@@ -1,28 +1,39 @@
 import { useEffect, useState } from 'react';
-import { Activity, Sliders, LogOut, Lock, FlaskConical, Server, Loader2, CheckCircle2, AlertCircle, X, ArrowUpCircle } from 'lucide-react';
+import { Activity, LogOut, Lock, FlaskConical, Settings, Loader2, CheckCircle2, AlertCircle, X, ArrowUpCircle } from 'lucide-react';
 import { api, AuthStatus, JobStatusCounts, ScanStatus } from './api';
 import { Dashboard } from './components/Dashboard';
 import { ActiveJobsCard, JobTabsCard } from './components/JobsView';
-import { SetupWizard } from './components/SetupWizard';
 import { TestMode } from './components/TestMode';
-import { DownloadsView } from './components/DownloadsView';
+import { SettingsSection, SettingsView } from './components/SettingsView';
 import { HistoryDrawer } from './components/HistoryDrawer';
 import { RunPauseControl } from './components/RunPauseControl';
 import { SquisharrIcon } from './components/SquisharrIcon';
 
-type NavTab = 'dashboard' | 'setup' | 'test' | 'downloads';
+type NavTab = 'dashboard' | 'test' | 'settings';
 
 function tabFromPath(pathname: string): NavTab {
-  if (pathname.startsWith('/libraries')) return 'setup';
   if (pathname.startsWith('/test-mode')) return 'test';
-  if (pathname.startsWith('/downloads') || pathname.startsWith('/nodes')) return 'downloads';
+  if (
+    pathname.startsWith('/settings') ||
+    pathname.startsWith('/libraries') ||
+    pathname.startsWith('/downloads') ||
+    pathname.startsWith('/nodes')
+  ) {
+    return 'settings';
+  }
   return 'dashboard';
 }
 
-function pathForTab(tab: NavTab): string {
-  if (tab === 'setup') return '/libraries';
+function settingsSectionFromPath(pathname: string): SettingsSection {
+  if (pathname.startsWith('/settings/libraries') || pathname.startsWith('/libraries')) return 'libraries';
+  if (pathname.startsWith('/settings/nodes') || pathname.startsWith('/nodes')) return 'nodes';
+  if (pathname.startsWith('/settings/downloads') || pathname.startsWith('/downloads')) return 'downloads';
+  return 'profiles';
+}
+
+function pathForTab(tab: NavTab, section: SettingsSection = 'profiles'): string {
   if (tab === 'test') return '/test-mode';
-  if (tab === 'downloads') return '/downloads';
+  if (tab === 'settings') return `/settings/${section}`;
   return '/';
 }
 
@@ -33,6 +44,7 @@ export default function App() {
   const [authErr, setAuthErr] = useState('');
 
   const [tab, setTab] = useState<NavTab>(() => tabFromPath(window.location.pathname));
+  const [settingsSection, setSettingsSection] = useState<SettingsSection>(() => settingsSectionFromPath(window.location.pathname));
   const [historyTarget, setHistoryTarget] = useState<{ id: number; path: string; mode: 'live' | 'test' } | null>(null);
   const [workersPaused, setWorkersPaused] = useState<boolean>(true);
   const [nodesRefreshKey, setNodesRefreshKey] = useState<number>(0);
@@ -43,16 +55,21 @@ export default function App() {
   const [latestVersion, setLatestVersion] = useState<string>('');
   const [updateAvailable, setUpdateAvailable] = useState(false);
 
-  const navigate = (next: NavTab) => {
+  const navigate = (next: NavTab, nextSection?: SettingsSection) => {
+    const sec = nextSection ?? settingsSection;
+    if (nextSection) setSettingsSection(nextSection);
     setTab(next);
-    const targetPath = pathForTab(next);
+    const targetPath = pathForTab(next, sec);
     if (window.location.pathname !== targetPath) {
       window.history.pushState({}, '', targetPath);
     }
   };
 
   useEffect(() => {
-    const onPopState = () => setTab(tabFromPath(window.location.pathname));
+    const onPopState = () => {
+      setTab(tabFromPath(window.location.pathname));
+      setSettingsSection(settingsSectionFromPath(window.location.pathname));
+    };
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
   }, []);
@@ -141,7 +158,6 @@ export default function App() {
 
   const navItems: { id: NavTab; label: string; icon: typeof Activity }[] = [
     { id: 'dashboard', label: 'Dashboard', icon: Activity },
-    { id: 'setup', label: 'Libraries & Profiles', icon: Sliders },
     { id: 'test', label: 'Test Mode', icon: FlaskConical },
   ];
 
@@ -281,20 +297,20 @@ export default function App() {
               </a>
             ))}
             <a
-              href={pathForTab('downloads')}
-              title="Nodes & Agent Downloads"
-              aria-label="Nodes & Agent Downloads"
+              href={pathForTab('settings', settingsSection)}
+              title="Settings"
+              aria-label="Settings"
               onClick={(e) => {
                 e.preventDefault();
-                navigate('downloads');
+                navigate('settings');
               }}
               className={`ml-1 inline-flex items-center justify-center rounded-lg p-2 transition-colors ${
-                tab === 'downloads'
+                tab === 'settings'
                   ? 'bg-sky-500/20 text-sky-300'
                   : 'text-neutral-400 hover:bg-neutral-900 hover:text-neutral-200'
               }`}
             >
-              <Server className="h-4 w-4" />
+              <Settings className="h-4 w-4" />
             </a>
             {auth?.enabled && (
               <button
@@ -320,9 +336,13 @@ export default function App() {
             <JobTabsCard counts={liveJobCounts} onOpenHistory={(id, path) => openHistory(id, path, 'live')} />
           </div>
         )}
-        {tab === 'setup' && <SetupWizard />}
         {tab === 'test' && <TestMode onOpenHistory={(id, path) => openHistory(id, path, 'test')} />}
-        {tab === 'downloads' && <DownloadsView />}
+        {tab === 'settings' && (
+          <SettingsView
+            section={settingsSection}
+            onSelectSection={(sec) => navigate('settings', sec)}
+          />
+        )}
       </main>
 
       <HistoryDrawer

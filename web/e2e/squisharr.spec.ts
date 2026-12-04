@@ -21,11 +21,24 @@ test.describe('Squisharr Web UI', () => {
     await expect(page.getByText('Transcode Throughput')).toBeVisible();
     await expect(page.getByRole('button', { name: 'minute' })).toHaveClass(/bg-sky-500\/20/);
 
-    await page.getByRole('link', { name: 'Libraries & Profiles' }).click();
-    await expect(page).toHaveURL(/\/libraries$/);
+    await page.getByRole('link', { name: 'Settings' }).click();
+    await expect(page).toHaveURL(/\/settings\/profiles$/);
     await page.reload();
-    await expect(page).toHaveURL(/\/libraries$/);
+    await expect(page).toHaveURL(/\/settings\/profiles$/);
     await expect(page.getByRole('heading', { name: 'Target Profiles' })).toBeVisible();
+
+    const settingsNav = page.getByRole('navigation', { name: 'Settings categories' });
+    await settingsNav.getByRole('button', { name: 'Libraries' }).click();
+    await expect(page).toHaveURL(/\/settings\/libraries$/);
+    await expect(page.getByRole('heading', { name: 'Libraries', exact: true })).toBeVisible();
+
+    await settingsNav.getByRole('button', { name: 'Nodes' }).click();
+    await expect(page).toHaveURL(/\/settings\/nodes$/);
+    await expect(page.getByRole('heading', { name: 'Remote Nodes' })).toBeVisible();
+
+    await settingsNav.getByRole('button', { name: 'Downloads' }).click();
+    await expect(page).toHaveURL(/\/settings\/downloads$/);
+    await expect(page.getByRole('heading', { name: 'Download Node Binaries' })).toBeVisible();
 
     await page.getByRole('link', { name: 'Test Mode' }).click();
     await expect(page).toHaveURL(/\/test-mode$/);
@@ -45,10 +58,10 @@ test.describe('Squisharr Web UI', () => {
     await expect(page.locator('header a svg').first()).toBeVisible();
     await expect(page.locator('link[rel="icon"]')).toHaveAttribute('href', '/favicon.svg');
 
-    // Icon-only Nodes & Agent Downloads link in header
-    const nodesNavLink = page.getByRole('link', { name: 'Nodes & Agent Downloads' });
-    await expect(nodesNavLink).toBeVisible();
-    await expect(nodesNavLink).toHaveText('');
+    // Icon-only Settings link in header
+    const settingsNavLink = page.getByRole('link', { name: 'Settings' });
+    await expect(settingsNavLink).toBeVisible();
+    await expect(settingsNavLink).toHaveText('');
 
     // Node row has Settings gear button and opens Node Settings dialog
     const settingsBtn = page.getByRole('button', { name: /^Settings for / }).first();
@@ -63,10 +76,18 @@ test.describe('Squisharr Web UI', () => {
     await dialog.getByRole('button', { name: 'Cancel' }).click();
     await expect(dialog).toHaveCount(0);
 
-    // Navigate to Nodes & Agent Downloads page
-    await nodesNavLink.click();
-    await expect(page).toHaveURL(/\/downloads$/);
+    // Navigate to Settings -> Nodes and Downloads
+    await settingsNavLink.click();
+    await expect(page).toHaveURL(/\/settings\/profiles$/);
+    const settingsNav = page.getByRole('navigation', { name: 'Settings categories' });
+    await settingsNav.getByRole('button', { name: 'Nodes' }).click();
+    await expect(page).toHaveURL(/\/settings\/nodes$/);
     await expect(page.getByRole('heading', { name: 'Remote Nodes' })).toBeVisible();
+
+    await settingsNav.getByRole('button', { name: 'Downloads' }).click();
+    await expect(page).toHaveURL(/\/settings\/downloads$/);
+    await page.getByRole('button', { name: 'Copy' }).first().click();
+    await expect(page.getByRole('button', { name: 'Copied' })).toBeVisible();
 
     expect(errors).toEqual([]);
   });
@@ -508,7 +529,7 @@ test.describe('Squisharr Web UI', () => {
           {
             node_id: 'local',
             hostname: 'Host (local)',
-            version: '0.4.27',
+            version: '0.4.28',
             incompatible: false,
             is_local: true,
             cpu_cores: 8,
@@ -593,7 +614,7 @@ test.describe('Squisharr Web UI', () => {
         body: JSON.stringify({
           status: 'update_queued',
           node_id: 'anuhea',
-          target_version: '0.4.27',
+          target_version: '0.4.28',
           filename: 'squisharr-node-windows-amd64.exe',
         }),
       });
@@ -633,7 +654,8 @@ test.describe('Squisharr Web UI', () => {
       allowGPUForCPU: true,
     });
 
-    await page.getByRole('link', { name: 'Nodes' }).click();
+    await page.getByRole('link', { name: 'Settings' }).click();
+    await page.getByRole('navigation', { name: 'Settings categories' }).getByRole('button', { name: 'Nodes' }).click();
     await expect(page.getByRole('button', { name: /Generate Pairing Token/i })).toHaveCount(0);
     await expect(page.getByText('NODE_TOKEN')).toHaveCount(0);
 
@@ -651,7 +673,7 @@ test.describe('Squisharr Web UI', () => {
           {
             node_id: 'cpu-only',
             hostname: 'cachyos-crunktop',
-            version: '0.4.27',
+            version: '0.4.28',
             incompatible: false,
             is_local: false,
             cpu_cores: 16,
@@ -733,7 +755,7 @@ test.describe('Squisharr Web UI', () => {
     await expect(toast).toContainText('S02E03.mkv');
 
     // Switch pages and verify toast remains visible.
-    await page.getByRole('link', { name: 'Libraries & Profiles' }).click();
+    await page.getByRole('link', { name: 'Settings' }).click();
     await expect(toast).toBeVisible();
     await expect(toast).toContainText('Scanning Cyberpunk...');
 
@@ -760,7 +782,7 @@ test.describe('Squisharr Web UI', () => {
           {
             node_id: 'anuhea',
             hostname: 'Anuhea',
-            version: '0.4.27',
+            version: '0.4.28',
             os: 'windows',
             arch: 'amd64',
             incompatible: false,
@@ -846,8 +868,9 @@ test.describe('Squisharr Web UI', () => {
     await expect(page.locator('#node-settings-cache')).toHaveValue('C:\\FastCache');
     await page.getByRole('button', { name: 'Close Node Settings' }).click();
 
-    // 2. Server library path browse in Libraries & Profiles.
-    await page.getByRole('link', { name: 'Libraries & Profiles' }).click();
+    // 2. Server library path browse in Settings -> Libraries.
+    await page.getByRole('link', { name: 'Settings' }).click();
+    await page.getByRole('navigation', { name: 'Settings categories' }).getByRole('button', { name: 'Libraries' }).click();
     await page.getByRole('button', { name: 'New Library' }).click();
     await page.locator('#lib-paths').fill('');
     await page.getByLabel('Browse library paths').click();

@@ -3,7 +3,7 @@ import { Download, Server, Copy, Check, Container, Terminal, RefreshCw, Cpu, Zap
 import { api, DownloadBinary, formatBytes, RemoteNode } from '../api';
 import { FileBrowserModal } from './FileBrowserModal';
 
-export function DownloadsView() {
+export function DownloadsView({ section = 'all' }: { section?: 'nodes' | 'downloads' | 'all' }) {
   const [binaries, setBinaries] = useState<DownloadBinary[]>([]);
   const [grpcPort, setGrpcPort] = useState<number>(9494);
   const [serverVersion, setServerVersion] = useState<string>('');
@@ -62,12 +62,33 @@ export function DownloadsView() {
   }, []);
 
   const copyText = async (key: string, text: string) => {
-    try {
-      await navigator.clipboard.writeText(text);
+    let copied = false;
+    if (navigator.clipboard && window.isSecureContext) {
+      try {
+        await navigator.clipboard.writeText(text);
+        copied = true;
+      } catch {
+        // Fall back to execCommand for non-HTTPS origins.
+      }
+    }
+    if (!copied) {
+      try {
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        ta.setAttribute('readonly', '');
+        ta.style.position = 'fixed';
+        ta.style.left = '-9999px';
+        document.body.appendChild(ta);
+        ta.select();
+        copied = document.execCommand('copy');
+        document.body.removeChild(ta);
+      } catch {
+        // ignore clipboard errors
+      }
+    }
+    if (copied) {
       setCopiedKey(key);
       setTimeout(() => setCopiedKey(''), 2000);
-    } catch {
-      // ignore clipboard errors
     }
   };
 
@@ -122,6 +143,7 @@ export function DownloadsView() {
   return (
     <div className="space-y-6">
       {/* Connected Remote Nodes */}
+      {(section === 'all' || section === 'nodes') && (
       <section className="rounded-xl border border-neutral-800/80 bg-neutral-950 p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
@@ -282,8 +304,11 @@ export function DownloadsView() {
           </table>
         </div>
       </section>
+      )}
 
       {/* Node Binary Downloads (Windows & Linux) */}
+      {(section === 'all' || section === 'downloads') && (
+      <>
       <section className="rounded-xl border border-neutral-800/80 bg-neutral-950 p-5 space-y-4">
         <div>
           <h2 className="text-sm font-semibold text-white flex items-center gap-2">
@@ -408,6 +433,8 @@ export function DownloadsView() {
           </div>
         </div>
       </section>
+      </>
+      )}
       <FileBrowserModal
         open={browseNode !== null}
         nodeId={browseNode?.node_id || 'local'}
