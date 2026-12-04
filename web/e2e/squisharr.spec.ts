@@ -109,6 +109,15 @@ test.describe('Squisharr Web UI', () => {
     await expect(page.getByText('Allow GPU workers to fill in for CPU tasks when idle')).toHaveCount(0);
     await expect(page.getByText('Subtitle Policy')).toBeVisible();
     await expect(page.locator('input[max="1000"]')).toBeVisible();
+    // Simple mode hides advanced fields; Advanced mode reveals them with Strip Metadata Tags checked by default.
+    await expect(page.getByLabel('Bit Depth (10-bit)')).toHaveCount(0);
+    await expect(page.getByLabel('Strip Metadata Tags')).toHaveCount(0);
+    await page.getByRole('group', { name: 'Profile settings mode' }).getByRole('button', { name: 'Advanced' }).click();
+    await expect(page.getByLabel('Bit Depth (10-bit)')).toBeVisible();
+    await expect(page.getByLabel('Max Audio Channels')).toBeVisible();
+    await expect(page.getByLabel('Strip Metadata Tags')).toBeChecked();
+    await page.getByRole('group', { name: 'Profile settings mode' }).getByRole('button', { name: 'Simple' }).click();
+    await expect(page.getByLabel('Bit Depth (10-bit)')).toHaveCount(0);
 
     await page.getByRole('button', { name: 'Cancel' }).first().click();
     await expect(page.getByRole('heading', { name: 'Create Target Profile' })).toHaveCount(0);

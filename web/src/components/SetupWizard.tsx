@@ -9,12 +9,13 @@ export function SetupWizard({ section = 'all' }: { section?: 'profiles' | 'libra
 
   // Profile editor state (editingId === null -> creating new profile)
   const [showProfileEditor, setShowProfileEditor] = useState(false);
+  const [advancedMode, setAdvancedMode] = useState(false);
   const [editingProfileId, setEditingProfileId] = useState<number | null>(null);
   const [renamingProfileId, setRenamingProfileId] = useState<number | null>(null);
   const [renameDraft, setRenameDraft] = useState('');
   const [profName, setProfName] = useState('Default HEVC 1080p');
   const [container, setContainer] = useState('mkv');
-  const [stripMetadata, setStripMetadata] = useState(false);
+  const [stripMetadata, setStripMetadata] = useState(true);
   const [stripChapters, setStripChapters] = useState(false);
   const [videoMode, setVideoMode] = useState<'any_of' | 'ignore'>('any_of');
   const [videoCodecs, setVideoCodecs] = useState<string[]>(['hevc']);
@@ -74,7 +75,7 @@ export function SetupWizard({ section = 'all' }: { section?: 'profiles' | 'libra
     setEditingProfileId(null);
     setProfName('New Profile');
     setContainer('mkv');
-    setStripMetadata(false);
+    setStripMetadata(true);
     setStripChapters(false);
     setVideoMode('any_of');
     setVideoCodecs(['hevc']);
@@ -499,17 +500,39 @@ export function SetupWizard({ section = 'all' }: { section?: 'profiles' | 'libra
         <div>
           {showProfileEditor && (
           <form onSubmit={handleSaveProfile} className="space-y-5 rounded-xl border border-neutral-800/80 bg-neutral-950 p-5">
-          <div className="flex items-center justify-between">
+          <div className="flex flex-wrap items-center justify-between gap-3">
             <h2 className="text-base font-semibold text-white">
               {editingProfileId !== null ? `Edit Profile: ${profName}` : 'Create Target Profile'}
             </h2>
-            <button
-              type="button"
-              onClick={() => setShowProfileEditor(false)}
-              className="rounded-lg border border-neutral-800 bg-black px-2.5 py-1 text-xs text-neutral-400 hover:text-white"
-            >
-              Cancel
-            </button>
+            <div className="flex items-center gap-2">
+              <div role="group" aria-label="Profile settings mode" className="inline-flex rounded-lg border border-neutral-800 bg-black p-0.5 text-xs">
+                <button
+                  type="button"
+                  onClick={() => setAdvancedMode(false)}
+                  className={`rounded-md px-2.5 py-1 font-medium transition-colors ${
+                    !advancedMode ? 'bg-sky-500/20 text-sky-300' : 'text-neutral-400 hover:text-neutral-200'
+                  }`}
+                >
+                  Simple
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setAdvancedMode(true)}
+                  className={`rounded-md px-2.5 py-1 font-medium transition-colors ${
+                    advancedMode ? 'bg-sky-500/20 text-sky-300' : 'text-neutral-400 hover:text-neutral-200'
+                  }`}
+                >
+                  Advanced
+                </button>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowProfileEditor(false)}
+                className="rounded-lg border border-neutral-800 bg-black px-2.5 py-1 text-xs text-neutral-400 hover:text-white"
+              >
+                Cancel
+              </button>
+            </div>
           </div>
 
           <div className="grid gap-3 sm:grid-cols-2">
@@ -529,16 +552,18 @@ export function SetupWizard({ section = 'all' }: { section?: 'profiles' | 'libra
               </select>
             </label>
           </div>
-          <div className="flex flex-wrap gap-4 text-xs text-neutral-300">
-            <label className="flex items-center gap-2">
-              <input type="checkbox" checked={stripMetadata} onChange={(e) => setStripMetadata(e.target.checked)} />
-              Strip Metadata Tags
-            </label>
-            <label className="flex items-center gap-2">
-              <input type="checkbox" checked={stripChapters} onChange={(e) => setStripChapters(e.target.checked)} />
-              Strip Chapters
-            </label>
-          </div>
+          {advancedMode && (
+            <div className="flex flex-wrap gap-4 text-xs text-neutral-300">
+              <label className="flex items-center gap-2">
+                <input type="checkbox" checked={stripMetadata} onChange={(e) => setStripMetadata(e.target.checked)} />
+                Strip Metadata Tags
+              </label>
+              <label className="flex items-center gap-2">
+                <input type="checkbox" checked={stripChapters} onChange={(e) => setStripChapters(e.target.checked)} />
+                Strip Chapters
+              </label>
+            </div>
+          )}
 
           <div className="space-y-3 border-t border-neutral-800/80 pt-4">
             <div className="text-xs font-semibold uppercase tracking-wider text-neutral-400">Video</div>
@@ -615,26 +640,30 @@ export function SetupWizard({ section = 'all' }: { section?: 'profiles' | 'libra
                   <option value="ignore">Ignore</option>
                 </select>
               </label>
-              <label className="text-xs text-neutral-300">
-                Bit Depth (10-bit)
-                <select value={tenBit} onChange={(e) => setTenBit(e.target.value as 'auto' | 'true' | 'false')} className="mt-1 w-full rounded-lg border border-neutral-800 bg-black px-3 py-2 text-sm text-white">
-                  <option value="auto">Auto (Preserve / Preset)</option>
-                  <option value="true">Force 10-bit</option>
-                  <option value="false">Force 8-bit</option>
-                </select>
-              </label>
-              <label className="text-xs text-neutral-300">
-                CQ / CRF Override (optional)
-                <input type="number" min={0} max={51} placeholder="Auto" value={cqOverride} onChange={(e) => setCqOverride(e.target.value)} className="mt-1 w-full rounded-lg border border-neutral-800 bg-black px-3 py-2 text-sm text-white" />
-              </label>
-              <label className="text-xs text-neutral-300">
-                Encoder Preset (optional)
-                <input placeholder="e.g. p5, slow, medium" value={encoderPreset} onChange={(e) => setEncoderPreset(e.target.value)} className="mt-1 w-full rounded-lg border border-neutral-800 bg-black px-3 py-2 text-sm text-white" />
-              </label>
-              <label className="text-xs text-neutral-300">
-                Max Bitrate (kbps, optional)
-                <input id="profile-max-bitrate" name="profile-max-bitrate" type="number" min={100} max={200000} placeholder="Unlimited" value={maxBitrateKbps} onChange={(e) => setMaxBitrateKbps(e.target.value)} className="mt-1 w-full rounded-lg border border-neutral-800 bg-black px-3 py-2 text-sm text-white" />
-              </label>
+              {advancedMode && (
+                <>
+                  <label className="text-xs text-neutral-300">
+                    Bit Depth (10-bit)
+                    <select value={tenBit} onChange={(e) => setTenBit(e.target.value as 'auto' | 'true' | 'false')} className="mt-1 w-full rounded-lg border border-neutral-800 bg-black px-3 py-2 text-sm text-white">
+                      <option value="auto">Auto (Preserve / Preset)</option>
+                      <option value="true">Force 10-bit</option>
+                      <option value="false">Force 8-bit</option>
+                    </select>
+                  </label>
+                  <label className="text-xs text-neutral-300">
+                    CQ / CRF Override (optional)
+                    <input type="number" min={0} max={51} placeholder="Auto" value={cqOverride} onChange={(e) => setCqOverride(e.target.value)} className="mt-1 w-full rounded-lg border border-neutral-800 bg-black px-3 py-2 text-sm text-white" />
+                  </label>
+                  <label className="text-xs text-neutral-300">
+                    Encoder Preset (optional)
+                    <input placeholder="e.g. p5, slow, medium" value={encoderPreset} onChange={(e) => setEncoderPreset(e.target.value)} className="mt-1 w-full rounded-lg border border-neutral-800 bg-black px-3 py-2 text-sm text-white" />
+                  </label>
+                  <label className="text-xs text-neutral-300">
+                    Max Bitrate (kbps, optional)
+                    <input id="profile-max-bitrate" name="profile-max-bitrate" type="number" min={100} max={200000} placeholder="Unlimited" value={maxBitrateKbps} onChange={(e) => setMaxBitrateKbps(e.target.value)} className="mt-1 w-full rounded-lg border border-neutral-800 bg-black px-3 py-2 text-sm text-white" />
+                  </label>
+                </>
+              )}
             </div>
             <label className="flex items-center gap-2 text-xs text-neutral-300">
               <input type="checkbox" checked={convertDV5} onChange={(e) => setConvertDV5(e.target.checked)} />
@@ -657,15 +686,17 @@ export function SetupWizard({ section = 'all' }: { section?: 'profiles' | 'libra
                   <option value="ignore">I don&apos;t care</option>
                 </select>
               </label>
-              <label className="text-xs text-neutral-300">
-                Max Audio Channels
-                <select value={audioMaxChannels} onChange={(e) => setAudioMaxChannels(e.target.value)} className="mt-1 w-full rounded-lg border border-neutral-800 bg-black px-3 py-2 text-sm text-white">
-                  <option value="0">Ignore</option>
-                  <option value="2">2.0 (Stereo)</option>
-                  <option value="6">5.1 (6 channels)</option>
-                  <option value="8">7.1 (8 channels)</option>
-                </select>
-              </label>
+              {advancedMode && (
+                <label className="text-xs text-neutral-300">
+                  Max Audio Channels
+                  <select value={audioMaxChannels} onChange={(e) => setAudioMaxChannels(e.target.value)} className="mt-1 w-full rounded-lg border border-neutral-800 bg-black px-3 py-2 text-sm text-white">
+                    <option value="0">Ignore</option>
+                    <option value="2">2.0 (Stereo)</option>
+                    <option value="6">5.1 (6 channels)</option>
+                    <option value="8">7.1 (8 channels)</option>
+                  </select>
+                </label>
+              )}
             </div>
             <label className="block text-xs text-neutral-300">
               Keep Audio Languages (comma-separated ISO codes, blank = keep all)
