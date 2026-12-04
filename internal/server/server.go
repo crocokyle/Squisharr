@@ -270,6 +270,7 @@ func New(cfg config.Config, store *db.DB, logStore *logs.Store, sched *scheduler
 	}
 	srv.cpuSampler.Sample()
 	go srv.sampleUtilizationLoop()
+	go srv.startUpdateChecker()
 	return srv
 }
 

@@ -80,22 +80,41 @@ export default function App() {
 
   useEffect(() => {
     checkAuth();
+    let retryTimer: ReturnType<typeof setTimeout> | undefined;
     const pollHealth = () =>
       api.health()
         .then((h) => {
           if (h.version) setAppVersion(h.version);
           setLatestVersion(h.latest_version || '');
           setUpdateAvailable(Boolean(h.update_available));
+          if (!h.latest_version && !retryTimer) {
+            retryTimer = setTimeout(() => {
+              retryTimer = undefined;
+              api.health()
+                .then((next) => {
+                  if (next.version) setAppVersion(next.version);
+                  setLatestVersion(next.latest_version || '');
+                  setUpdateAvailable(Boolean(next.update_available));
+                })
+                .catch(() => {});
+            }, 3000);
+          }
         })
         .catch(() => {});
     pollHealth();
-    const healthTimer = setInterval(pollHealth, 5 * 60 * 1000);
+    const healthTimer = setInterval(pollHealth, 60 * 1000);
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') pollHealth();
+    };
+    document.addEventListener('visibilitychange', onVisible);
     const syncWorkers = () =>
       api.getWorkers().then((w) => setWorkersPaused(Boolean(w.paused))).catch(() => {});
     syncWorkers();
     const t = setInterval(syncWorkers, 5000);
     return () => {
+      if (retryTimer) clearTimeout(retryTimer);
       clearInterval(healthTimer);
+      document.removeEventListener('visibilitychange', onVisible);
       clearInterval(t);
     };
   }, []);
@@ -252,24 +271,19 @@ export default function App() {
               <h1 className="text-base font-bold tracking-tight text-white">Squisharr</h1>
               {appVersion && (
                 <span
-                  title={
-                    updateAvailable && latestVersion
-                      ? `Update available: v${latestVersion} (pull latest Docker image)`
-                      : `Squisharr v${appVersion}`
-                  }
-                  className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 font-mono text-[10px] font-medium ${
-                    updateAvailable
-                      ? 'border border-amber-500/40 bg-amber-500/15 text-amber-300'
-                      : 'bg-neutral-900 text-neutral-400'
-                  }`}
+                  title={`Squisharr v${appVersion}`}
+                  className="rounded bg-neutral-900 px-1.5 py-0.5 font-mono text-[10px] font-medium text-neutral-400"
                 >
-                  <span>v{appVersion}</span>
-                  {updateAvailable && latestVersion && (
-                    <>
-                      <ArrowUpCircle className="h-3 w-3" />
-                      <span>v{latestVersion} available</span>
-                    </>
-                  )}
+                  v{appVersion}
+                </span>
+              )}
+              {updateAvailable && latestVersion && (
+                <span
+                  title={`Update available: v${latestVersion} (pull latest Docker image)`}
+                  className="inline-flex items-center gap-1 rounded-full border border-emerald-500/40 bg-emerald-500/15 px-2 py-0.5 font-mono text-[10px] font-medium text-emerald-300"
+                >
+                  <ArrowUpCircle className="h-3 w-3" />
+                  <span>v{latestVersion} available</span>
                 </span>
               )}
             </div>

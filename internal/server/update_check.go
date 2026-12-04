@@ -17,7 +17,7 @@ import (
 const (
 	defaultGHCRBaseURL = "https://ghcr.io"
 	defaultGHCRRepo    = "crocokyle/squisharr"
-	updateCheckTTL     = 15 * time.Minute
+	updateCheckTTL     = 5 * time.Minute
 )
 
 type updateCheckState struct {
@@ -26,6 +26,21 @@ type updateCheckState struct {
 	updateAvailable bool
 	checkedAt       time.Time
 	checking        bool
+}
+
+func (s *Server) startUpdateChecker() {
+	if os.Getenv("SQUISHARR_DISABLE_UPDATE_CHECK") == "1" {
+		return
+	}
+	s.refreshUpdateInfo(defaultGHCRBaseURL, defaultGHCRRepo)
+	ticker := time.NewTicker(updateCheckTTL)
+	defer ticker.Stop()
+	for range ticker.C {
+		if os.Getenv("SQUISHARR_DISABLE_UPDATE_CHECK") == "1" {
+			return
+		}
+		s.refreshUpdateInfo(defaultGHCRBaseURL, defaultGHCRRepo)
+	}
 }
 
 func (s *Server) getUpdateInfo() (latest string, available bool) {
