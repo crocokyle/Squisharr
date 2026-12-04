@@ -38,7 +38,7 @@ test.describe('Squisharr Web UI', () => {
     await expect(page).toHaveURL(/\/settings\/nodes$/);
     await expect(page.getByRole('heading', { name: 'Remote Nodes' })).toBeVisible();
 
-    await settingsNav.getByRole('button', { name: 'Downloads' }).click();
+    await settingsNav.getByRole('button', { name: 'Node Downloads' }).click();
     await expect(page).toHaveURL(/\/settings\/downloads$/);
     await expect(page.getByRole('heading', { name: 'Download Node Binaries' })).toBeVisible();
 
@@ -78,15 +78,17 @@ test.describe('Squisharr Web UI', () => {
     await dialog.getByRole('button', { name: 'Cancel' }).click();
     await expect(dialog).toHaveCount(0);
 
-    // Navigate to Settings -> Nodes and Downloads
+    // Navigate to Settings -> Nodes and Node Downloads
     await settingsNavLink.click();
     await expect(page).toHaveURL(/\/settings\/profiles$/);
     const settingsNav = page.getByRole('navigation', { name: 'Settings categories' });
     await settingsNav.getByRole('button', { name: 'Nodes' }).click();
     await expect(page).toHaveURL(/\/settings\/nodes$/);
     await expect(page.getByRole('heading', { name: 'Remote Nodes' })).toBeVisible();
+    await expect(page.getByRole('columnheader', { name: 'Cache Directory' })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: /^Settings for / }).first()).toBeVisible();
 
-    await settingsNav.getByRole('button', { name: 'Downloads' }).click();
+    await settingsNav.getByRole('button', { name: 'Node Downloads' }).click();
     await expect(page).toHaveURL(/\/settings\/downloads$/);
     await page.getByRole('button', { name: 'Copy' }).first().click();
     await expect(page.getByRole('button', { name: 'Copied' })).toBeVisible();

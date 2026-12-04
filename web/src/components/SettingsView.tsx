@@ -8,7 +8,7 @@ const SETTINGS_NAV: { id: SettingsSection; label: string; icon: typeof Sliders }
   { id: 'profiles', label: 'Profiles', icon: Sliders },
   { id: 'libraries', label: 'Libraries', icon: FolderOpen },
   { id: 'nodes', label: 'Nodes', icon: Server },
-  { id: 'downloads', label: 'Downloads', icon: Download },
+  { id: 'downloads', label: 'Node Downloads', icon: Download },
 ];
 
 export function SettingsView({

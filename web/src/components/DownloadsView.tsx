@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
-import { Download, Server, Copy, Check, Container, Terminal, RefreshCw, Cpu, Zap, Trash2, Save, AlertTriangle, ArrowUpCircle, FolderOpen } from 'lucide-react';
+import { Download, Server, Copy, Check, Container, Terminal, RefreshCw, Cpu, Zap, Trash2, Save, AlertTriangle, ArrowUpCircle, Settings } from 'lucide-react';
 import { api, DownloadBinary, formatBytes, RemoteNode } from '../api';
-import { FileBrowserModal } from './FileBrowserModal';
+import { NodeSettingsModal } from './NodeSettingsModal';
 
 export function DownloadsView({ section = 'all' }: { section?: 'nodes' | 'downloads' | 'all' }) {
   const [binaries, setBinaries] = useState<DownloadBinary[]>([]);
@@ -9,11 +9,10 @@ export function DownloadsView({ section = 'all' }: { section?: 'nodes' | 'downlo
   const [serverVersion, setServerVersion] = useState<string>('');
   const [nodes, setNodes] = useState<RemoteNode[]>([]);
   const [nameDrafts, setNameDrafts] = useState<Record<string, string>>({});
-  const [cacheDrafts, setCacheDrafts] = useState<Record<string, string>>({});
+  const [editingNode, setEditingNode] = useState<RemoteNode | null>(null);
   const [copiedKey, setCopiedKey] = useState<string>('');
   const [dockerGPU, setDockerGPU] = useState<boolean>(true);
   const [dockerDirectMount, setDockerDirectMount] = useState<boolean>(false);
-  const [browseNode, setBrowseNode] = useState<RemoteNode | null>(null);
 
   const load = async () => {
     try {
@@ -29,19 +28,10 @@ export function DownloadsView({ section = 'all' }: { section?: 'nodes' | 'downlo
 
   const saveNodeConfig = async (n: RemoteNode) => {
     const nextName = (nameDrafts[n.node_id] ?? n.hostname ?? n.node_id).trim();
-    const nextCache = (cacheDrafts[n.node_id] ?? n.cache_dir ?? '').trim();
     if (nextName && nextName !== (n.hostname || n.node_id)) {
       await api.renameNode(n.node_id, nextName);
     }
-    if (nextCache !== (n.cache_dir ?? '')) {
-      await api.setNodeCacheDir(n.node_id, nextCache);
-    }
     setNameDrafts((prev) => {
-      const copy = { ...prev };
-      delete copy[n.node_id];
-      return copy;
-    });
-    setCacheDrafts((prev) => {
       const copy = { ...prev };
       delete copy[n.node_id];
       return copy;
@@ -175,7 +165,6 @@ export function DownloadsView({ section = 'all' }: { section?: 'nodes' | 'downlo
             <thead className="bg-black/70 text-[11px] uppercase tracking-wider text-neutral-500">
               <tr>
                 <th className="px-4 py-2.5">Node Name</th>
-                <th className="px-4 py-2.5">Cache Directory</th>
                 <th className="px-4 py-2.5">Status</th>
                 <th className="px-4 py-2.5">Version</th>
                 <th className="px-4 py-2.5">Capabilities</th>
@@ -186,15 +175,14 @@ export function DownloadsView({ section = 'all' }: { section?: 'nodes' | 'downlo
             <tbody className="divide-y divide-neutral-800/60">
               {nodes.length === 0 ? (
                 <tr>
-                  <td colSpan={7} className="px-4 py-6 text-center text-neutral-500">
+                  <td colSpan={6} className="px-4 py-6 text-center text-neutral-500">
                     No nodes online yet. Download a binary or launch a remote Docker node below.
                   </td>
                 </tr>
               ) : (
                 nodes.map((n) => {
                   const nameVal = nameDrafts[n.node_id] ?? n.hostname ?? n.node_id;
-                  const cacheVal = cacheDrafts[n.node_id] ?? n.cache_dir ?? '';
-                  const dirty = nameVal.trim() !== (n.hostname || n.node_id) || cacheVal.trim() !== (n.cache_dir ?? '');
+                  const dirty = nameVal.trim() !== (n.hostname || n.node_id);
                   return (
                     <tr key={n.node_id} className="hover:bg-neutral-900/40">
                       <td className="px-4 py-2.5">
@@ -205,27 +193,6 @@ export function DownloadsView({ section = 'all' }: { section?: 'nodes' | 'downlo
                           onChange={(e) => setNameDrafts((prev) => ({ ...prev, [n.node_id]: e.target.value }))}
                           className="w-44 rounded-md border border-neutral-800 bg-black px-2.5 py-1 text-xs text-white focus:border-sky-500 focus:outline-none"
                         />
-                      </td>
-                      <td className="px-4 py-2.5">
-                        <div className="flex items-center gap-1.5">
-                          <input
-                            type="text"
-                            aria-label={`Cache directory ${n.node_id}`}
-                            value={cacheVal}
-                            onChange={(e) => setCacheDrafts((prev) => ({ ...prev, [n.node_id]: e.target.value }))}
-                            placeholder="/cache"
-                            className="w-40 rounded-md border border-neutral-800 bg-black px-2.5 py-1 font-mono text-xs text-white placeholder:text-neutral-600 focus:border-sky-500 focus:outline-none"
-                          />
-                          <button
-                            type="button"
-                            onClick={() => setBrowseNode(n)}
-                            title={`Browse cache directory on ${n.hostname || n.node_id}`}
-                            aria-label={`Browse cache directory ${n.node_id}`}
-                            className="inline-flex items-center rounded-md border border-neutral-800 bg-black p-1 text-neutral-400 hover:bg-neutral-900 hover:text-sky-400"
-                          >
-                            <FolderOpen className="h-3.5 w-3.5" />
-                          </button>
-                        </div>
                       </td>
                       <td className="px-4 py-2.5">
                         <span
@@ -294,6 +261,15 @@ export function DownloadsView({ section = 'all' }: { section?: 'nodes' | 'downlo
                               </button>
                             </>
                           )}
+                          <button
+                            type="button"
+                            onClick={() => setEditingNode(n)}
+                            title={`Settings for ${n.hostname || n.node_id}`}
+                            aria-label={`Settings for ${n.hostname || n.node_id}`}
+                            className="rounded-lg border border-neutral-800 bg-black p-1.5 text-neutral-400 hover:bg-neutral-900 hover:text-white"
+                          >
+                            <Settings className="h-3.5 w-3.5" />
+                          </button>
                         </div>
                       </td>
                     </tr>
@@ -435,18 +411,12 @@ export function DownloadsView({ section = 'all' }: { section?: 'nodes' | 'downlo
       </section>
       </>
       )}
-      <FileBrowserModal
-        open={browseNode !== null}
-        nodeId={browseNode?.node_id || 'local'}
-        nodeLabel={browseNode ? browseNode.hostname || browseNode.node_id : 'Server'}
-        initialPath={browseNode ? (cacheDrafts[browseNode.node_id] ?? browseNode.cache_dir ?? '') : ''}
-        title="Select Cache Directory"
-        onSelect={(chosen) => {
-          if (browseNode) {
-            setCacheDrafts((prev) => ({ ...prev, [browseNode.node_id]: chosen }));
-          }
-        }}
-        onClose={() => setBrowseNode(null)}
+      <NodeSettingsModal
+        node={editingNode}
+        onClose={() => setEditingNode(null)}
+        onSaved={(updated) => setNodes((prev) => prev.map((n) => (n.node_id === updated.node_id ? updated : n)))}
+        onDeleted={(nodeId) => setNodes((prev) => prev.filter((n) => n.node_id !== nodeId))}
+        onUpdateQueued={(nodeId) => setNodes((prev) => prev.map((n) => (n.node_id === nodeId ? { ...n, update_pending: true } : n)))}
       />
     </div>
   );
