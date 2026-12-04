@@ -708,7 +708,7 @@ export function SetupWizard({ section = 'all' }: { section?: 'profiles' | 'libra
             <div className="flex flex-wrap items-center gap-4 text-xs text-neutral-300">
               <label className="flex items-center gap-2">
                 <input type="checkbox" checked={requireSmaller} onChange={(e) => setRequireSmaller(e.target.checked)} />
-                Output must be smaller than original
+                Enforce max output size ratio
               </label>
               {requireSmaller && (
                 <label className="flex items-center gap-2">

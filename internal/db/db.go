@@ -1012,7 +1012,7 @@ func FriendlyFailureStatus(errSummary string, exitCode *int) string {
 		}
 		return "Transcode failed"
 	case len(errSummary) > 0 && containsAny(errSummary, "size guardrail"):
-		return "Rejected: output not smaller than original"
+		return "Rejected: exceeded max size ratio"
 	case containsAny(errSummary, "duration mismatch"):
 		return "Verification failed: duration mismatch (> 1%)"
 	case containsAny(errSummary, "zero streams", "output file is empty"):

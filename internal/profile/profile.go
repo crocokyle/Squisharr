@@ -124,7 +124,7 @@ func ParseSpec(raw string) (TargetProfileSpec, error) {
 	if err := json.Unmarshal([]byte(raw), &spec); err != nil {
 		return spec, err
 	}
-	if spec.Guardrail.MaxSizeRatio <= 0 || spec.Guardrail.MaxSizeRatio > 1.0 {
+	if spec.Guardrail.MaxSizeRatio <= 0 || spec.Guardrail.MaxSizeRatio > 10.0 {
 		spec.Guardrail.MaxSizeRatio = 0.98
 	}
 	if spec.Video.QualityPreset == "" {

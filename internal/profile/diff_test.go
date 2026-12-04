@@ -63,3 +63,13 @@ func TestEvaluateAudioSafetyFallbackAndDV5(t *testing.T) {
 		t.Fatalf("expected safety fallback to keep stream 1, got %+v", audioTask)
 	}
 }
+
+func TestParseSpecAllowsMaxSizeRatioOver100Percent(t *testing.T) {
+	spec, err := ParseSpec(`{"guardrail":{"require_smaller":true,"max_size_ratio":1.3}}`)
+	if err != nil {
+		t.Fatalf("ParseSpec: %v", err)
+	}
+	if !spec.Guardrail.RequireSmaller || spec.Guardrail.MaxSizeRatio != 1.3 {
+		t.Fatalf("expected require_smaller=true and max_size_ratio=1.3, got %+v", spec.Guardrail)
+	}
+}

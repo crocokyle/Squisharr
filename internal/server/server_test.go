@@ -87,7 +87,7 @@ func TestOptionalAuthAndFailuresStatusColumn(t *testing.T) {
 	if err := json.Unmarshal(failRec.Body.Bytes(), &failures); err != nil {
 		t.Fatalf("unmarshal failures: %v", err)
 	}
-	if len(failures) != 1 || failures[0].FailureStatus != "Rejected: output not smaller than original" {
+	if len(failures) != 1 || failures[0].FailureStatus != "Rejected: exceeded max size ratio" {
 		t.Fatalf("unexpected failure status: %+v", failures)
 	}
 

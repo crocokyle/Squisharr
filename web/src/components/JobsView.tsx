@@ -881,7 +881,7 @@ function JobTable({ tab, mode = 'live', refreshKey = 0, nodeFilter = 'all', node
           </div>
           {tab === 'failures' ? (
             <ul className="space-y-1.5 text-[11px] text-neutral-300">
-              <li><span className="font-medium text-amber-300">Rejected (size guardrail):</span> Transcode finished, but the new file wasn&apos;t smaller than the original, so your original was kept.</li>
+              <li><span className="font-medium text-amber-300">Rejected (size guardrail):</span> Transcode finished, but the output exceeded the profile&apos;s max size ratio, so your original was kept.</li>
               <li><span className="font-medium text-rose-300">Probe / Verification failed:</span> FFprobe could not verify the output streams or duration.</li>
               <li><span className="font-medium text-rose-300">FFmpeg error:</span> Encoding failed mid-job (open the row or Log to see details).</li>
               <li><span className="font-medium text-neutral-200">Interrupted / Cancelled:</span> Stopped by a server restart, node disconnect, or manual cancel.</li>
