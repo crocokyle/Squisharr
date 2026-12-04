@@ -258,12 +258,29 @@ function JobTable({ tab, mode = 'live', refreshKey = 0, nodeFilter = 'all', node
     return copy;
   }, [filteredJobs, sortKey, sortDir]);
 
-  const groupByNode = tab === 'active' && nodeFilter === 'all';
+  const groupByNode = tab === 'active';
   const getNodeLabel = (nodeId?: string) => {
     const key = nodeId || 'local';
     if (key === 'local') return nodeLabels[key] || 'Host (local)';
     return nodeLabels[key] || key;
   };
+
+  const nodeStats = useMemo(() => {
+    const map = new Map<string, { totalFps: number; bottleneck: string }>();
+    if (!groupByNode) return map;
+    for (const job of sortedJobs) {
+      const key = job.node_id || 'local';
+      const cur = map.get(key) ?? { totalFps: 0, bottleneck: '' };
+      if (job.fps && job.fps > 0) {
+        cur.totalFps += job.fps;
+      }
+      if (!cur.bottleneck && job.bottleneck) {
+        cur.bottleneck = job.bottleneck;
+      }
+      map.set(key, cur);
+    }
+    return map;
+  }, [groupByNode, sortedJobs]);
 
   const displayJobs = useMemo(() => {
     if (!groupByNode) return sortedJobs;
@@ -401,7 +418,6 @@ function JobTable({ tab, mode = 'live', refreshKey = 0, nodeFilter = 'all', node
             {tab !== 'active' && renderSortHeader('resolution', 'Resolution')}
             {renderSortHeader('tasks', 'Tasks')}
             {tab === 'active' && renderSortHeader('status', 'Status', '', statusHelpButton)}
-            {tab === 'active' && renderSortHeader('bottleneck', 'Bottleneck')}
             {tab === 'active' && renderSortHeader('fps', 'FPS')}
             {tab === 'active' && renderSortHeader('progress', 'Progress')}
             {tab === 'active' && renderSortHeader('eta', 'ETA')}
@@ -446,13 +462,37 @@ function JobTable({ tab, mode = 'live', refreshKey = 0, nodeFilter = 'all', node
 
             return (
             <Fragment key={job.id}>
-              {showNodeGroupRow && (
-                <tr className="border-y border-neutral-800/80 bg-neutral-900/90">
-                  <td colSpan={8} className="px-4 py-1 text-[11px] font-semibold tracking-wide text-neutral-300">
-                    {getNodeLabel(nodeKey)}
-                  </td>
-                </tr>
-              )}
+              {showNodeGroupRow && (() => {
+                const ns = nodeStats.get(nodeKey);
+                const bn = ns?.bottleneck || '';
+                const totalFps = ns?.totalFps ?? 0;
+                return (
+                  <tr className="border-y border-neutral-800/80 bg-neutral-900/90">
+                    <td colSpan={3} className="px-4 py-1 text-[11px] font-semibold tracking-wide text-neutral-300">
+                      <span className="inline-flex items-center gap-2">
+                        <span>{getNodeLabel(nodeKey)}</span>
+                        {bn === 'gpu' ? (
+                          <span title="GPU / Encoder bottleneck" aria-label="GPU bottleneck" className="inline-flex items-center gap-1 rounded border border-emerald-500/30 bg-emerald-500/10 px-1.5 py-0.5 text-[10px] font-medium text-emerald-300">
+                            <Zap className="h-3 w-3" /> GPU Bottleneck
+                          </span>
+                        ) : bn === 'cpu' ? (
+                          <span title="CPU bottleneck" aria-label="CPU bottleneck" className="inline-flex items-center gap-1 rounded border border-amber-500/30 bg-amber-500/10 px-1.5 py-0.5 text-[10px] font-medium text-amber-300">
+                            <Cpu className="h-3 w-3" /> CPU Bottleneck
+                          </span>
+                        ) : bn === 'io' ? (
+                          <span title="I/O bottleneck" aria-label="I/O bottleneck" className="inline-flex items-center gap-1 rounded border border-sky-500/30 bg-sky-500/10 px-1.5 py-0.5 text-[10px] font-medium text-sky-300">
+                            <HardDrive className="h-3 w-3" /> I/O Bottleneck
+                          </span>
+                        ) : null}
+                      </span>
+                    </td>
+                    <td className="px-4 py-1 font-mono text-[11px] font-semibold text-neutral-200 whitespace-nowrap">
+                      {totalFps > 0 ? Math.round(totalFps) : '—'}
+                    </td>
+                    <td colSpan={3} />
+                  </tr>
+                );
+              })()}
               <tr
                 onClick={() => onOpenHistory(job.file_id, job.file_path)}
                 className={`cursor-pointer transition-colors ${workerRowClass}`}
@@ -531,25 +571,6 @@ function JobTable({ tab, mode = 'live', refreshKey = 0, nodeFilter = 'all', node
               {tab === 'active' && (
                 <td className="px-4 py-1.5 text-xs text-neutral-300 whitespace-nowrap">
                   {job.stage || 'Running'}
-                </td>
-              )}
-              {tab === 'active' && (
-                <td className="px-4 py-1.5 text-center whitespace-nowrap">
-                  {job.bottleneck === 'gpu' ? (
-                    <span title="GPU / Encoder bottleneck" aria-label="GPU bottleneck" className="inline-flex text-emerald-400">
-                      <Zap className="h-4 w-4" />
-                    </span>
-                  ) : job.bottleneck === 'cpu' ? (
-                    <span title="CPU bottleneck" aria-label="CPU bottleneck" className="inline-flex text-amber-400">
-                      <Cpu className="h-4 w-4" />
-                    </span>
-                  ) : job.bottleneck === 'io' ? (
-                    <span title="I/O bottleneck" aria-label="I/O bottleneck" className="inline-flex text-sky-400">
-                      <HardDrive className="h-4 w-4" />
-                    </span>
-                  ) : (
-                    <span className="text-neutral-600">—</span>
-                  )}
                 </td>
               )}
               {tab === 'active' && (
