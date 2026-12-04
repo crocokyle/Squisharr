@@ -149,6 +149,16 @@ function JobTable({ tab, mode = 'live', refreshKey = 0, nodeFilter = 'all', node
   const statusBtnRef = useRef<HTMLButtonElement | null>(null);
   const statusPopoverRef = useRef<HTMLDivElement | null>(null);
   const fetchSeqRef = useRef(0);
+  const headerRowRef = useRef<HTMLTableRowElement | null>(null);
+  const [colWidths, setColWidths] = useState<Record<string, number>>(() => {
+    try {
+      const raw = localStorage.getItem('squisharr_job_col_widths');
+      const parsed = raw ? JSON.parse(raw) : {};
+      return parsed && typeof parsed === 'object' ? parsed : {};
+    } catch {
+      return {};
+    }
+  });
 
   const statusTooltipOpen = statusTooltipHover || statusTooltipPinned;
 
@@ -368,14 +378,70 @@ function JobTable({ tab, mode = 'live', refreshKey = 0, nodeFilter = 'all', node
     return <div className="p-6 text-center text-sm text-neutral-500">No jobs in {tab}.</div>;
   }
 
+  const hasCustomWidths = Object.keys(colWidths).some((k) => k.startsWith(`${tab}:`));
+
+  const resetTabColWidths = () => {
+    setColWidths((prev) => {
+      const next: Record<string, number> = {};
+      for (const [k, v] of Object.entries(prev)) {
+        if (!k.startsWith(`${tab}:`)) next[k] = v;
+      }
+      try {
+        localStorage.setItem('squisharr_job_col_widths', JSON.stringify(next));
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  };
+
+  const startResize = (colKey: string, e: React.MouseEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const rowEl = headerRowRef.current;
+    const snapshot: Record<string, number> = { ...colWidths };
+    if (rowEl) {
+      rowEl.querySelectorAll<HTMLTableCellElement>('th[data-col-key]').forEach((th) => {
+        const k = th.dataset.colKey;
+        if (k && !snapshot[k]) {
+          snapshot[k] = Math.round(th.getBoundingClientRect().width);
+        }
+      });
+    }
+    const startX = e.clientX;
+    const startWidth = snapshot[colKey] ?? 140;
+    let latest = snapshot;
+
+    const onMove = (ev: MouseEvent) => {
+      const nextWidth = Math.max(64, Math.round(startWidth + (ev.clientX - startX)));
+      latest = { ...snapshot, [colKey]: nextWidth };
+      setColWidths(latest);
+    };
+    const onUp = () => {
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+      try {
+        localStorage.setItem('squisharr_job_col_widths', JSON.stringify(latest));
+      } catch {
+        // ignore storage errors
+      }
+    };
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+  };
+
   const renderSortHeader = (key: SortKey, label: string, extraClass = '', afterLabel?: React.ReactNode) => {
     const active = sortKey === key;
+    const colKey = `${tab}:${key}`;
+    const width = colWidths[colKey];
     return (
       <th
+        data-col-key={colKey}
+        style={width ? { width: `${width}px` } : undefined}
         onClick={() => toggleSort(key)}
-        className={`cursor-pointer select-none px-4 py-3 transition-colors hover:text-neutral-200 ${extraClass}`}
+        className={`relative cursor-pointer select-none px-4 py-3 transition-colors hover:text-neutral-200 ${extraClass}`}
       >
-        <span className="inline-flex items-center gap-1">
+        <span className="inline-flex items-center gap-1 pr-2">
           {label}
           {active ? (
             sortDir === 'asc' ? <ArrowUp className="h-3 w-3 text-sky-400" /> : <ArrowDown className="h-3 w-3 text-sky-400" />
@@ -384,6 +450,19 @@ function JobTable({ tab, mode = 'live', refreshKey = 0, nodeFilter = 'all', node
           )}
           {afterLabel}
         </span>
+        <div
+          role="separator"
+          aria-orientation="vertical"
+          aria-label={`Resize ${label} column`}
+          title="Drag to resize · Double-click to reset"
+          onMouseDown={(e) => startResize(colKey, e)}
+          onClick={(e) => e.stopPropagation()}
+          onDoubleClick={(e) => {
+            e.stopPropagation();
+            resetTabColWidths();
+          }}
+          className="absolute right-0 top-0 bottom-0 z-10 w-1.5 cursor-col-resize select-none transition-colors hover:bg-sky-500/70"
+        />
       </th>
     );
   };
@@ -412,9 +491,9 @@ function JobTable({ tab, mode = 'live', refreshKey = 0, nodeFilter = 'all', node
 
   return (
     <div className="overflow-x-auto">
-      <table className="w-full text-left text-sm">
+      <table className={`w-full text-left text-sm ${hasCustomWidths ? 'table-fixed' : ''}`}>
         <thead className="border-b border-neutral-800/80 bg-black text-xs uppercase text-neutral-400">
-          <tr>
+          <tr ref={headerRowRef}>
             {renderSortHeader('file', 'File')}
             {tab === 'queue' && renderSortHeader('library', 'Library')}
             {tab !== 'active' && renderSortHeader('codec', 'Codec')}
@@ -429,7 +508,13 @@ function JobTable({ tab, mode = 'live', refreshKey = 0, nodeFilter = 'all', node
             {(tab === 'success' || tab === 'failures') && renderSortHeader('output', 'After')}
             {tab === 'success' && renderSortHeader('ratio', 'Ratio')}
             {(tab === 'success' || tab === 'failures') && renderSortHeader('time', 'Time')}
-            <th className="px-4 py-3 text-right">Actions</th>
+            <th
+              data-col-key={`${tab}:actions`}
+              style={colWidths[`${tab}:actions`] ? { width: `${colWidths[`${tab}:actions`]}px` } : undefined}
+              className="relative px-4 py-3 text-right"
+            >
+              Actions
+            </th>
           </tr>
         </thead>
         <tbody className="divide-y divide-neutral-800/60">
@@ -501,7 +586,7 @@ function JobTable({ tab, mode = 'live', refreshKey = 0, nodeFilter = 'all', node
                 onClick={() => onOpenHistory(job.file_id, job.file_path)}
                 className={`cursor-pointer transition-colors ${workerRowClass}`}
               >
-              <td className={`max-w-xs px-4 ${tab === 'active' ? 'py-1.5' : 'py-3'} font-medium text-neutral-200`} title={job.file_path}>
+              <td className={`${hasCustomWidths ? 'overflow-hidden' : 'max-w-xs'} px-4 ${tab === 'active' ? 'py-1.5' : 'py-3'} font-medium text-neutral-200`} title={job.file_path}>
                 <div className="flex items-center gap-2 min-w-0">
                   {tab === 'queue' && job.worker_type === 'gpu' && (
                     <span title="GPU job" className="shrink-0 text-emerald-400">
