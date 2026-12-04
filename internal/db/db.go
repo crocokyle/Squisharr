@@ -169,6 +169,7 @@ CREATE TABLE IF NOT EXISTS remote_nodes (
 	_, _ = d.sql.Exec(`ALTER TABLE remote_nodes ADD COLUMN run_mode TEXT NOT NULL DEFAULT 'windowed';`)
 	_, _ = d.sql.Exec(`ALTER TABLE remote_nodes ADD COLUMN allow_cpu_for_gpu INTEGER NOT NULL DEFAULT 0;`)
 	_, _ = d.sql.Exec(`ALTER TABLE remote_nodes ADD COLUMN allow_gpu_for_cpu INTEGER NOT NULL DEFAULT 0;`)
+	_, _ = d.sql.Exec(`ALTER TABLE libraries ADD COLUMN thorough_health_check INTEGER NOT NULL DEFAULT 0;`)
 	_, _ = d.sql.Exec(`CREATE INDEX IF NOT EXISTS idx_media_files_content_hash ON media_files(library_id, content_hash);`)
 	_, _ = d.sql.Exec(`DELETE FROM jobs WHERE status = 'queued' AND is_test = 0 AND rowid NOT IN (SELECT MIN(rowid) FROM jobs WHERE status = 'queued' AND is_test = 0 GROUP BY file_id);`)
 	_, _ = d.sql.Exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_jobs_unique_active_file ON jobs(file_id) WHERE is_test = 0 AND status IN ('queued', 'running');`)
@@ -271,7 +272,7 @@ func (d *DB) CreateLibraryWithDirs(name string, paths []string, profileID int64,
 // ListLibraries returns all configured libraries.
 func (d *DB) ListLibraries() ([]Library, error) {
 	rows, err := d.sql.Query(
-		`SELECT id, name, paths_json, enabled, profile_id, auto_delete_failures, output_dir, cache_dir, created_at, updated_at
+		`SELECT id, name, paths_json, enabled, profile_id, auto_delete_failures, thorough_health_check, output_dir, cache_dir, created_at, updated_at
 		 FROM libraries ORDER BY id ASC`,
 	)
 	if err != nil {
@@ -292,13 +293,13 @@ func (d *DB) ListLibraries() ([]Library, error) {
 // GetLibrary returns a single Library by ID.
 func (d *DB) GetLibrary(id int64) (*Library, error) {
 	row := d.sql.QueryRow(
-		`SELECT id, name, paths_json, enabled, profile_id, auto_delete_failures, output_dir, cache_dir, created_at, updated_at
+		`SELECT id, name, paths_json, enabled, profile_id, auto_delete_failures, thorough_health_check, output_dir, cache_dir, created_at, updated_at
 		 FROM libraries WHERE id = ?`, id,
 	)
 	var lib Library
 	var pathsJSON string
-	var enabledInt, autoDelInt int
-	if err := row.Scan(&lib.ID, &lib.Name, &pathsJSON, &enabledInt, &lib.ProfileID, &autoDelInt, &lib.OutputDir, &lib.CacheDir, &lib.CreatedAt, &lib.UpdatedAt); err != nil {
+	var enabledInt, autoDelInt, healthInt int
+	if err := row.Scan(&lib.ID, &lib.Name, &pathsJSON, &enabledInt, &lib.ProfileID, &autoDelInt, &healthInt, &lib.OutputDir, &lib.CacheDir, &lib.CreatedAt, &lib.UpdatedAt); err != nil {
 		return nil, err
 	}
 	if err := json.Unmarshal([]byte(pathsJSON), &lib.Paths); err != nil {
@@ -306,10 +307,11 @@ func (d *DB) GetLibrary(id int64) (*Library, error) {
 	}
 	lib.Enabled = enabledInt != 0
 	lib.AutoDeleteFailures = autoDelInt != 0
+	lib.ThoroughHealthCheck = healthInt != 0
 	return &lib, nil
 }
 
-// UpdateLibrary updates a library's paths, enabled flag, profile, auto-delete, output_dir, and cache_dir settings.
+// UpdateLibrary updates a library's paths, enabled flag, profile, auto-delete, thorough_health_check, output_dir, and cache_dir settings.
 func (d *DB) UpdateLibrary(lib *Library) error {
 	pathsBytes, err := json.Marshal(lib.Paths)
 	if err != nil {
@@ -317,8 +319,8 @@ func (d *DB) UpdateLibrary(lib *Library) error {
 	}
 	now := time.Now().UTC()
 	_, err = d.sql.Exec(
-		`UPDATE libraries SET name = ?, paths_json = ?, enabled = ?, profile_id = ?, auto_delete_failures = ?, output_dir = ?, cache_dir = ?, updated_at = ? WHERE id = ?`,
-		lib.Name, string(pathsBytes), boolToInt(lib.Enabled), lib.ProfileID, boolToInt(lib.AutoDeleteFailures), lib.OutputDir, lib.CacheDir, now, lib.ID,
+		`UPDATE libraries SET name = ?, paths_json = ?, enabled = ?, profile_id = ?, auto_delete_failures = ?, thorough_health_check = ?, output_dir = ?, cache_dir = ?, updated_at = ? WHERE id = ?`,
+		lib.Name, string(pathsBytes), boolToInt(lib.Enabled), lib.ProfileID, boolToInt(lib.AutoDeleteFailures), boolToInt(lib.ThoroughHealthCheck), lib.OutputDir, lib.CacheDir, now, lib.ID,
 	)
 	if err == nil {
 		lib.UpdatedAt = now
@@ -435,8 +437,8 @@ func (d *DB) ListMediaFilesByLibrary(libraryID int64) ([]MediaFile, error) {
 func scanLibrary(rows *sql.Rows) (Library, error) {
 	var lib Library
 	var pathsJSON string
-	var enabledInt, autoDelInt int
-	if err := rows.Scan(&lib.ID, &lib.Name, &pathsJSON, &enabledInt, &lib.ProfileID, &autoDelInt, &lib.OutputDir, &lib.CacheDir, &lib.CreatedAt, &lib.UpdatedAt); err != nil {
+	var enabledInt, autoDelInt, healthInt int
+	if err := rows.Scan(&lib.ID, &lib.Name, &pathsJSON, &enabledInt, &lib.ProfileID, &autoDelInt, &healthInt, &lib.OutputDir, &lib.CacheDir, &lib.CreatedAt, &lib.UpdatedAt); err != nil {
 		return lib, err
 	}
 	if err := json.Unmarshal([]byte(pathsJSON), &lib.Paths); err != nil {
@@ -444,6 +446,7 @@ func scanLibrary(rows *sql.Rows) (Library, error) {
 	}
 	lib.Enabled = enabledInt != 0
 	lib.AutoDeleteFailures = autoDelInt != 0
+	lib.ThoroughHealthCheck = healthInt != 0
 	return lib, nil
 }
 

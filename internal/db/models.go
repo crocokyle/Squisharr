@@ -47,16 +47,17 @@ type TargetProfile struct {
 
 // Library represents a configured media library with one or more root paths.
 type Library struct {
-	ID                 int64     `json:"id"`
-	Name               string    `json:"name"`
-	Paths              []string  `json:"paths"`
-	Enabled            bool      `json:"enabled"`
-	ProfileID          int64     `json:"profile_id"`
-	AutoDeleteFailures bool      `json:"auto_delete_failures"`
-	OutputDir          string    `json:"output_dir"`
-	CacheDir           string    `json:"cache_dir"`
-	CreatedAt          time.Time `json:"created_at"`
-	UpdatedAt          time.Time `json:"updated_at"`
+	ID                  int64     `json:"id"`
+	Name                string    `json:"name"`
+	Paths               []string  `json:"paths"`
+	Enabled             bool      `json:"enabled"`
+	ProfileID           int64     `json:"profile_id"`
+	AutoDeleteFailures  bool      `json:"auto_delete_failures"`
+	ThoroughHealthCheck bool      `json:"thorough_health_check"`
+	OutputDir           string    `json:"output_dir"`
+	CacheDir            string    `json:"cache_dir"`
+	CreatedAt           time.Time `json:"created_at"`
+	UpdatedAt           time.Time `json:"updated_at"`
 }
 
 // MediaFile represents a single media file tracked by Squisharr.

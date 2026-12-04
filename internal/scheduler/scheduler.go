@@ -579,11 +579,25 @@ func (s *Scheduler) executeJob(ctx context.Context, job *db.Job, mf db.MediaFile
 				s.Tracker.SetStageProgress(job.ID, "Move to library", pct, eta)
 			}
 		}
-		finalPath, ver, verErr := VerifyAndDeliverWithCallbacks(
-			ctx, s.ffprobePath, mf.Path, tempOutPath,
-			compiled.OutputExt, spec.Guardrail.RequireSmaller, spec.Guardrail.MaxSizeRatio,
-			lib.OutputDir, lib.Paths, stageFn, copyBackFn,
-		)
+		var verErr error
+		var finalPath string
+		var ver VerificationResult
+		if lib.ThoroughHealthCheck {
+			if s.Tracker != nil {
+				s.Tracker.SetStageProgress(job.ID, "Health check (output)", 98, 2.0)
+			}
+			if hcErr := RunThoroughHealthCheck(ctx, s.ffmpegPath, tempOutPath); hcErr != nil {
+				_ = os.Remove(tempOutPath)
+				verErr = hcErr
+			}
+		}
+		if verErr == nil {
+			finalPath, ver, verErr = VerifyAndDeliverWithCallbacks(
+				ctx, s.ffprobePath, mf.Path, tempOutPath,
+				compiled.OutputExt, spec.Guardrail.RequireSmaller, spec.Guardrail.MaxSizeRatio,
+				lib.OutputDir, lib.Paths, stageFn, copyBackFn,
+			)
+		}
 		verBytes, _ := json.Marshal(ver)
 		job.VerificationJSON = string(verBytes)
 		if ver.OutputSize > 0 {
@@ -1203,10 +1217,22 @@ func (s *Scheduler) CompleteRemoteJob(ctx context.Context, req *nodegrpc.Complet
 		return &nodegrpc.CompleteJobResponse{OK: true}, nil
 	}
 
-	finalPath, ver, err := VerifyAndDeliverWithCallbacks(
-		ctx, s.ffprobePath, mf.Path, remoteOut, diff.TargetContainer,
-		spec.Guardrail.RequireSmaller, spec.Guardrail.MaxSizeRatio, lib.OutputDir, lib.Paths, stageFn, copyBackFn,
-	)
+	var verErr error
+	var finalPath string
+	var ver VerificationResult
+	if lib.ThoroughHealthCheck {
+		if stageFn != nil {
+			stageFn("Health check (output)")
+		}
+		verErr = RunThoroughHealthCheck(ctx, s.ffmpegPath, remoteOut)
+	}
+	if verErr == nil {
+		finalPath, ver, verErr = VerifyAndDeliverWithCallbacks(
+			ctx, s.ffprobePath, mf.Path, remoteOut, diff.TargetContainer,
+			spec.Guardrail.RequireSmaller, spec.Guardrail.MaxSizeRatio, lib.OutputDir, lib.Paths, stageFn, copyBackFn,
+		)
+	}
+	err = verErr
 	verBytes, _ := json.Marshal(ver)
 	job.VerificationJSON = string(verBytes)
 	job.OutputSizeBytes = &ver.OutputSize

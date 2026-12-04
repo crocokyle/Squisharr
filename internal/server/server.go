@@ -600,13 +600,14 @@ func normalizeSingleLibraryPath(paths []string) ([]string, bool) {
 
 func (s *Server) handleCreateLibrary(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Name               string   `json:"name"`
-		Paths              []string `json:"paths"`
-		Enabled            bool     `json:"enabled"`
-		ProfileID          int64    `json:"profile_id"`
-		AutoDeleteFailures bool     `json:"auto_delete_failures"`
-		OutputDir          string   `json:"output_dir"`
-		CacheDir           string   `json:"cache_dir"`
+		Name                string   `json:"name"`
+		Paths               []string `json:"paths"`
+		Enabled             bool     `json:"enabled"`
+		ProfileID           int64    `json:"profile_id"`
+		AutoDeleteFailures  bool     `json:"auto_delete_failures"`
+		ThoroughHealthCheck bool     `json:"thorough_health_check"`
+		OutputDir           string   `json:"output_dir"`
+		CacheDir            string   `json:"cache_dir"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Name == "" {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "name, paths, and profile_id required"})
@@ -621,6 +622,10 @@ func (s *Server) handleCreateLibrary(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
+	}
+	if req.ThoroughHealthCheck {
+		lib.ThoroughHealthCheck = true
+		_ = s.store.UpdateLibrary(lib)
 	}
 	s.notifyLibrariesChanged(lib)
 	writeJSON(w, http.StatusCreated, lib)

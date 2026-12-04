@@ -444,7 +444,8 @@ function JobTable({ tab, mode = 'live', refreshKey = 0, nodeFilter = 'all', node
                 stLower.includes('move') ||
                 stLower.includes('waiting for i/o') ||
                 stLower.includes('sending') ||
-                stLower.includes('verifying'));
+                stLower.includes('verifying') ||
+                stLower.includes('health check'));
             const effectiveWorkerType = isIOStage ? 'io' : job.worker_type;
 
             const workerRowClass =

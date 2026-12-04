@@ -1,6 +1,7 @@
 package scheduler
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -8,12 +9,31 @@ import (
 	"io"
 	"math"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/crocokyle/Squisharr/internal/scanner"
 )
+
+// RunThoroughHealthCheck decodes every frame of filePath via FFmpeg to detect bitstream corruption.
+func RunThoroughHealthCheck(ctx context.Context, ffmpegPath, filePath string) error {
+	if ffmpegPath == "" {
+		ffmpegPath = "ffmpeg"
+	}
+	cmd := exec.CommandContext(ctx, ffmpegPath, "-hide_banner", "-v", "error", "-xerror", "-i", filePath, "-f", "null", "-")
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		msg := strings.TrimSpace(stderr.String())
+		if msg != "" {
+			return fmt.Errorf("thorough health check failed: %w (%s)", err, msg)
+		}
+		return fmt.Errorf("thorough health check failed: %w", err)
+	}
+	return nil
+}
 
 // VerificationResult captures the post-transcode FFprobe and size-guardrail checks.
 type VerificationResult struct {

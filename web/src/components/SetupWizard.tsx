@@ -48,6 +48,7 @@ export function SetupWizard() {
   const [libCacheDir, setLibCacheDir] = useState('');
   const [selectedProfileId, setSelectedProfileId] = useState<number>(0);
   const [libEnabled, setLibEnabled] = useState(true);
+  const [libThoroughHealthCheck, setLibThoroughHealthCheck] = useState(false);
   const [rescanningLib, setRescanningLib] = useState(false);
 
   // Auto-delete confirmation modal
@@ -255,6 +256,7 @@ export function SetupWizard() {
     setLibOutputDir('');
     setLibCacheDir('');
     setLibEnabled(true);
+    setLibThoroughHealthCheck(false);
     if (profiles.length > 0 && selectedProfileId === 0) {
       setSelectedProfileId(profiles[0].id);
     }
@@ -270,6 +272,7 @@ export function SetupWizard() {
     setLibCacheDir(lib.cache_dir || '');
     setSelectedProfileId(lib.profile_id);
     setLibEnabled(lib.enabled);
+    setLibThoroughHealthCheck(Boolean(lib.thorough_health_check));
     setErrMsg('');
   };
 
@@ -319,6 +322,7 @@ export function SetupWizard() {
           enabled: libEnabled,
           profile_id: selectedProfileId,
           auto_delete_failures: existing?.auto_delete_failures ?? false,
+          thorough_health_check: libThoroughHealthCheck,
           output_dir: libOutputDir.trim(),
           cache_dir: libCacheDir.trim(),
         });
@@ -330,6 +334,7 @@ export function SetupWizard() {
           enabled: libEnabled,
           profile_id: selectedProfileId,
           auto_delete_failures: false,
+          thorough_health_check: libThoroughHealthCheck,
           output_dir: libOutputDir.trim(),
           cache_dir: libCacheDir.trim(),
         });
@@ -982,6 +987,23 @@ export function SetupWizard() {
                     onChange={(e) => setLibEnabled(e.target.checked)}
                   />
                   Enable watching &amp; automatic scanning for this library
+                </label>
+
+                <label htmlFor="lib-thorough-health-check" className="flex items-start gap-2.5 text-xs">
+                  <input
+                    id="lib-thorough-health-check"
+                    name="lib-thorough-health-check"
+                    type="checkbox"
+                    checked={libThoroughHealthCheck}
+                    onChange={(e) => setLibThoroughHealthCheck(e.target.checked)}
+                    className="mt-0.5"
+                  />
+                  <span>
+                    <span className="font-medium text-neutral-200">Thorough post-transcode health check</span>
+                    <span className="block text-[11px] text-neutral-500">
+                      Off by default. Decodes every frame of the finished output via FFmpeg before replacing the original to catch bitstream corruption.
+                    </span>
+                  </span>
                 </label>
 
                 {editingLibrary && (
