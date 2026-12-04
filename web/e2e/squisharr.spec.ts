@@ -923,12 +923,13 @@ test.describe('Squisharr Web UI', () => {
 
     const fileResizer = activeCard.getByRole('separator', { name: 'Resize File column' });
     await expect(fileResizer).toBeVisible();
+    await fileResizer.scrollIntoViewIfNeeded();
     const box = await fileResizer.boundingBox();
     if (!box) throw new Error('Expected File resizer boundingBox');
 
     await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
     await page.mouse.down();
-    await page.mouse.move(box.x + box.width / 2 + 60, box.y + box.height / 2);
+    await page.mouse.move(box.x + box.width / 2 + 60, box.y + box.height / 2, { steps: 5 });
     await page.mouse.up();
 
     const saved = await page.evaluate(() => localStorage.getItem('squisharr_job_col_widths'));
@@ -998,8 +999,8 @@ test.describe('Squisharr Web UI', () => {
       await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ intelligent_queuing: iqEnabled }) });
     });
     await page.route('**/api/workers/queue-sort', async (route) => {
-      const body = route.request().postDataJSON() as { queue_sort: string };
-      queueSort = body.queue_sort;
+      const body = route.request().postDataJSON() as { sort: string };
+      queueSort = body.sort;
       await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ queue_sort: queueSort }) });
     });
 
