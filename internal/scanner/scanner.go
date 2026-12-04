@@ -37,6 +37,20 @@ func IsMediaFile(path string) bool {
 	return mediaExtensions[strings.ToLower(filepath.Ext(base))]
 }
 
+func libraryCoversPath(lib *db.Library, filePath string) bool {
+	if lib == nil || !lib.Enabled {
+		return false
+	}
+	cleanFile := filepath.Clean(filePath)
+	for _, root := range lib.Paths {
+		cleanRoot := filepath.Clean(root)
+		if rel, err := filepath.Rel(cleanRoot, cleanFile); err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			return true
+		}
+	}
+	return false
+}
+
 // ScanStats summarizes a library scan pass.
 type ScanStats struct {
 	Scanned    int
@@ -129,8 +143,11 @@ func ScanLibraryWithProgress(ctx context.Context, store *db.DB, lib db.Library, 
 			}
 			if existing != nil && existing.SizeBytes == size && existing.MtimeNS == mtimeNS && existing.FFprobeJSON != "" {
 				if existing.LibraryID != lib.ID {
-					if rerr := store.ReassignMediaFileLibrary(existing.ID, lib.ID); rerr == nil {
-						existing.LibraryID = lib.ID
+					prevLib, lerr := store.GetLibrary(existing.LibraryID)
+					if lerr != nil || !libraryCoversPath(prevLib, existing.Path) {
+						if rerr := store.ReassignMediaFileLibrary(existing.ID, lib.ID); rerr == nil {
+							existing.LibraryID = lib.ID
+						}
 					}
 				}
 				if existing.ContentHash == "" {
