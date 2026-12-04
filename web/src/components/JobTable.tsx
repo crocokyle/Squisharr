@@ -182,6 +182,9 @@ export function JobTable({ tab, mode = 'live', refreshKey = 0, nodeFilter = 'all
   const statusPopoverRef = useRef<HTMLDivElement | null>(null);
   const fetchSeqRef = useRef(0);
   const headerRowRef = useRef<HTMLTableRowElement | null>(null);
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const prevTabModeRef = useRef(`${tab}:${mode}`);
+  const preservedHeightRef = useRef(0);
   const [colWidths, setColWidths] = useState<Record<string, number>>(() => {
     try {
       const raw = localStorage.getItem('squisharr_job_col_widths');
@@ -365,7 +368,13 @@ export function JobTable({ tab, mode = 'live', refreshKey = 0, nodeFilter = 'all
   };
 
   useEffect(() => {
-    setPageIndex(0);
+    const key = `${tab}:${mode}`;
+    const tabChanged = prevTabModeRef.current !== key;
+    prevTabModeRef.current = key;
+    if (tabChanged) {
+      preservedHeightRef.current = containerRef.current?.offsetHeight ?? 0;
+      setPageIndex(0);
+    }
     if (tab === 'queue') {
       const mapped = queueSortToHeaderSort(queueSort);
       if (mapped) {
@@ -375,7 +384,7 @@ export function JobTable({ tab, mode = 'live', refreshKey = 0, nodeFilter = 'all
         setSortKey(null);
       }
     }
-    load(true);
+    load(tabChanged || jobs.length === 0);
     const timer = setInterval(() => {
       load(false);
     }, 2000);
@@ -424,10 +433,18 @@ export function JobTable({ tab, mode = 'live', refreshKey = 0, nodeFilter = 'all
   );
 
   if (loading) {
-    return <div className="p-6 text-sm text-neutral-400">Loading...</div>;
+    return (
+      <div
+        ref={containerRef}
+        style={preservedHeightRef.current ? { minHeight: `${preservedHeightRef.current}px` } : undefined}
+        className="p-6 text-sm text-neutral-400"
+      >
+        Loading...
+      </div>
+    );
   }
   if (filteredJobs.length === 0) {
-    return <div className="p-6 text-center text-sm text-neutral-500">No jobs in {tab}.</div>;
+    return <div ref={containerRef} className="p-6 text-center text-sm text-neutral-500">No jobs in {tab}.</div>;
   }
 
   const hasCustomWidths = Object.keys(colWidths).some((k) => k.startsWith(`${tab}:`));
@@ -544,7 +561,7 @@ export function JobTable({ tab, mode = 'live', refreshKey = 0, nodeFilter = 'all
   );
 
   return (
-    <div className="overflow-x-auto">
+    <div ref={containerRef} className="overflow-x-auto">
       <table className={`w-full text-left text-sm ${hasCustomWidths ? 'table-fixed' : ''}`}>
         <thead className="border-b border-neutral-800/80 bg-black text-xs uppercase text-neutral-400">
           <tr ref={headerRowRef}>
