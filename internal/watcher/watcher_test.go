@@ -138,3 +138,18 @@ func TestWatcherRealTimeDiscoveryUpdatesQueue(t *testing.T) {
 	queued, _ := store.ListEnrichedJobsByStatus(db.JobStatusQueued, false, 10)
 	t.Fatalf("expected real-time watcher to enqueue %q into queue, got %+v", clipPath, queued)
 }
+
+func TestFindLibraryForPathRejectsSiblingDirs(t *testing.T) {
+	w := &Watcher{
+		libraries: []db.Library{
+			{ID: 1, Name: "TV", Enabled: true, Paths: []string{filepath.FromSlash("/media/Libraries/TV")}},
+			{ID: 2, Name: "Movies", Enabled: true, Paths: []string{filepath.FromSlash("/media/Libraries/Movies")}},
+		},
+	}
+	if _, ok := w.findLibraryForPath(filepath.FromSlash("/media/Downloads/radarr/movie.mkv")); ok {
+		t.Fatal("expected sibling directory /media/Downloads/radarr/movie.mkv not to match any library")
+	}
+	if libID, ok := w.findLibraryForPath(filepath.FromSlash("/media/Libraries/Movies/Predator.mkv")); !ok || libID != 2 {
+		t.Fatalf("expected Movies (id=2), got id=%d ok=%v", libID, ok)
+	}
+}

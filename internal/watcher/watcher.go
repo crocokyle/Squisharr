@@ -6,6 +6,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -269,7 +270,7 @@ func (w *Watcher) findLibraryForPath(path string) (int64, bool) {
 		}
 		for _, root := range lib.Paths {
 			rel, err := filepath.Rel(filepath.Clean(root), cleanPath)
-			if err == nil && rel != ".." && !filepath.IsAbs(rel) {
+			if err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel) {
 				return lib.ID, true
 			}
 		}

@@ -150,6 +150,9 @@ func (s *Server) runLibraryScanSync(ctx context.Context, lib db.Library) {
 	s.scanRunMu.Lock()
 	defer s.scanRunMu.Unlock()
 	log.Printf("Library scan starting for %q (id=%d)", lib.Name, lib.ID)
+	if pErr := s.store.PruneOutOfScopeFilesForLibrary(lib.ID, lib.Paths); pErr != nil {
+		log.Printf("Prune out-of-scope files warning for %q (id=%d): %v", lib.Name, lib.ID, pErr)
+	}
 	s.scanMu.Lock()
 	s.scanState = ScanState{
 		Active:      true,

@@ -176,6 +176,7 @@ CREATE TABLE IF NOT EXISTS remote_nodes (
 	_, _ = d.sql.Exec(`CREATE INDEX IF NOT EXISTS idx_media_files_lib_status ON media_files(library_id, status);`)
 	_, _ = d.sql.Exec(`DELETE FROM jobs WHERE status = 'queued' AND is_test = 0 AND rowid NOT IN (SELECT MIN(rowid) FROM jobs WHERE status = 'queued' AND is_test = 0 GROUP BY file_id);`)
 	_, _ = d.sql.Exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_jobs_unique_active_file ON jobs(file_id) WHERE is_test = 0 AND status IN ('queued', 'running');`)
+	_ = d.PruneAllOutOfScopeFiles()
 	return nil
 }
 
@@ -335,6 +336,52 @@ func (d *DB) UpdateLibrary(lib *Library) error {
 func (d *DB) DeleteLibrary(id int64) error {
 	_, err := d.sql.Exec(`DELETE FROM libraries WHERE id = ?`, id)
 	return err
+}
+
+// PruneAllOutOfScopeFiles removes queued jobs and media_files that fall outside each library's configured root paths.
+func (d *DB) PruneAllOutOfScopeFiles() error {
+	libs, err := d.ListLibraries()
+	if err != nil {
+		return err
+	}
+	for _, lib := range libs {
+		if err := d.PruneOutOfScopeFilesForLibrary(lib.ID, lib.Paths); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// PruneOutOfScopeFilesForLibrary removes queued live jobs and media_files for libraryID that are not under roots.
+func (d *DB) PruneOutOfScopeFilesForLibrary(libraryID int64, roots []string) error {
+	rows, err := d.sql.Query(`SELECT id, path FROM media_files WHERE library_id = ?`, libraryID)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+
+	var toDelete []int64
+	for rows.Next() {
+		var id int64
+		var p string
+		if err := rows.Scan(&id, &p); err != nil {
+			return err
+		}
+		if !pathUnderAnyRoot(p, roots) {
+			toDelete = append(toDelete, id)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, id := range toDelete {
+		_, _ = d.sql.Exec(`DELETE FROM jobs WHERE file_id = ? AND status = 'queued' AND is_test = 0`, id)
+		_, _ = d.sql.Exec(
+			`DELETE FROM media_files WHERE id = ? AND NOT EXISTS (SELECT 1 FROM jobs WHERE file_id = ? AND status = 'running' AND is_test = 0)`,
+			id, id,
+		)
+	}
+	return nil
 }
 
 // ClearLibraryQueueOnPathChange removes queued live jobs for libraryID, resets queued media files
