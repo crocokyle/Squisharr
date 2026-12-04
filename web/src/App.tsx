@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Activity, Sliders, LogOut, Lock, FlaskConical, Server, Loader2, CheckCircle2, AlertCircle, X } from 'lucide-react';
+import { Activity, Sliders, LogOut, Lock, FlaskConical, Server, Loader2, CheckCircle2, AlertCircle, X, ArrowUpCircle } from 'lucide-react';
 import { api, AuthStatus, JobStatusCounts, ScanStatus } from './api';
 import { Dashboard } from './components/Dashboard';
 import { ActiveJobsCard, JobTabsCard } from './components/JobsView';
@@ -40,6 +40,8 @@ export default function App() {
   const [scanStatus, setScanStatus] = useState<ScanStatus | null>(null);
   const [dismissedScanAt, setDismissedScanAt] = useState<string>('');
   const [appVersion, setAppVersion] = useState<string>('');
+  const [latestVersion, setLatestVersion] = useState<string>('');
+  const [updateAvailable, setUpdateAvailable] = useState(false);
 
   const navigate = (next: NavTab) => {
     setTab(next);
@@ -61,12 +63,24 @@ export default function App() {
 
   useEffect(() => {
     checkAuth();
-    api.health().then((h) => { if (h.version) setAppVersion(h.version); }).catch(() => {});
+    const pollHealth = () =>
+      api.health()
+        .then((h) => {
+          if (h.version) setAppVersion(h.version);
+          setLatestVersion(h.latest_version || '');
+          setUpdateAvailable(Boolean(h.update_available));
+        })
+        .catch(() => {});
+    pollHealth();
+    const healthTimer = setInterval(pollHealth, 5 * 60 * 1000);
     const syncWorkers = () =>
       api.getWorkers().then((w) => setWorkersPaused(Boolean(w.paused))).catch(() => {});
     syncWorkers();
     const t = setInterval(syncWorkers, 5000);
-    return () => clearInterval(t);
+    return () => {
+      clearInterval(healthTimer);
+      clearInterval(t);
+    };
   }, []);
 
   useEffect(() => {
@@ -221,8 +235,25 @@ export default function App() {
             <div className="flex items-center gap-2">
               <h1 className="text-base font-bold tracking-tight text-white">Squisharr</h1>
               {appVersion && (
-                <span className="rounded bg-neutral-900 px-1.5 py-0.5 font-mono text-[10px] font-medium text-neutral-400">
-                  v{appVersion}
+                <span
+                  title={
+                    updateAvailable && latestVersion
+                      ? `Update available: v${latestVersion} (pull latest Docker image)`
+                      : `Squisharr v${appVersion}`
+                  }
+                  className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 font-mono text-[10px] font-medium ${
+                    updateAvailable
+                      ? 'border border-amber-500/40 bg-amber-500/15 text-amber-300'
+                      : 'bg-neutral-900 text-neutral-400'
+                  }`}
+                >
+                  <span>v{appVersion}</span>
+                  {updateAvailable && latestVersion && (
+                    <>
+                      <ArrowUpCircle className="h-3 w-3" />
+                      <span>v{latestVersion} available</span>
+                    </>
+                  )}
                 </span>
               )}
             </div>

@@ -74,9 +74,10 @@ type Server struct {
 	onLibsMu           sync.RWMutex
 	onLibrariesChanged func()
 
-	scanRunMu sync.Mutex
-	scanMu    sync.RWMutex
-	scanState ScanState
+	scanRunMu   sync.Mutex
+	scanMu      sync.RWMutex
+	scanState   ScanState
+	updateState updateCheckState
 }
 
 // ScanState describes the current or recently completed background library scan.
@@ -418,12 +419,15 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	if s.encoder != nil {
 		encName = s.encoder.Name()
 	}
+	latestVer, updateAvail := s.getUpdateInfo()
 	writeJSON(w, http.StatusOK, map[string]any{
-		"status":       "ok",
-		"version":      version.Version,
-		"port":         s.cfg.Port,
-		"journal_mode": mode,
-		"encoder":      encName,
+		"status":           "ok",
+		"version":          version.Version,
+		"latest_version":   latestVer,
+		"update_available": updateAvail,
+		"port":             s.cfg.Port,
+		"journal_mode":     mode,
+		"encoder":          encName,
 	})
 }
 
