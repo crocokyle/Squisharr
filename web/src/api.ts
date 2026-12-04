@@ -72,6 +72,7 @@ export interface TargetProfile {
 export interface ThroughputPoint {
   bucket: string;
   count: number;
+  failed_count?: number;
   saved_bytes: number;
   saved_gb: number;
 }

@@ -364,7 +364,7 @@ export function Dashboard({ mode = 'live', refreshKey = 0, onStats, onNodesChang
           <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
             <div>
               <h2 className="text-base font-semibold text-white">Transcode Throughput</h2>
-              <p className="text-xs text-neutral-400">Completed files and storage space saved over time</p>
+              <p className="text-xs text-neutral-400">Completed files, failures, and storage space saved over time</p>
             </div>
             <div className="flex items-center gap-3">
               <label htmlFor={`overlay-saved-${mode}`} className="flex items-center gap-2 text-xs text-neutral-300">
@@ -415,6 +415,15 @@ export function Dashboard({ mode = 'live', refreshKey = 0, onStats, onNodesChang
                     dataKey="count"
                     name="Transcodes"
                     stroke="#38bdf8"
+                    strokeWidth={2}
+                    dot={(stats?.throughput?.length ?? 0) <= 1 ? { r: 3 } : false}
+                  />
+                  <Line
+                    yAxisId="left"
+                    type="monotone"
+                    dataKey="failed_count"
+                    name="Failures"
+                    stroke="#f43f5e"
                     strokeWidth={2}
                     dot={(stats?.throughput?.length ?? 0) <= 1 ? { r: 3 } : false}
                   />

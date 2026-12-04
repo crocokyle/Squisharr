@@ -1185,10 +1185,11 @@ func (d *DB) IgnoreAllFailed(isTest bool) (int64, error) {
 
 // ThroughputPoint represents one time bucket on the Dashboard Throughput Graph.
 type ThroughputPoint struct {
-	Bucket     string  `json:"bucket"`
-	Count      int     `json:"count"`
-	SavedBytes int64   `json:"saved_bytes"`
-	SavedGB    float64 `json:"saved_gb"`
+	Bucket      string  `json:"bucket"`
+	Count       int     `json:"count"`
+	FailedCount int     `json:"failed_count"`
+	SavedBytes  int64   `json:"saved_bytes"`
+	SavedGB     float64 `json:"saved_gb"`
 }
 
 // ClearTestJobs removes all test-mode job records from SQLite (never touching production jobs).
@@ -1408,10 +1409,11 @@ func (d *DB) GetThroughputStats(granularity string, isTest bool, tzOffsetMinutes
 	offsetExpr := fmt.Sprintf("%+d minutes", offset)
 	rows, err := d.sql.Query(
 		`SELECT COALESCE(strftime(?, datetime(substr(finished_at, 1, 19), ?)), substr(finished_at, 1, 10)) AS bucket,
-			COUNT(*) AS cnt,
-			COALESCE(SUM(original_size_bytes - COALESCE(output_size_bytes, original_size_bytes)), 0) AS saved
+			COALESCE(SUM(CASE WHEN status = 'success' THEN 1 ELSE 0 END), 0) AS cnt,
+			COALESCE(SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END), 0) AS failed_cnt,
+			COALESCE(SUM(CASE WHEN status = 'success' THEN (original_size_bytes - COALESCE(output_size_bytes, original_size_bytes)) ELSE 0 END), 0) AS saved
 		 FROM jobs
-		 WHERE status = 'success' AND is_test = ? AND finished_at IS NOT NULL
+		 WHERE status IN ('success', 'failed') AND is_test = ? AND finished_at IS NOT NULL
 		 GROUP BY bucket
 		 ORDER BY bucket DESC
 		 LIMIT 60`, fmtStr, offsetExpr, boolToInt(isTest),
@@ -1423,7 +1425,7 @@ func (d *DB) GetThroughputStats(granularity string, isTest bool, tzOffsetMinutes
 	var out []ThroughputPoint
 	for rows.Next() {
 		var p ThroughputPoint
-		if err := rows.Scan(&p.Bucket, &p.Count, &p.SavedBytes); err != nil {
+		if err := rows.Scan(&p.Bucket, &p.Count, &p.FailedCount, &p.SavedBytes); err != nil {
 			return nil, err
 		}
 		p.SavedGB = float64(p.SavedBytes) / (1024 * 1024 * 1024)
