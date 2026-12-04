@@ -5,6 +5,7 @@ import { FileBrowserModal } from './FileBrowserModal';
 
 interface NodeSettingsModalProps {
   node: RemoteNode | null;
+  inline?: boolean;
   onClose: () => void;
   onSaved: (updated: RemoteNode) => void;
   onDeleted: (nodeId: string) => void;
@@ -13,6 +14,7 @@ interface NodeSettingsModalProps {
 
 export function NodeSettingsModal({
   node,
+  inline = false,
   onClose,
   onSaved,
   onDeleted,
@@ -157,53 +159,62 @@ export function NodeSettingsModal({
     }
   };
 
-  return (
-    <>
-      <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4" role="dialog" aria-modal="true" aria-label="Node Settings">
-        <form onSubmit={saveNodeSettings} className="w-full max-w-md space-y-4 rounded-xl border border-neutral-800 bg-neutral-950 p-5 shadow-2xl">
-          <div className="flex items-center justify-between">
-            <h3 className="text-sm font-semibold text-white">Node Settings</h3>
+  const formBody = (
+    <form
+      onSubmit={saveNodeSettings}
+      className={
+        inline
+          ? 'space-y-4'
+          : 'w-full max-w-md space-y-4 rounded-xl border border-neutral-800 bg-neutral-950 p-5 shadow-2xl'
+      }
+    >
+      <div className="flex items-center justify-between">
+        <h3 className="text-sm font-semibold text-white">
+          {inline ? `Edit Node: ${node.hostname || node.node_id}` : 'Node Settings'}
+        </h3>
+        <button
+          type="button"
+          onClick={onClose}
+          aria-label="Close Node Settings"
+          className="rounded-md p-1 text-neutral-400 hover:bg-neutral-900 hover:text-white"
+        >
+          <X className="h-4 w-4" />
+        </button>
+      </div>
+      <div className={inline ? 'grid gap-4 md:grid-cols-2' : 'space-y-4'}>
+        <label htmlFor="node-settings-name" className="block text-xs text-neutral-300">
+          Node Name
+          <input
+            id="node-settings-name"
+            type="text"
+            value={nameDraft}
+            onChange={(e) => setNameDraft(e.target.value)}
+            className="mt-1 w-full rounded-lg border border-neutral-800 bg-black px-3 py-2 text-sm text-white focus:border-sky-500 focus:outline-none"
+            autoFocus={!inline}
+          />
+        </label>
+        <div className="block text-xs text-neutral-300">
+          <label htmlFor="node-settings-cache">Cache Directory</label>
+          <div className="mt-1 flex items-center gap-2">
+            <input
+              id="node-settings-cache"
+              type="text"
+              value={cacheDraft}
+              onChange={(e) => setCacheDraft(e.target.value)}
+              placeholder="/cache"
+              className="w-full rounded-lg border border-neutral-800 bg-black px-3 py-2 font-mono text-sm text-white placeholder:text-neutral-600 focus:border-sky-500 focus:outline-none"
+            />
             <button
               type="button"
-              onClick={onClose}
-              aria-label="Close Node Settings"
-              className="rounded-md p-1 text-neutral-400 hover:bg-neutral-900 hover:text-white"
+              onClick={() => setBrowsingCache(true)}
+              aria-label="Browse cache folder"
+              className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-neutral-800 bg-black px-3 py-2 text-xs text-neutral-300 hover:bg-neutral-900 hover:text-white"
             >
-              <X className="h-4 w-4" />
+              <FolderOpen className="h-3.5 w-3.5 text-sky-400" /> Browse
             </button>
           </div>
-          <label htmlFor="node-settings-name" className="block text-xs text-neutral-300">
-            Node Name
-            <input
-              id="node-settings-name"
-              type="text"
-              value={nameDraft}
-              onChange={(e) => setNameDraft(e.target.value)}
-              className="mt-1 w-full rounded-lg border border-neutral-800 bg-black px-3 py-2 text-sm text-white focus:border-sky-500 focus:outline-none"
-              autoFocus
-            />
-          </label>
-          <div className="block text-xs text-neutral-300">
-            <label htmlFor="node-settings-cache">Cache Directory</label>
-            <div className="mt-1 flex items-center gap-2">
-              <input
-                id="node-settings-cache"
-                type="text"
-                value={cacheDraft}
-                onChange={(e) => setCacheDraft(e.target.value)}
-                placeholder="/cache"
-                className="w-full rounded-lg border border-neutral-800 bg-black px-3 py-2 font-mono text-sm text-white placeholder:text-neutral-600 focus:border-sky-500 focus:outline-none"
-              />
-              <button
-                type="button"
-                onClick={() => setBrowsingCache(true)}
-                aria-label="Browse cache folder"
-                className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-neutral-800 bg-black px-3 py-2 text-xs text-neutral-300 hover:bg-neutral-900 hover:text-white"
-              >
-                <FolderOpen className="h-3.5 w-3.5 text-sky-400" /> Browse
-              </button>
-            </div>
-          </div>
+        </div>
+      </div>
           {node.is_local && (
             <label htmlFor="node-settings-cache-input" className="flex items-center gap-2 text-xs text-neutral-300">
               <input
@@ -379,7 +390,19 @@ export function NodeSettingsModal({
             </div>
           </div>
         </form>
-      </div>
+  );
+
+  return (
+    <>
+      {inline ? (
+        <section aria-label="Node Settings" className="rounded-xl border border-neutral-800/80 bg-neutral-950 p-5">
+          {formBody}
+        </section>
+      ) : (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4" role="dialog" aria-modal="true" aria-label="Node Settings">
+          {formBody}
+        </div>
+      )}
       <FileBrowserModal
         open={browsingCache}
         nodeId={node.node_id || 'local'}

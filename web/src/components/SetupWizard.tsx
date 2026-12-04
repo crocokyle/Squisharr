@@ -399,9 +399,9 @@ export function SetupWizard({ section = 'all' }: { section?: 'profiles' | 'libra
       {statusMsg && <p className="rounded-lg bg-sky-500/15 px-4 py-2.5 text-xs text-sky-300">{statusMsg}</p>}
       {errMsg && <p className="rounded-lg bg-rose-500/15 px-4 py-2.5 text-xs text-rose-300">{errMsg}</p>}
 
-      {/* Top row: Profiles list on left, profile details editor on right */}
+      {/* Top row: Profiles list, profile editor underneath */}
       {(section === 'all' || section === 'profiles') && (
-      <div className="grid items-start gap-6 lg:grid-cols-2">
+      <div className="space-y-6">
         <div className="space-y-3 rounded-xl border border-neutral-800/80 bg-neutral-950 p-5">
           <div className="flex items-center justify-between">
             <h2 className="text-base font-semibold text-white">Target Profiles</h2>
@@ -739,9 +739,9 @@ export function SetupWizard({ section = 'all' }: { section?: 'profiles' | 'libra
 
       {section === 'all' && <hr className="border-neutral-800/80" />}
 
-      {/* Bottom row: Libraries list on left, library details editor on right */}
+      {/* Bottom row: Libraries list, library details editor underneath */}
       {(section === 'all' || section === 'libraries') && (
-      <div className="grid items-start gap-6 lg:grid-cols-2">
+      <div className="space-y-6">
         <div className="space-y-3 rounded-xl border border-neutral-800/80 bg-neutral-950 p-5">
           <div className="flex items-center justify-between">
             <h2 className="text-base font-semibold text-white">Libraries</h2>

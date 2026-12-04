@@ -1063,7 +1063,7 @@ test.describe('Squisharr Web UI', () => {
     expect(errors).toEqual([]);
   });
 
-  test('Settings Nodes tab opens shared Node Settings modal from Actions wheel', async ({ page }) => {
+  test('Settings Nodes tab opens inline Node Settings pane below table from Actions wheel', async ({ page }) => {
     const errors = trackErrors(page);
 
     await page.goto('/settings/nodes');
@@ -1071,11 +1071,12 @@ test.describe('Squisharr Web UI', () => {
     await expect(page.getByRole('columnheader', { name: 'Cache Directory' })).toHaveCount(0);
 
     await page.getByRole('button', { name: /^Settings for / }).first().click();
-    const dialog = page.getByRole('dialog', { name: 'Node Settings' });
-    await expect(dialog).toBeVisible();
-    await expect(dialog.getByLabel('Cache Directory')).toBeVisible();
-    await dialog.getByRole('button', { name: 'Close Node Settings' }).click();
-    await expect(dialog).toHaveCount(0);
+    const pane = page.getByRole('region', { name: 'Node Settings' });
+    await expect(pane).toBeVisible();
+    await expect(pane.getByRole('heading', { name: /^Edit Node:/ })).toBeVisible();
+    await expect(pane.getByLabel('Cache Directory')).toBeVisible();
+    await pane.getByRole('button', { name: 'Close Node Settings' }).click();
+    await expect(pane).toHaveCount(0);
 
     expect(errors).toEqual([]);
   });

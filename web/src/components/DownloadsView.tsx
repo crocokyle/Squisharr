@@ -111,6 +111,7 @@ export function DownloadsView({ section = 'all' }: { section?: 'nodes' | 'downlo
     <div className="space-y-6">
       {/* Connected Remote Nodes */}
       {(section === 'all' || section === 'nodes') && (
+      <>
       <section className="rounded-xl border border-neutral-800/80 bg-neutral-950 p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
@@ -257,6 +258,15 @@ export function DownloadsView({ section = 'all' }: { section?: 'nodes' | 'downlo
           </table>
         </div>
       </section>
+      <NodeSettingsModal
+        inline
+        node={editingNode}
+        onClose={() => setEditingNode(null)}
+        onSaved={(updated) => setNodes((prev) => prev.map((n) => (n.node_id === updated.node_id ? updated : n)))}
+        onDeleted={(nodeId) => setNodes((prev) => prev.filter((n) => n.node_id !== nodeId))}
+        onUpdateQueued={(nodeId) => setNodes((prev) => prev.map((n) => (n.node_id === nodeId ? { ...n, update_pending: true } : n)))}
+      />
+      </>
       )}
 
       {/* Node Binary Downloads (Windows & Linux) */}
@@ -388,13 +398,6 @@ export function DownloadsView({ section = 'all' }: { section?: 'nodes' | 'downlo
       </section>
       </>
       )}
-      <NodeSettingsModal
-        node={editingNode}
-        onClose={() => setEditingNode(null)}
-        onSaved={(updated) => setNodes((prev) => prev.map((n) => (n.node_id === updated.node_id ? updated : n)))}
-        onDeleted={(nodeId) => setNodes((prev) => prev.filter((n) => n.node_id !== nodeId))}
-        onUpdateQueued={(nodeId) => setNodes((prev) => prev.map((n) => (n.node_id === nodeId ? { ...n, update_pending: true } : n)))}
-      />
     </div>
   );
 }
