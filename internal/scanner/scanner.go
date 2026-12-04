@@ -128,6 +128,11 @@ func ScanLibraryWithProgress(ctx context.Context, store *db.DB, lib db.Library, 
 				return nil
 			}
 			if existing != nil && existing.SizeBytes == size && existing.MtimeNS == mtimeNS && existing.FFprobeJSON != "" {
+				if existing.LibraryID != lib.ID {
+					if rerr := store.ReassignMediaFileLibrary(existing.ID, lib.ID); rerr == nil {
+						existing.LibraryID = lib.ID
+					}
+				}
 				if existing.ContentHash == "" {
 					if fp, ferr := FastFingerprint(path); ferr == nil && fp != "" {
 						existing.ContentHash = fp

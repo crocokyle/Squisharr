@@ -74,6 +74,7 @@ type Server struct {
 	onLibsMu           sync.RWMutex
 	onLibrariesChanged func()
 
+	scanRunMu sync.Mutex
 	scanMu    sync.RWMutex
 	scanState ScanState
 }
@@ -145,6 +146,8 @@ func (s *Server) runLibraryScanSync(ctx context.Context, lib db.Library) {
 	if s.store == nil || s.sched == nil || !lib.Enabled {
 		return
 	}
+	s.scanRunMu.Lock()
+	defer s.scanRunMu.Unlock()
 	log.Printf("Library scan starting for %q (id=%d)", lib.Name, lib.ID)
 	s.scanMu.Lock()
 	s.scanState = ScanState{

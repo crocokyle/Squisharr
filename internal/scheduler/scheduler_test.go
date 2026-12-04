@@ -311,6 +311,17 @@ func TestDisabledLibrarySkipsEnqueueDispatchAndRemoteClaim(t *testing.T) {
 	}
 
 	// Pending file should now enqueue when library is enabled.
+	mf2 := &db.MediaFile{
+		LibraryID:   lib.ID,
+		Path:        "/media/disabled/movie2.mkv",
+		SizeBytes:   2048,
+		MtimeNS:     2,
+		FFprobeJSON: probeJSON,
+		Status:      db.FileStatusPending,
+	}
+	if err := store.UpsertMediaFile(mf2); err != nil {
+		t.Fatalf("UpsertMediaFile mf2: %v", err)
+	}
 	queuedEnabled, err := sched.EnqueueLibrary(*lib)
 	if err != nil {
 		t.Fatalf("EnqueueLibrary enabled: %v", err)

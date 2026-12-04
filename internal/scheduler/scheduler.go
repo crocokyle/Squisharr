@@ -56,6 +56,7 @@ type Scheduler struct {
 	cancelMu           sync.Mutex
 	activeCancels map[string]context.CancelFunc
 	claimMu       sync.Mutex
+	enqueueMu     sync.Mutex
 	liveLogMu     sync.RWMutex
 	liveLogs      map[string]string
 }
@@ -323,6 +324,9 @@ func (s *Scheduler) RecoverOnStartup() (int64, error) {
 
 // EnqueueLibrary evaluates pending files in lib against its TargetProfile and queues non-compliant ones.
 func (s *Scheduler) EnqueueLibrary(lib db.Library) (int, error) {
+	s.enqueueMu.Lock()
+	defer s.enqueueMu.Unlock()
+
 	if !lib.Enabled {
 		return 0, nil
 	}
@@ -374,6 +378,10 @@ func (s *Scheduler) EnqueueLibrary(lib db.Library) (int, error) {
 			QueuedAt:          time.Now().UTC(),
 		}
 		if err := s.store.CreateJob(job); err != nil {
+			if active, herr := s.store.HasActiveJobForFile(mf.ID); herr == nil && active {
+				_ = s.store.UpdateMediaFileStatus(mf.ID, db.FileStatusQueued, "")
+				continue
+			}
 			return queued, err
 		}
 		_ = s.store.UpdateMediaFileStatus(mf.ID, db.FileStatusQueued, "")

@@ -169,6 +169,8 @@ CREATE TABLE IF NOT EXISTS remote_nodes (
 	_, _ = d.sql.Exec(`ALTER TABLE remote_nodes ADD COLUMN allow_cpu_for_gpu INTEGER NOT NULL DEFAULT 0;`)
 	_, _ = d.sql.Exec(`ALTER TABLE remote_nodes ADD COLUMN allow_gpu_for_cpu INTEGER NOT NULL DEFAULT 0;`)
 	_, _ = d.sql.Exec(`CREATE INDEX IF NOT EXISTS idx_media_files_content_hash ON media_files(library_id, content_hash);`)
+	_, _ = d.sql.Exec(`DELETE FROM jobs WHERE status = 'queued' AND is_test = 0 AND rowid NOT IN (SELECT MIN(rowid) FROM jobs WHERE status = 'queued' AND is_test = 0 GROUP BY file_id);`)
+	_, _ = d.sql.Exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_jobs_unique_active_file ON jobs(file_id) WHERE is_test = 0 AND status IN ('queued', 'running');`)
 	return nil
 }
 
@@ -478,6 +480,26 @@ func (d *DB) CreateJob(j *Job) error {
 		j.QueuedAt, j.StartedAt, j.FinishedAt, j.DurationMS,
 	)
 	return err
+}
+
+// ReassignMediaFileLibrary moves a tracked media file (and any queued jobs for it) to libraryID.
+func (d *DB) ReassignMediaFileLibrary(fileID, libraryID int64) error {
+	now := time.Now().UTC()
+	if _, err := d.sql.Exec(`UPDATE media_files SET library_id = ?, updated_at = ? WHERE id = ?`, libraryID, now, fileID); err != nil {
+		return err
+	}
+	_, err := d.sql.Exec(`UPDATE jobs SET library_id = ? WHERE file_id = ? AND status = 'queued' AND is_test = 0`, libraryID, fileID)
+	return err
+}
+
+// HasActiveJobForFile reports whether a live queued or running job already exists for fileID.
+func (d *DB) HasActiveJobForFile(fileID int64) (bool, error) {
+	var count int
+	err := d.sql.QueryRow(
+		`SELECT COUNT(*) FROM jobs WHERE file_id = ? AND is_test = 0 AND status IN ('queued', 'running')`,
+		fileID,
+	).Scan(&count)
+	return count > 0, err
 }
 
 // MarkJobStarted marks a job as 'running' in SQLite so /api/jobs/active displays it immediately.
