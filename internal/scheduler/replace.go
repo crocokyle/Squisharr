@@ -45,6 +45,21 @@ type VerificationResult struct {
 	SizeRatio        float64 `json:"size_ratio"`
 }
 
+func formatHumanBytes(b int64) string {
+	const unit = 1024.0
+	f := float64(b)
+	switch {
+	case f >= unit*unit*unit:
+		return fmt.Sprintf("%.2f GB", f/(unit*unit*unit))
+	case f >= unit*unit:
+		return fmt.Sprintf("%.2f MB", f/(unit*unit))
+	case f >= unit:
+		return fmt.Sprintf("%.2f KB", f/unit)
+	default:
+		return fmt.Sprintf("%d B", b)
+	}
+}
+
 // VerifyAndReplace verifies tempOutPath with ffprobe, checks the optional smaller-than-original
 // guardrail, and atomically swaps it into place. If targetExt differs from origPath's extension,
 // the old path is safely unlinked after the new file is in place.
@@ -134,7 +149,13 @@ func VerifyAndDeliverWithCallbacks(
 
 	if requireSmaller && maxSizeRatio > 0 && ver.SizeRatio > maxSizeRatio {
 		_ = os.Remove(tempOutPath)
-		ver.Reason = fmt.Sprintf("rejected by size guardrail: output is %.1f%% of original (max %.1f%%)", ver.SizeRatio*100, maxSizeRatio*100)
+		ver.Reason = fmt.Sprintf(
+			"rejected by size guardrail: %s -> %s (ratio %.1f%%, max %.1f%%)",
+			formatHumanBytes(ver.OriginalSize),
+			formatHumanBytes(ver.OutputSize),
+			ver.SizeRatio*100,
+			maxSizeRatio*100,
+		)
 		return "", ver, fmt.Errorf("%s", ver.Reason)
 	}
 

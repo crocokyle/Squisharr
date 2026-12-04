@@ -617,8 +617,8 @@ func TestVerifyAndDeliverMaxSizeRatioOver100Percent(t *testing.T) {
 
 	// 135% exceeds 130% (1.30) guardrail and must be rejected before ffprobe runs.
 	_, verBig, err := VerifyAndDeliver(context.Background(), "nonexistent-ffprobe", origPath, outTooBig, "mkv", true, 1.30, "", nil)
-	if err == nil || !strings.Contains(err.Error(), "rejected by size guardrail") {
-		t.Fatalf("expected size guardrail rejection for 135%% vs 130%% max, got err=%v ver=%+v", err, verBig)
+	if err == nil || !strings.Contains(err.Error(), "rejected by size guardrail") || !strings.Contains(err.Error(), "1000 B -> 1.32 KB (ratio 135.0%, max 130.0%)") {
+		t.Fatalf("expected size guardrail rejection with before/after/ratio/max for 135%% vs 130%% max, got err=%v ver=%+v", err, verBig)
 	}
 
 	// 115% is under 130% (1.30), so it must NOT be rejected by the size guardrail (only fails later on nonexistent ffprobe).

@@ -73,7 +73,7 @@ func TestOptionalAuthAndFailuresStatusColumn(t *testing.T) {
 	_ = store.CreateJob(&db.Job{
 		ID: "fail-1", FileID: mf.ID, LibraryID: lib.ID,
 		WorkerType: db.WorkerGPU, ProfileVersion: 1, Status: db.JobStatusFailed,
-		ErrorSummary: "rejected by size guardrail: output is 99.5% of original (max 98.0%)", OriginalSizeBytes: 1000,
+		ErrorSummary: "rejected by size guardrail: 1.00 GB -> 1.15 GB (ratio 115.0%, max 98.0%)", OriginalSizeBytes: 1000,
 	})
 
 	failReq := httptest.NewRequest(http.MethodGet, "/api/jobs/failures", nil)
@@ -88,7 +88,7 @@ func TestOptionalAuthAndFailuresStatusColumn(t *testing.T) {
 	if err := json.Unmarshal(failRec.Body.Bytes(), &failures); err != nil {
 		t.Fatalf("unmarshal failures: %v", err)
 	}
-	if len(failures) != 1 || failures[0].FailureStatus != "Rejected: exceeded max size ratio" {
+	if len(failures) != 1 || failures[0].FailureStatus != "Rejected: exceeded max size ratio — 1.00 GB -> 1.15 GB (ratio 115.0%, max 98.0%)" {
 		t.Fatalf("unexpected failure status: %+v", failures)
 	}
 

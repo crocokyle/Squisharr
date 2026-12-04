@@ -534,7 +534,7 @@ test.describe('Squisharr Web UI', () => {
           {
             node_id: 'local',
             hostname: 'Host (local)',
-            version: '0.4.36',
+            version: '0.4.37',
             incompatible: false,
             is_local: true,
             cpu_cores: 8,
@@ -619,7 +619,7 @@ test.describe('Squisharr Web UI', () => {
         body: JSON.stringify({
           status: 'update_queued',
           node_id: 'anuhea',
-          target_version: '0.4.36',
+          target_version: '0.4.37',
           filename: 'squisharr-node-windows-amd64.exe',
         }),
       });
@@ -678,7 +678,7 @@ test.describe('Squisharr Web UI', () => {
           {
             node_id: 'cpu-only',
             hostname: 'cachyos-crunktop',
-            version: '0.4.36',
+            version: '0.4.37',
             incompatible: false,
             is_local: false,
             cpu_cores: 16,
@@ -787,7 +787,7 @@ test.describe('Squisharr Web UI', () => {
           {
             node_id: 'anuhea',
             hostname: 'Anuhea',
-            version: '0.4.36',
+            version: '0.4.37',
             os: 'windows',
             arch: 'amd64',
             incompatible: false,
@@ -1030,7 +1030,7 @@ test.describe('Squisharr Web UI', () => {
       await route.fulfill({
         status: 200,
         contentType: 'application/json',
-        body: JSON.stringify({ status: 'ok', version: '0.4.36', latest_version: '0.5.0', update_available: true }),
+        body: JSON.stringify({ status: 'ok', version: '0.4.37', latest_version: '0.5.0', update_available: true }),
       });
     });
     await page.route('**/api/dashboard/stats*', async (route) => {
@@ -1055,7 +1055,7 @@ test.describe('Squisharr Web UI', () => {
 
     await page.goto('/');
     const header = page.locator('header');
-    await expect(header.getByText('v0.4.36', { exact: true })).toBeVisible();
+    await expect(header.getByText('v0.4.37', { exact: true })).toBeVisible();
     await expect(header.getByText('v0.5.0 available', { exact: true })).toBeVisible();
     await expect(page.getByText('TV, Movies')).toBeVisible();
     await expect(page.getByRole('progressbar', { name: 'TV, Movies free drive space' })).toBeVisible();

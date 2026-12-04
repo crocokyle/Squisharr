@@ -1033,6 +1033,11 @@ func FriendlyFailureStatus(errSummary string, exitCode *int) string {
 		}
 		return "Transcode failed"
 	case len(errSummary) > 0 && containsAny(errSummary, "size guardrail"):
+		if idx := strings.Index(errSummary, "rejected by size guardrail:"); idx >= 0 {
+			if detail := strings.TrimSpace(errSummary[idx+len("rejected by size guardrail:"):]); detail != "" {
+				return "Rejected: exceeded max size ratio — " + detail
+			}
+		}
 		return "Rejected: exceeded max size ratio"
 	case containsAny(errSummary, "duration mismatch"):
 		return "Verification failed: duration mismatch (> 1%)"
