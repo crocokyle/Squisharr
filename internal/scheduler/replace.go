@@ -177,7 +177,7 @@ func VerifyAndDeliverWithCallbacks(
 
 	swapPath := filepath.Join(dir, fmt.Sprintf(".%s.squisharr.swap.%s", stem, targetExt))
 	if onStage != nil {
-		onStage("Copy to library")
+		onStage("Move to library")
 	}
 	if err := moveFileWithProgress(tempOutPath, swapPath, onCopyProgress); err != nil {
 		_ = os.Remove(swapPath)

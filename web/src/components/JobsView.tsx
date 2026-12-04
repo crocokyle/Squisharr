@@ -319,6 +319,7 @@ function JobTable({ tab, mode = 'live', refreshKey = 0, nodeFilter = 'all', onOp
             const isIOStage =
               tab === 'active' &&
               (stLower.includes('copy') ||
+                stLower.includes('move') ||
                 stLower.includes('waiting for i/o') ||
                 stLower.includes('sending') ||
                 stLower.includes('verifying'));

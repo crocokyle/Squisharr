@@ -547,7 +547,7 @@ func (s *Scheduler) executeJob(ctx context.Context, job *db.Job, mf db.MediaFile
 				if rate > 0 {
 					eta = float64(total-copied) / rate
 				}
-				s.Tracker.SetStageProgress(job.ID, "Copy to library", pct, eta)
+				s.Tracker.SetStageProgress(job.ID, "Move to library", pct, eta)
 			}
 		}
 		finalPath, ver, verErr := VerifyAndDeliverWithCallbacks(
@@ -1128,7 +1128,7 @@ func (s *Scheduler) CompleteRemoteJob(ctx context.Context, req *nodegrpc.Complet
 			if rate > 0 {
 				eta = float64(total-copied) / rate
 			}
-			s.Tracker.SetStageProgress(job.ID, "Copying back (SHA-256)", pct, eta)
+			s.Tracker.SetStageProgress(job.ID, "Move to library", pct, eta)
 		}
 		defer s.Tracker.Delete(job.ID)
 	}

@@ -13,7 +13,7 @@ func TestClassifyBottleneck(t *testing.T) {
 	}{
 		{
 			name:     "non-transcoding returns empty",
-			stage:    "Copy to library",
+			stage:    "Move to library",
 			cpu:      95,
 			gpu:      GPUUtil{GPU: 95, Encoder: 95},
 			expected: "",
@@ -81,7 +81,7 @@ func TestBottleneckTrackerSmoothingAndHysteresis(t *testing.T) {
 	}
 
 	// Leaving Transcoding resets state and returns "".
-	if got := tr.Update("Copy to library", 0, false, GPUUtil{}); got != "" {
+	if got := tr.Update("Move to library", 0, false, GPUUtil{}); got != "" {
 		t.Fatalf("expected '' outside Transcoding, got %q", got)
 	}
 }

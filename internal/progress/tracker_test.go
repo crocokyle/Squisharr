@@ -33,7 +33,7 @@ func TestTrackerBottleneckClearedOutsideTranscoding(t *testing.T) {
 		t.Fatalf("expected bottleneck 'gpu' preserved during Transcoding, got %+v", got)
 	}
 
-	tr.SetStage("j1", "Copy to library")
+	tr.SetStage("j1", "Move to library")
 	got2, _ := tr.Get("j1")
 	if got2.Bottleneck != "" {
 		t.Fatalf("expected bottleneck cleared when leaving Transcoding, got %q", got2.Bottleneck)
