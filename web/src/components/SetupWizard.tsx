@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { AlertTriangle, FolderOpen, FolderPlus, Trash2, Pencil, Plus, Save } from 'lucide-react';
+import { AlertTriangle, FolderOpen, FolderPlus, Trash2, Pencil, Plus, RefreshCw, Save } from 'lucide-react';
 import { api, Library, TargetProfile } from '../api';
 import { FileBrowserModal } from './FileBrowserModal';
 
@@ -48,6 +48,7 @@ export function SetupWizard() {
   const [libCacheDir, setLibCacheDir] = useState('');
   const [selectedProfileId, setSelectedProfileId] = useState<number>(0);
   const [libEnabled, setLibEnabled] = useState(true);
+  const [rescanningLib, setRescanningLib] = useState(false);
 
   // Auto-delete confirmation modal
   const [confirmAutoDeleteLib, setConfirmAutoDeleteLib] = useState<Library | null>(null);
@@ -338,6 +339,20 @@ export function SetupWizard() {
       await load();
     } catch (err) {
       setErrMsg(err instanceof Error ? err.message : 'Failed to save library');
+    }
+  };
+
+  const handleForceRescan = async (lib: Library) => {
+    setErrMsg('');
+    setStatusMsg('');
+    setRescanningLib(true);
+    try {
+      await api.scanLibrary(lib.id);
+      setStatusMsg(`Started rescan for "${lib.name}"`);
+    } catch (err) {
+      setErrMsg(err instanceof Error ? err.message : 'Failed to start library rescan');
+    } finally {
+      setRescanningLib(false);
     }
   };
 
@@ -842,6 +857,18 @@ export function SetupWizard() {
                   {editingLibrary ? `Edit Library: ${editingLibrary.name}` : 'Add Library'}
                 </h2>
                 <div className="flex items-center gap-2">
+                  {editingLibrary && (
+                    <button
+                      type="button"
+                      disabled={!editingLibrary.enabled || rescanningLib}
+                      title={!editingLibrary.enabled ? 'Enable this library to scan' : 'Walk library folder and enqueue pending files'}
+                      onClick={() => handleForceRescan(editingLibrary)}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-sky-500/40 bg-sky-500/15 px-2.5 py-1 text-xs font-medium text-sky-300 hover:bg-sky-500/25 disabled:cursor-not-allowed disabled:opacity-45"
+                    >
+                      <RefreshCw className={`h-3.5 w-3.5 ${rescanningLib ? 'animate-spin' : ''}`} />
+                      {rescanningLib ? 'Scanning...' : 'Force Rescan'}
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => setShowLibraryEditor(false)}
