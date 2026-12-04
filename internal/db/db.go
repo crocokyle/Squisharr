@@ -549,6 +549,39 @@ func (d *DB) ListMediaFilesByLibrary(libraryID int64) ([]MediaFile, error) {
 	)
 }
 
+// MediaFileWithLibrary holds a probed MediaFile paired with its library display name.
+type MediaFileWithLibrary struct {
+	LibraryID   int64
+	LibraryName string
+	Path        string
+	SizeBytes   int64
+	FFprobeJSON string
+}
+
+// ListAllMediaFilesWithLibrary returns all media files that have ffprobe metadata across all libraries.
+func (d *DB) ListAllMediaFilesWithLibrary() ([]MediaFileWithLibrary, error) {
+	rows, err := d.sql.Query(
+		`SELECT m.library_id, COALESCE(l.name, ''), m.path, m.size_bytes, m.ffprobe_json
+		 FROM media_files m
+		 LEFT JOIN libraries l ON l.id = m.library_id
+		 WHERE m.ffprobe_json != ''
+		 ORDER BY m.id ASC`,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []MediaFileWithLibrary
+	for rows.Next() {
+		var r MediaFileWithLibrary
+		if err := rows.Scan(&r.LibraryID, &r.LibraryName, &r.Path, &r.SizeBytes, &r.FFprobeJSON); err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
 // ListPendingMediaFilesByLibrary returns only pending MediaFiles belonging to a library.
 func (d *DB) ListPendingMediaFilesByLibrary(libraryID int64) ([]MediaFile, error) {
 	return d.listMediaFilesQuery(

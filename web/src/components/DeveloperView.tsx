@@ -1,0 +1,158 @@
+import { useState } from 'react';
+import { Code2, Download, FileText, Copy, Check } from 'lucide-react';
+import { copyToClipboard } from '../utils/clipboard';
+
+interface SignatureSummary {
+  total_files: number;
+  unique_count: number;
+}
+
+export function DeveloperView() {
+  const [sigLoading, setSigLoading] = useState(false);
+  const [sigSummary, setSigSummary] = useState<SignatureSummary | null>(null);
+  const [sigErr, setSigErr] = useState('');
+  const [copiedSigs, setCopiedSigs] = useState(false);
+
+  const [logsLoading, setLogsLoading] = useState(false);
+  const [logsErr, setLogsErr] = useState('');
+  const [logsInfo, setLogsInfo] = useState('');
+
+  const triggerDownload = (filename: string, content: string, mimeType: string) => {
+    const blob = new Blob([content], { type: mimeType });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+  };
+
+  const handleExportSignatures = async (mode: 'download' | 'copy') => {
+    setSigErr('');
+    setSigLoading(true);
+    try {
+      const res = await fetch('/api/dev/library-signatures');
+      if (!res.ok) {
+        const body = await res.json().catch(() => ({}));
+        throw new Error(body.error || `HTTP ${res.status}`);
+      }
+      const data = await res.json();
+      setSigSummary({
+        total_files: data.total_files ?? 0,
+        unique_count: data.unique_count ?? 0,
+      });
+      const jsonText = JSON.stringify(data, null, 2);
+      if (mode === 'copy') {
+        if (await copyToClipboard(jsonText)) {
+          setCopiedSigs(true);
+          setTimeout(() => setCopiedSigs(false), 2000);
+        }
+      } else {
+        triggerDownload('squisharr-library-signatures.json', jsonText, 'application/json');
+      }
+    } catch (err) {
+      setSigErr(err instanceof Error ? err.message : 'Failed to export library signatures');
+    } finally {
+      setSigLoading(false);
+    }
+  };
+
+  const handleExportFailureLogs = async () => {
+    setLogsErr('');
+    setLogsInfo('');
+    setLogsLoading(true);
+    try {
+      const res = await fetch('/api/dev/failure-logs');
+      if (!res.ok) {
+        const body = await res.json().catch(() => ({}));
+        throw new Error(body.error || `HTTP ${res.status}`);
+      }
+      const text = await res.text();
+      triggerDownload('squisharr-failure-logs.txt', text, 'text/plain;charset=utf-8');
+      const match = text.match(/^# Total Failures:\s*(\d+)/m);
+      setLogsInfo(match ? `Exported ${match[1]} failure log(s) into a single file.` : 'Failure logs exported.');
+    } catch (err) {
+      setLogsErr(err instanceof Error ? err.message : 'Failed to export failure logs');
+    } finally {
+      setLogsLoading(false);
+    }
+  };
+
+  return (
+    <div className="space-y-6">
+      <section className="rounded-xl border border-neutral-800/80 bg-neutral-950 p-5 space-y-4">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <h2 className="text-sm font-semibold text-white flex items-center gap-2">
+              <Code2 className="h-4 w-4 text-sky-400" />
+              Unique Library Signatures
+            </h2>
+            <p className="mt-1 text-xs text-neutral-400">
+              Exports un-obfuscated <span className="font-mono text-neutral-200">ffprobe</span> stream and container signatures
+              deduplicated across all libraries (extension, container, video codec/resolution/pix_fmt/HDR/Dolby Vision, audio channels/language, and subtitle tracks) so test suites can replicate real library uniqueness.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={sigLoading}
+              onClick={() => handleExportSignatures('copy')}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-neutral-800 bg-black px-3 py-1.5 text-xs font-medium text-neutral-200 hover:bg-neutral-900 disabled:opacity-50"
+            >
+              {copiedSigs ? <Check className="h-3.5 w-3.5 text-emerald-400" /> : <Copy className="h-3.5 w-3.5 text-sky-400" />}
+              {copiedSigs ? 'Copied' : 'Copy JSON'}
+            </button>
+            <button
+              type="button"
+              disabled={sigLoading}
+              onClick={() => handleExportSignatures('download')}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-sky-500 px-3.5 py-1.5 text-xs font-semibold text-black hover:bg-sky-400 disabled:opacity-50"
+            >
+              <Download className="h-3.5 w-3.5" />
+              {sigLoading ? 'Exporting...' : 'Export Signatures (.json)'}
+            </button>
+          </div>
+        </div>
+        {sigSummary && (
+          <p className="rounded-lg border border-neutral-800/80 bg-black/60 px-3 py-2 text-xs text-neutral-300">
+            Found <span className="font-mono font-semibold text-sky-300">{sigSummary.unique_count}</span> unique signature(s) across{' '}
+            <span className="font-mono font-semibold text-white">{sigSummary.total_files}</span> probed media file(s).
+          </p>
+        )}
+        {sigErr && <p className="rounded-lg bg-rose-500/15 px-3 py-2 text-xs text-rose-300">{sigErr}</p>}
+      </section>
+
+      <section className="rounded-xl border border-neutral-800/80 bg-neutral-950 p-5 space-y-4">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <h2 className="text-sm font-semibold text-white flex items-center gap-2">
+              <FileText className="h-4 w-4 text-rose-400" />
+              Export All Failure Logs
+            </h2>
+            <p className="mt-1 text-xs text-neutral-400">
+              Combines every failed job&apos;s metadata, FFmpeg command, error summary, and full execution log into a single{' '}
+              <span className="font-mono text-neutral-200">.txt</span> file.
+            </p>
+          </div>
+          <button
+            type="button"
+            disabled={logsLoading}
+            onClick={handleExportFailureLogs}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-rose-500/20 px-3.5 py-1.5 text-xs font-semibold text-rose-200 hover:bg-rose-500/30 disabled:opacity-50"
+          >
+            <Download className="h-3.5 w-3.5" />
+            {logsLoading ? 'Exporting...' : 'Export Failure Logs (.txt)'}
+          </button>
+        </div>
+        {logsInfo && (
+          <p className="rounded-lg border border-neutral-800/80 bg-black/60 px-3 py-2 text-xs text-emerald-300">
+            {logsInfo}
+          </p>
+        )}
+        {logsErr && <p className="rounded-lg bg-rose-500/15 px-3 py-2 text-xs text-rose-300">{logsErr}</p>}
+      </section>
+    </div>
+  );
+}

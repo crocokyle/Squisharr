@@ -534,7 +534,7 @@ test.describe('Squisharr Web UI', () => {
           {
             node_id: 'local',
             hostname: 'Host (local)',
-            version: '0.4.35',
+            version: '0.4.36',
             incompatible: false,
             is_local: true,
             cpu_cores: 8,
@@ -619,7 +619,7 @@ test.describe('Squisharr Web UI', () => {
         body: JSON.stringify({
           status: 'update_queued',
           node_id: 'anuhea',
-          target_version: '0.4.35',
+          target_version: '0.4.36',
           filename: 'squisharr-node-windows-amd64.exe',
         }),
       });
@@ -678,7 +678,7 @@ test.describe('Squisharr Web UI', () => {
           {
             node_id: 'cpu-only',
             hostname: 'cachyos-crunktop',
-            version: '0.4.35',
+            version: '0.4.36',
             incompatible: false,
             is_local: false,
             cpu_cores: 16,
@@ -787,7 +787,7 @@ test.describe('Squisharr Web UI', () => {
           {
             node_id: 'anuhea',
             hostname: 'Anuhea',
-            version: '0.4.35',
+            version: '0.4.36',
             os: 'windows',
             arch: 'amd64',
             incompatible: false,
@@ -1030,7 +1030,7 @@ test.describe('Squisharr Web UI', () => {
       await route.fulfill({
         status: 200,
         contentType: 'application/json',
-        body: JSON.stringify({ status: 'ok', version: '0.4.35', latest_version: '0.5.0', update_available: true }),
+        body: JSON.stringify({ status: 'ok', version: '0.4.36', latest_version: '0.5.0', update_available: true }),
       });
     });
     await page.route('**/api/dashboard/stats*', async (route) => {
@@ -1055,7 +1055,7 @@ test.describe('Squisharr Web UI', () => {
 
     await page.goto('/');
     const header = page.locator('header');
-    await expect(header.getByText('v0.4.35', { exact: true })).toBeVisible();
+    await expect(header.getByText('v0.4.36', { exact: true })).toBeVisible();
     await expect(header.getByText('v0.5.0 available', { exact: true })).toBeVisible();
     await expect(page.getByText('TV, Movies')).toBeVisible();
     await expect(page.getByRole('progressbar', { name: 'TV, Movies free drive space' })).toBeVisible();
@@ -1076,6 +1076,80 @@ test.describe('Squisharr Web UI', () => {
     await expect(dialog.getByLabel('Cache Directory')).toBeVisible();
     await dialog.getByRole('button', { name: 'Close Node Settings' }).click();
     await expect(dialog).toHaveCount(0);
+
+    expect(errors).toEqual([]);
+  });
+
+  test('Settings Developer Mode exports library signatures and failure logs, and HistoryDrawer has copy buttons', async ({ page }) => {
+    const errors = trackErrors(page);
+
+    await page.route('**/api/dev/library-signatures*', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          total_files: 12,
+          unique_count: 3,
+          signatures: [{ signature: 'ext=.mkv | container=matroska,webm | v=[h264:1920x1080]', count: 10, sample_path: '/media/TV/ep.mkv' }],
+        }),
+      });
+    });
+    await page.route('**/api/dev/failure-logs*', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'text/plain',
+        body: '# Squisharr Failure Logs Export\n# Total Failures: 2\n',
+      });
+    });
+
+    await page.goto('/settings/developer');
+    await expect(page.getByRole('heading', { name: 'Unique Library Signatures' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Export All Failure Logs' })).toBeVisible();
+
+    await page.getByRole('button', { name: 'Export Signatures (.json)' }).click();
+    await expect(page.getByText(/Found 3 unique signature\(s\) across 12 probed media file\(s\)/)).toBeVisible();
+
+    await page.getByRole('button', { name: 'Export Failure Logs (.txt)' }).click();
+    await expect(page.getByText('Exported 2 failure log(s) into a single file.')).toBeVisible();
+
+    // Verify HistoryDrawer Copy Command / Copy Logs / Copy Both buttons.
+    await page.route('**/api/files/*/history*', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify([
+          {
+            id: 'hist-job-1',
+            file_id: 1,
+            library_id: 1,
+            is_test: false,
+            node_id: 'local',
+            worker_type: 'gpu',
+            profile_version: 1,
+            task_diff_json: '[]',
+            ffmpeg_command: 'ffmpeg -i in.mkv out.mkv',
+            status: 'failed',
+            error_summary: 'failed',
+            original_size_bytes: 1000,
+            verification_json: '',
+            log_path: '',
+            log_size_bytes: 0,
+            queued_at: new Date().toISOString(),
+            duration_ms: 1000,
+          },
+        ]),
+      });
+    });
+    await page.route('**/api/jobs/hist-job-1/log', async (route) => {
+      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ job_id: 'hist-job-1', log: 'line 1' }) });
+    });
+
+    await page.goto('/test-mode');
+    await page.getByRole('button', { name: /Test Profile/ }).click();
+    await page.locator('tbody tr').first().click();
+    await expect(page.getByRole('button', { name: 'Copy Command' })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Copy Logs' })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Copy Both' })).toBeVisible();
 
     expect(errors).toEqual([]);
   });

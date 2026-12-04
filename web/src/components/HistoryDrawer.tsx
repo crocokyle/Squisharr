@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
-import { X, ChevronDown, ChevronRight, Terminal } from 'lucide-react';
+import { X, ChevronDown, ChevronRight, Terminal, Copy, Check } from 'lucide-react';
 import { api, formatBytes, Job } from '../api';
+import { copyToClipboard } from '../utils/clipboard';
 
 interface Props {
   fileId: number | null;
@@ -14,6 +15,7 @@ export function HistoryDrawer({ fileId, filePath, mode = 'live', onClose }: Prop
   const [loading, setLoading] = useState(false);
   const [expandedLogId, setExpandedLogId] = useState<string | null>(null);
   const [logsByJob, setLogsByJob] = useState<Record<string, string>>({});
+  const [copiedKey, setCopiedKey] = useState<string>('');
 
   useEffect(() => {
     if (fileId === null) return;
@@ -25,19 +27,45 @@ export function HistoryDrawer({ fileId, filePath, mode = 'live', onClose }: Prop
 
   if (fileId === null) return null;
 
+  const ensureJobLog = async (jobId: string): Promise<string> => {
+    if (logsByJob[jobId]) return logsByJob[jobId];
+    try {
+      const res = await api.jobLog(jobId);
+      setLogsByJob((prev) => ({ ...prev, [jobId]: res.log }));
+      return res.log;
+    } catch {
+      const fallback = '(Log unavailable or pruned by retention policy)';
+      setLogsByJob((prev) => ({ ...prev, [jobId]: fallback }));
+      return fallback;
+    }
+  };
+
   const toggleLog = async (jobId: string) => {
     if (expandedLogId === jobId) {
       setExpandedLogId(null);
       return;
     }
     setExpandedLogId(jobId);
-    if (!logsByJob[jobId]) {
-      try {
-        const res = await api.jobLog(jobId);
-        setLogsByJob((prev) => ({ ...prev, [jobId]: res.log }));
-      } catch {
-        setLogsByJob((prev) => ({ ...prev, [jobId]: '(Log unavailable or pruned by retention policy)' }));
-      }
+    await ensureJobLog(jobId);
+  };
+
+  const handleCopy = async (job: Job, kind: 'cmd' | 'log' | 'both') => {
+    let text = '';
+    if (kind === 'cmd') {
+      text = job.ffmpeg_command || '';
+    } else if (kind === 'log') {
+      text = await ensureJobLog(job.id);
+    } else {
+      const logText = await ensureJobLog(job.id);
+      const parts: string[] = [];
+      if (job.ffmpeg_command) parts.push(`# FFmpeg Command\n${job.ffmpeg_command}`);
+      parts.push(`# Logs\n${logText}`);
+      text = parts.join('\n\n');
+    }
+    if (text && (await copyToClipboard(text))) {
+      const key = `${job.id}:${kind}`;
+      setCopiedKey(key);
+      setTimeout(() => setCopiedKey((cur) => (cur === key ? '' : cur)), 2000);
     }
   };
 
@@ -111,14 +139,44 @@ export function HistoryDrawer({ fileId, filePath, mode = 'live', onClose }: Prop
                   </pre>
                 )}
 
-                <button
-                  onClick={() => toggleLog(job.id)}
-                  className="mt-3 flex items-center gap-1.5 text-xs font-medium text-sky-400 hover:text-sky-300"
-                >
-                  {isExpanded ? <ChevronDown className="h-4 w-4" /> : <ChevronRight className="h-4 w-4" />}
-                  <Terminal className="h-3.5 w-3.5" />
-                  {isExpanded ? 'Hide FFmpeg & Orchestration Logs' : 'View FFmpeg & Orchestration Logs'}
-                </button>
+                <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
+                  <button
+                    onClick={() => toggleLog(job.id)}
+                    className="flex items-center gap-1.5 text-xs font-medium text-sky-400 hover:text-sky-300"
+                  >
+                    {isExpanded ? <ChevronDown className="h-4 w-4" /> : <ChevronRight className="h-4 w-4" />}
+                    <Terminal className="h-3.5 w-3.5" />
+                    {isExpanded ? 'Hide FFmpeg & Orchestration Logs' : 'View FFmpeg & Orchestration Logs'}
+                  </button>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {job.ffmpeg_command && (
+                      <button
+                        type="button"
+                        onClick={() => handleCopy(job, 'cmd')}
+                        className="inline-flex items-center gap-1 rounded-md border border-neutral-800 bg-black px-2 py-1 text-[11px] text-neutral-300 hover:bg-neutral-900 hover:text-white"
+                      >
+                        {copiedKey === `${job.id}:cmd` ? <Check className="h-3 w-3 text-emerald-400" /> : <Copy className="h-3 w-3" />}
+                        {copiedKey === `${job.id}:cmd` ? 'Copied' : 'Copy Command'}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => handleCopy(job, 'log')}
+                      className="inline-flex items-center gap-1 rounded-md border border-neutral-800 bg-black px-2 py-1 text-[11px] text-neutral-300 hover:bg-neutral-900 hover:text-white"
+                    >
+                      {copiedKey === `${job.id}:log` ? <Check className="h-3 w-3 text-emerald-400" /> : <Copy className="h-3 w-3" />}
+                      {copiedKey === `${job.id}:log` ? 'Copied' : 'Copy Logs'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleCopy(job, 'both')}
+                      className="inline-flex items-center gap-1 rounded-md border border-neutral-800 bg-black px-2 py-1 text-[11px] text-neutral-300 hover:bg-neutral-900 hover:text-white"
+                    >
+                      {copiedKey === `${job.id}:both` ? <Check className="h-3 w-3 text-emerald-400" /> : <Copy className="h-3 w-3" />}
+                      {copiedKey === `${job.id}:both` ? 'Copied' : 'Copy Both'}
+                    </button>
+                  </div>
+                </div>
 
                 {isExpanded && (
                   <pre className="mt-2 max-h-72 overflow-auto rounded-lg border border-slate-800 bg-black/80 p-3 font-mono text-[11px] leading-relaxed text-slate-300 whitespace-pre-wrap">

@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -1095,4 +1096,84 @@ func TestForceRescanEndpointClearsQueueAndTriggersScan(t *testing.T) {
 		time.Sleep(25 * time.Millisecond)
 	}
 	t.Fatal("expected force rescan to clear deleted file's queued job")
+}
+
+func TestDevExportLibrarySignaturesAndFailureLogs(t *testing.T) {
+	t.Setenv("SQUISHARR_DISABLE_UPDATE_CHECK", "1")
+	cfg := config.Config{
+		ConfigDir: t.TempDir(),
+		CacheDir:  t.TempDir(),
+	}
+	store, err := db.Open(filepath.Join(cfg.ConfigDir, "test.db"))
+	if err != nil {
+		t.Fatalf("db.Open: %v", err)
+	}
+	defer store.Close()
+
+	prof, _ := store.CreateProfile("HEVC", `{}`)
+	lib, _ := store.CreateLibrary("Movies", []string{"/media/Movies"}, prof.ID, true, false)
+
+	probeA := `{"format":{"format_name":"matroska,webm"},"streams":[{"index":0,"codec_type":"video","codec_name":"h264","width":1920,"height":1080,"pix_fmt":"yuv420p"},{"index":1,"codec_type":"audio","codec_name":"eac3","channels":6,"tags":{"language":"eng"}}]}`
+	probeB := `{"format":{"format_name":"matroska,webm"},"streams":[{"index":0,"codec_type":"video","codec_name":"hevc","width":3840,"height":2160,"pix_fmt":"yuv420p10le","color_transfer":"smpte2084","side_data_list":[{"side_data_type":"DOVI configuration record","dv_profile":5}]},{"index":1,"codec_type":"audio","codec_name":"truehd","channels":8,"tags":{"language":"eng"}}]}`
+
+	mf1 := &db.MediaFile{LibraryID: lib.ID, Path: "/media/Movies/Ep1.mkv", SizeBytes: 1000, MtimeNS: 1, FFprobeJSON: probeA, Status: db.FileStatusQueued}
+	mf2 := &db.MediaFile{LibraryID: lib.ID, Path: "/media/Movies/Ep2.mkv", SizeBytes: 1100, MtimeNS: 1, FFprobeJSON: probeA, Status: db.FileStatusQueued}
+	mf3 := &db.MediaFile{LibraryID: lib.ID, Path: "/media/Movies/DV5.mkv", SizeBytes: 2000, MtimeNS: 1, FFprobeJSON: probeB, Status: db.FileStatusFailed}
+	for _, mf := range []*db.MediaFile{mf1, mf2, mf3} {
+		_ = store.UpsertMediaFile(mf)
+	}
+
+	logStore, _ := logs.NewStore(t.TempDir())
+	relLog, logSize, err := logStore.WriteJobLog("fail-dev-1", "ffmpeg stderr: invalid dv profile")
+	if err != nil {
+		t.Fatalf("WriteJobLog: %v", err)
+	}
+	now := time.Now().UTC()
+	_ = store.CreateJob(&db.Job{
+		ID: "fail-dev-1", FileID: mf3.ID, LibraryID: lib.ID, NodeID: "local",
+		WorkerType: db.WorkerGPU, ProfileVersion: 1, Status: db.JobStatusFailed,
+		ErrorSummary: "ffmpeg exited with code 1", FFmpegCommand: "ffmpeg -i /media/Movies/DV5.mkv out.mkv",
+		LogPath: relLog, LogSizeBytes: logSize, QueuedAt: now, FinishedAt: &now,
+	})
+
+	sched := scheduler.New(store, logStore, cfg, compiler.CPUProvider{}, "ffmpeg", "ffprobe")
+	srv := New(cfg, store, logStore, sched, compiler.CPUProvider{})
+
+	// 1. Export unique library signatures
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/dev/library-signatures", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/dev/library-signatures status=%d: %s", rec.Code, rec.Body.String())
+	}
+	var sigResp struct {
+		TotalFiles  int `json:"total_files"`
+		UniqueCount int `json:"unique_count"`
+		Signatures  []struct {
+			Signature  string `json:"signature"`
+			Count      int    `json:"count"`
+			SamplePath string `json:"sample_path"`
+		} `json:"signatures"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &sigResp); err != nil {
+		t.Fatalf("unmarshal signatures: %v", err)
+	}
+	if sigResp.TotalFiles != 3 || sigResp.UniqueCount != 2 {
+		t.Fatalf("expected total=3 unique=2, got total=%d unique=%d", sigResp.TotalFiles, sigResp.UniqueCount)
+	}
+	if sigResp.Signatures[0].Count != 2 || sigResp.Signatures[0].SamplePath != "/media/Movies/Ep1.mkv" {
+		t.Fatalf("expected Ep1/Ep2 deduplicated with count=2 and un-obfuscated path, got %+v", sigResp.Signatures[0])
+	}
+
+	// 2. Export all failure logs into a single file
+	logRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(logRec, httptest.NewRequest(http.MethodGet, "/api/dev/failure-logs?download=1", nil))
+	if logRec.Code != http.StatusOK {
+		t.Fatalf("GET /api/dev/failure-logs status=%d: %s", logRec.Code, logRec.Body.String())
+	}
+	body := logRec.Body.String()
+	for _, want := range []string{"# Total Failures: 1", "Job ID: fail-dev-1", "/media/Movies/DV5.mkv", "ffmpeg -i /media/Movies/DV5.mkv out.mkv", "invalid dv profile"} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("expected failure logs export to contain %q, got:\n%s", want, body)
+		}
+	}
 }

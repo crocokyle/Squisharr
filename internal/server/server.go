@@ -323,6 +323,8 @@ func (s *Server) Handler() http.Handler {
 
 	api.HandleFunc("GET /api/settings", s.handleGetSettings)
 	api.HandleFunc("PUT /api/settings", s.handleUpdateSettings)
+	api.HandleFunc("GET /api/dev/library-signatures", s.handleExportLibrarySignatures)
+	api.HandleFunc("GET /api/dev/failure-logs", s.handleExportFailureLogs)
 	api.HandleFunc("GET /api/test-mode/signatures", s.handleTestModeSignatures)
 	api.HandleFunc("POST /api/test-mode/run", s.handleTestModeRun)
 	api.HandleFunc("POST /api/test-mode/stop", s.handleTestModeStop)

@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { Download, Server, Copy, Check, Container, Terminal, RefreshCw, Cpu, Zap, Trash2, Save, AlertTriangle, ArrowUpCircle, Settings } from 'lucide-react';
 import { api, DownloadBinary, formatBytes, RemoteNode } from '../api';
 import { NodeSettingsModal } from './NodeSettingsModal';
+import { copyToClipboard } from '../utils/clipboard';
 
 export function DownloadsView({ section = 'all' }: { section?: 'nodes' | 'downloads' | 'all' }) {
   const [binaries, setBinaries] = useState<DownloadBinary[]>([]);
@@ -52,31 +53,7 @@ export function DownloadsView({ section = 'all' }: { section?: 'nodes' | 'downlo
   }, []);
 
   const copyText = async (key: string, text: string) => {
-    let copied = false;
-    if (navigator.clipboard && window.isSecureContext) {
-      try {
-        await navigator.clipboard.writeText(text);
-        copied = true;
-      } catch {
-        // Fall back to execCommand for non-HTTPS origins.
-      }
-    }
-    if (!copied) {
-      try {
-        const ta = document.createElement('textarea');
-        ta.value = text;
-        ta.setAttribute('readonly', '');
-        ta.style.position = 'fixed';
-        ta.style.left = '-9999px';
-        document.body.appendChild(ta);
-        ta.select();
-        copied = document.execCommand('copy');
-        document.body.removeChild(ta);
-      } catch {
-        // ignore clipboard errors
-      }
-    }
-    if (copied) {
+    if (await copyToClipboard(text)) {
       setCopiedKey(key);
       setTimeout(() => setCopiedKey(''), 2000);
     }
