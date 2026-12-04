@@ -934,6 +934,21 @@ func prioritizeQueuedJobs(queued []db.Job, ctx BottleneckContext) []db.Job {
 	return out
 }
 
+// PrioritizeEnrichedJobs orders queued EnrichedJobs using the same intelligent
+// hardware-aware scoring used for job dispatch.
+func (s *Scheduler) PrioritizeEnrichedJobs(queued []db.EnrichedJob) []db.EnrichedJob {
+	ctx := s.buildBottleneckContext("local")
+	if !ctx.HasIOBound && !ctx.HasCPUBound && !ctx.HasGPUBound {
+		return queued
+	}
+	out := make([]db.EnrichedJob, len(queued))
+	copy(out, queued)
+	sort.SliceStable(out, func(i, j int) bool {
+		return scoreQueuedJob(out[i].Job, ctx) > scoreQueuedJob(out[j].Job, ctx)
+	})
+	return out
+}
+
 func allowOverflowForBottleneck(slot db.WorkerType, ctx BottleneckContext) bool {
 	if slot == db.WorkerCPU && ctx.HasCPUBound {
 		return false

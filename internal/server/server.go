@@ -888,6 +888,9 @@ func (s *Server) handleJobsByStatus(status db.JobStatus, isTest bool) http.Handl
 			jobs, err = s.store.ListEnrichedQueuedJobsSorted(isTest, 200, s.sched.GetQueueSort())
 		} else {
 			jobs, err = s.store.ListEnrichedJobsByStatus(status, isTest, 200)
+			if err == nil && status == db.JobStatusQueued && s.sched != nil && s.sched.GetIntelligentQueuing() {
+				jobs = s.sched.PrioritizeEnrichedJobs(jobs)
+			}
 		}
 		if err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})

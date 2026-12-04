@@ -321,6 +321,9 @@ function JobTable({ tab, mode = 'live', refreshKey = 0, nodeFilter = 'all', node
 
   useEffect(() => {
     setPageIndex(0);
+    if (tab === 'queue') {
+      setSortKey(null);
+    }
     load(true);
     const timer = setInterval(() => {
       load(false);
