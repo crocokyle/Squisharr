@@ -339,7 +339,7 @@ func (s *Scheduler) EnqueueLibrary(lib db.Library) (int, error) {
 		return 0, fmt.Errorf("parse profile %d: %w", prof.ID, err)
 	}
 
-	files, err := s.store.ListMediaFilesByLibrary(lib.ID)
+	files, err := s.store.ListPendingMediaFilesByLibrary(lib.ID)
 	if err != nil {
 		return 0, err
 	}

@@ -170,9 +170,11 @@ func (s *Server) runLibraryScanSync(ctx context.Context, lib db.Library) {
 	}
 
 	lastProbed := 0
+	lastEnqueueAt := time.Now()
 	stats, err := scanner.ScanLibraryWithProgress(ctx, s.store, lib, "ffprobe", func(p scanner.ScanProgress) {
-		if p.Probed > lastProbed {
+		if p.Probed > lastProbed && (p.Probed-lastProbed >= 10 || time.Since(lastEnqueueAt) >= 2*time.Second) {
 			lastProbed = p.Probed
+			lastEnqueueAt = time.Now()
 			if q, qErr := s.sched.EnqueueLibrary(lib); qErr == nil && q > 0 {
 				queuedTotal += q
 			}

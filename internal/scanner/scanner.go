@@ -107,6 +107,7 @@ func ScanLibraryWithProgress(ctx context.Context, store *db.DB, lib db.Library, 
 	}
 
 	lastProgressLog := time.Now()
+	lastCachedProgress := time.Now()
 	for _, root := range lib.Paths {
 		if ctx.Err() != nil {
 			return stats, ctx.Err()
@@ -162,7 +163,8 @@ func ScanLibraryWithProgress(ctx context.Context, store *db.DB, lib db.Library, 
 					log.Printf("Library %q scan progress: scanned=%d probed=%d cached=%d errors=%d current=%s",
 						lib.Name, stats.Scanned, stats.Probed, stats.Cached, stats.Errors, filepath.Base(path))
 				}
-				if onProgress != nil {
+				if onProgress != nil && (stats.Cached%25 == 0 || time.Since(lastCachedProgress) >= 250*time.Millisecond) {
+					lastCachedProgress = time.Now()
 					onProgress(ScanProgress{Scanned: stats.Scanned, Total: int(total.Load()), Probed: stats.Probed, Cached: stats.Cached, Errors: stats.Errors, CurrentFile: filepath.Base(path)})
 				}
 				return nil
@@ -189,7 +191,8 @@ func ScanLibraryWithProgress(ctx context.Context, store *db.DB, lib db.Library, 
 			if err != nil {
 				stats.Errors++
 				log.Printf("Library %q ffprobe error for %q: %v", lib.Name, path, err)
-				if onProgress != nil {
+				if onProgress != nil && (stats.Cached%25 == 0 || time.Since(lastCachedProgress) >= 250*time.Millisecond) {
+					lastCachedProgress = time.Now()
 					onProgress(ScanProgress{Scanned: stats.Scanned, Total: int(total.Load()), Probed: stats.Probed, Cached: stats.Cached, Errors: stats.Errors, CurrentFile: filepath.Base(path)})
 				}
 				return nil
@@ -212,7 +215,8 @@ func ScanLibraryWithProgress(ctx context.Context, store *db.DB, lib db.Library, 
 			if err := store.UpsertMediaFile(mf); err != nil {
 				stats.Errors++
 				log.Printf("Library %q DB upsert error for %q: %v", lib.Name, path, err)
-				if onProgress != nil {
+				if onProgress != nil && (stats.Cached%25 == 0 || time.Since(lastCachedProgress) >= 250*time.Millisecond) {
+					lastCachedProgress = time.Now()
 					onProgress(ScanProgress{Scanned: stats.Scanned, Total: int(total.Load()), Probed: stats.Probed, Cached: stats.Cached, Errors: stats.Errors, CurrentFile: filepath.Base(path)})
 				}
 				return nil

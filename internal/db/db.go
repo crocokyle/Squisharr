@@ -30,6 +30,8 @@ func Open(path string) (*DB, error) {
 		"PRAGMA foreign_keys=ON;",
 		"PRAGMA busy_timeout=5000;",
 		"PRAGMA synchronous=NORMAL;",
+		"PRAGMA cache_size=-16000;",
+		"PRAGMA temp_store=MEMORY;",
 	}
 	for _, p := range pragmas {
 		if _, err := conn.Exec(p); err != nil {
@@ -171,6 +173,7 @@ CREATE TABLE IF NOT EXISTS remote_nodes (
 	_, _ = d.sql.Exec(`ALTER TABLE remote_nodes ADD COLUMN allow_gpu_for_cpu INTEGER NOT NULL DEFAULT 0;`)
 	_, _ = d.sql.Exec(`ALTER TABLE libraries ADD COLUMN thorough_health_check INTEGER NOT NULL DEFAULT 0;`)
 	_, _ = d.sql.Exec(`CREATE INDEX IF NOT EXISTS idx_media_files_content_hash ON media_files(library_id, content_hash);`)
+	_, _ = d.sql.Exec(`CREATE INDEX IF NOT EXISTS idx_media_files_lib_status ON media_files(library_id, status);`)
 	_, _ = d.sql.Exec(`DELETE FROM jobs WHERE status = 'queued' AND is_test = 0 AND rowid NOT IN (SELECT MIN(rowid) FROM jobs WHERE status = 'queued' AND is_test = 0 GROUP BY file_id);`)
 	_, _ = d.sql.Exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_jobs_unique_active_file ON jobs(file_id) WHERE is_test = 0 AND status IN ('queued', 'running');`)
 	return nil
@@ -413,12 +416,28 @@ func (d *DB) FindMediaFileByContentHash(libraryID int64, contentHash string) (*M
 
 // ListMediaFilesByLibrary returns all MediaFiles belonging to a library.
 func (d *DB) ListMediaFilesByLibrary(libraryID int64) ([]MediaFile, error) {
-	rows, err := d.sql.Query(
+	return d.listMediaFilesQuery(
 		`SELECT id, library_id, path, size_bytes, mtime_ns, content_hash, ffprobe_json, status,
 			ignored_profile_version, ignored_size_bytes, ignored_mtime_ns,
 			last_checked_at, created_at, updated_at
-		FROM media_files WHERE library_id = ? ORDER BY path ASC`, libraryID,
+		FROM media_files WHERE library_id = ? ORDER BY path ASC`,
+		libraryID,
 	)
+}
+
+// ListPendingMediaFilesByLibrary returns only pending MediaFiles belonging to a library.
+func (d *DB) ListPendingMediaFilesByLibrary(libraryID int64) ([]MediaFile, error) {
+	return d.listMediaFilesQuery(
+		`SELECT id, library_id, path, size_bytes, mtime_ns, content_hash, ffprobe_json, status,
+			ignored_profile_version, ignored_size_bytes, ignored_mtime_ns,
+			last_checked_at, created_at, updated_at
+		FROM media_files WHERE library_id = ? AND status = ? ORDER BY id ASC`,
+		libraryID, string(FileStatusPending),
+	)
+}
+
+func (d *DB) listMediaFilesQuery(query string, args ...any) ([]MediaFile, error) {
+	rows, err := d.sql.Query(query, args...)
 	if err != nil {
 		return nil, err
 	}
