@@ -398,7 +398,7 @@ test.describe('Squisharr Web UI', () => {
 
     const bnIcon = page.getByLabel('GPU bottleneck');
     await expect(bnIcon).toBeVisible();
-    await expect(bnIcon).toHaveText('');
+    await expect(bnIcon).toContainText('GPU Bottleneck');
 
     expect(errors).toEqual([]);
   });
