@@ -923,30 +923,48 @@ func (s *Server) handleDashboardStatsForMode(isTest bool) http.HandlerFunc {
 		libDiskSpace := []libraryDiskSpace{}
 		if !isTest {
 			if libs, err := s.store.ListLibraries(); err == nil {
+				driveIndex := make(map[string]int)
 				for _, lib := range libs {
 					rootPath := ""
 					if len(lib.Paths) > 0 {
 						rootPath = lib.Paths[0]
 					}
-					item := libraryDiskSpace{
-						LibraryID: lib.ID,
-						Name:      lib.Name,
-						Path:      rootPath,
-					}
 					if rootPath == "" {
-						item.Error = "No root path configured"
-					} else if total, free, err := fsbrowse.DiskUsage(rootPath); err != nil {
-						item.Error = err.Error()
-					} else {
-						var used uint64
-						if total >= free {
-							used = total - free
-						}
-						item.TotalBytes = total
-						item.FreeBytes = free
-						item.UsedBytes = used
+						libDiskSpace = append(libDiskSpace, libraryDiskSpace{
+							LibraryID: lib.ID,
+							Name:      lib.Name,
+							Error:     "No root path configured",
+						})
+						continue
 					}
-					libDiskSpace = append(libDiskSpace, item)
+					total, free, driveID, err := fsbrowse.DiskInfo(rootPath)
+					if err != nil {
+						libDiskSpace = append(libDiskSpace, libraryDiskSpace{
+							LibraryID: lib.ID,
+							Name:      lib.Name,
+							Path:      rootPath,
+							Error:     err.Error(),
+						})
+						continue
+					}
+					if idx, ok := driveIndex[driveID]; ok {
+						libDiskSpace[idx].Name += ", " + lib.Name
+						libDiskSpace[idx].Path += ", " + rootPath
+						continue
+					}
+					var used uint64
+					if total >= free {
+						used = total - free
+					}
+					driveIndex[driveID] = len(libDiskSpace)
+					libDiskSpace = append(libDiskSpace, libraryDiskSpace{
+						LibraryID:  lib.ID,
+						Name:       lib.Name,
+						Path:       rootPath,
+						TotalBytes: total,
+						FreeBytes:  free,
+						UsedBytes:  used,
+					})
 				}
 			}
 		}

@@ -65,12 +65,21 @@ func TestBrowseParentPathAndMissingDir(t *testing.T) {
 
 func TestDiskUsage(t *testing.T) {
 	root := t.TempDir()
-	total, free, err := DiskUsage(root)
+	total, free, driveID, err := DiskInfo(root)
 	if err != nil {
-		t.Fatalf("DiskUsage(%q): %v", root, err)
+		t.Fatalf("DiskInfo(%q): %v", root, err)
 	}
-	if total == 0 || free > total {
-		t.Fatalf("unexpected DiskUsage result: total=%d free=%d", total, free)
+	if total == 0 || free > total || driveID == "" {
+		t.Fatalf("unexpected DiskInfo result: total=%d free=%d driveID=%q", total, free, driveID)
+	}
+	sub := filepath.Join(root, "sub")
+	_ = os.Mkdir(sub, 0o755)
+	_, _, subDriveID, err := DiskInfo(sub)
+	if err != nil {
+		t.Fatalf("DiskInfo(%q): %v", sub, err)
+	}
+	if subDriveID != driveID {
+		t.Fatalf("expected same driveID for subdirectory, got %q vs %q", subDriveID, driveID)
 	}
 	if _, _, err := DiskUsage(""); err == nil {
 		t.Fatal("expected error for empty path")
