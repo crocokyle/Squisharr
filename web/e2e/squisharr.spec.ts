@@ -95,7 +95,7 @@ test.describe('Squisharr Web UI', () => {
   test('profile editor card is hidden until New Profile or Edit is clicked', async ({ page }) => {
     const errors = trackErrors(page);
 
-    await page.goto('/libraries');
+    await page.goto('/settings/profiles');
     await expect(page.getByRole('heading', { name: 'Target Profiles' })).toBeVisible();
     await expect(page.getByRole('heading', { name: /Create Target Profile|Edit Profile:/ })).toHaveCount(0);
 
@@ -115,6 +115,7 @@ test.describe('Squisharr Web UI', () => {
     await expect(page.getByRole('heading', { name: /^Edit Profile:/ })).toHaveCount(0);
 
     // Library editor should also be hidden until New Library or Edit is clicked
+    await page.getByRole('navigation', { name: 'Settings categories' }).getByRole('button', { name: 'Libraries' }).click();
     await expect(page.getByRole('heading', { name: 'Libraries', exact: true })).toBeVisible();
     await expect(page.getByRole('heading', { name: /Add Library|Edit Library:/ })).toHaveCount(0);
 
