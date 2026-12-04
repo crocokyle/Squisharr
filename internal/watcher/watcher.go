@@ -31,8 +31,10 @@ type trackedCandidate struct {
 // Watcher monitors enabled libraries via fsnotify + periodic polling fallback,
 // invoking OnStableFile only after a file's size and mtime remain unchanged for StabilityWindow.
 type Watcher struct {
-	opts         Options
-	onStableFile func(ctx context.Context, libraryID int64, path string)
+	opts          Options
+	onStableFile  func(ctx context.Context, libraryID int64, path string)
+	onRemovedFile func(ctx context.Context, libraryID int64, path string)
+	onPollPrune   func(ctx context.Context, libraryID int64, seen map[string]struct{})
 
 	mu         sync.Mutex
 	candidates map[string]trackedCandidate
@@ -156,6 +158,19 @@ func (w *Watcher) Run(ctx context.Context) error {
 			if !ok {
 				return nil
 			}
+			if ev.Has(fsnotify.Remove) || ev.Has(fsnotify.Rename) {
+				if _, err := os.Stat(ev.Name); os.IsNotExist(err) {
+					w.dropCandidateAndChildren(ev.Name)
+					if libID, found := w.findLibraryForPath(ev.Name); found {
+						w.mu.Lock()
+						cb := w.onRemovedFile
+						w.mu.Unlock()
+						if cb != nil {
+							cb(ctx, libID, ev.Name)
+						}
+					}
+				}
+			}
 			if ev.Has(fsnotify.Create) || ev.Has(fsnotify.Write) || ev.Has(fsnotify.Rename) {
 				if info, err := os.Stat(ev.Name); err == nil {
 					if info.IsDir() && ev.Has(fsnotify.Create) {
@@ -170,7 +185,7 @@ func (w *Watcher) Run(ctx context.Context) error {
 		case <-w.fsWatcher.Errors:
 			// Continue running; polling fallback covers missed events.
 		case <-pollTicker.C:
-			w.PollOnce(time.Now())
+			w.pollAndPrune(ctx, time.Now())
 		case <-stabilityTicker.C:
 			w.FlushStable(ctx, time.Now())
 		}
@@ -231,6 +246,83 @@ func (w *Watcher) FlushStable(ctx context.Context, now time.Time) {
 	for _, item := range ready {
 		if w.onStableFile != nil {
 			w.onStableFile(ctx, item.libID, item.path)
+		}
+	}
+}
+
+// SetOnRemoved registers a callback invoked when a watched file or directory is deleted or moved away.
+func (w *Watcher) SetOnRemoved(fn func(ctx context.Context, libraryID int64, path string)) {
+	w.mu.Lock()
+	w.onRemovedFile = fn
+	w.mu.Unlock()
+}
+
+// SetOnPollPrune registers a callback invoked after a full library poll walk with all seen media paths.
+func (w *Watcher) SetOnPollPrune(fn func(ctx context.Context, libraryID int64, seen map[string]struct{})) {
+	w.mu.Lock()
+	w.onPollPrune = fn
+	w.mu.Unlock()
+}
+
+func (w *Watcher) dropCandidateAndChildren(targetPath string) {
+	cleanTarget := filepath.Clean(targetPath)
+	prefix := cleanTarget + string(filepath.Separator)
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	delete(w.candidates, targetPath)
+	delete(w.candidates, cleanTarget)
+	for k := range w.candidates {
+		if strings.HasPrefix(filepath.Clean(k), prefix) {
+			delete(w.candidates, k)
+		}
+	}
+}
+
+func (w *Watcher) pollAndPrune(ctx context.Context, now time.Time) {
+	w.mu.Lock()
+	libs := make([]db.Library, len(w.libraries))
+	copy(libs, w.libraries)
+	pruneCb := w.onPollPrune
+	w.mu.Unlock()
+
+	for _, lib := range libs {
+		if !lib.Enabled || ctx.Err() != nil {
+			continue
+		}
+		seen := make(map[string]struct{})
+		allRootsReachable := len(lib.Paths) > 0
+		for _, root := range lib.Paths {
+			if ctx.Err() != nil {
+				return
+			}
+			if _, err := os.Stat(root); err != nil {
+				allRootsReachable = false
+				continue
+			}
+			err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
+				if err != nil {
+					allRootsReachable = false
+					return nil
+				}
+				if d.IsDir() || !scanner.IsMediaFile(p) {
+					return nil
+				}
+				seen[p] = struct{}{}
+				seen[filepath.Clean(p)] = struct{}{}
+				if info, err := d.Info(); err == nil {
+					w.RecordObservation(lib.ID, p, info.Size(), info.ModTime().UnixNano(), now)
+				}
+				return nil
+			})
+			if err != nil {
+				allRootsReachable = false
+			}
+		}
+		if pruneCb != nil && allRootsReachable && ctx.Err() == nil {
+			pruneCb(ctx, lib.ID, seen)
 		}
 	}
 }

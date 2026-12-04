@@ -90,6 +90,20 @@ func main() {
 	if err != nil {
 		log.Printf("folder watcher init warning: %v", err)
 	} else {
+		fw.SetOnRemoved(func(_ context.Context, libraryID int64, path string) {
+			if removed, err := store.DeleteMediaFileByPathOrDir(libraryID, path); err != nil {
+				log.Printf("folder watcher delete cleanup warning for %s: %v", path, err)
+			} else if removed > 0 {
+				log.Printf("Folder watcher removed %d queued job(s) for deleted path %s", removed, path)
+			}
+		})
+		fw.SetOnPollPrune(func(_ context.Context, libraryID int64, seen map[string]struct{}) {
+			if pruned, err := store.PruneMissingFilesForLibrary(libraryID, seen); err != nil {
+				log.Printf("folder watcher prune warning for library %d: %v", libraryID, err)
+			} else if pruned > 0 {
+				log.Printf("Folder watcher pruned %d queued job(s) for deleted files in library %d", pruned, libraryID)
+			}
+		})
 		if libs, err := store.ListLibraries(); err != nil {
 			log.Printf("folder watcher library load warning: %v", err)
 		} else {

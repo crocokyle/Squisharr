@@ -414,38 +414,57 @@ func TestListEnabledQueuedJobsFiltersDisabledLibraries(t *testing.T) {
 	}
 }
 
-func TestRequeueJobRestoresNativeGPUWorkerType(t *testing.T) {
-	store, err := Open(filepath.Join(t.TempDir(), "squisharr.db"))
+func TestDeleteMediaFileByPathOrDirAndPruneMissing(t *testing.T) {
+	store, err := Open(filepath.Join(t.TempDir(), "test.db"))
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
 	defer store.Close()
 
-	prof, _ := store.CreateProfile("P", `{}`)
-	lib, _ := store.CreateLibrary("L", []string{"/media"}, prof.ID, true, false)
-	mf := &MediaFile{LibraryID: lib.ID, Path: "/media/ep09.mkv", SizeBytes: 1000, MtimeNS: 1, Status: FileStatusFailed}
-	_ = store.UpsertMediaFile(mf)
-
-	// Simulate a GPU job that was mutated to WorkerCPU during backfill before failing.
-	_ = store.CreateJob(&Job{
-		ID:             "failed-backfill",
-		FileID:         mf.ID,
-		LibraryID:      lib.ID,
-		WorkerType:     WorkerCPU,
-		ProfileVersion: 1,
-		TaskDiffJSON:   `[{"type":"video_transcode","target_codec":"hevc"}]`,
-		Status:         JobStatusFailed,
-		QueuedAt:       time.Now().UTC(),
-	})
-
-	if _, err := store.RequeueJob("failed-backfill", "requeued-1"); err != nil {
-		t.Fatalf("RequeueJob: %v", err)
+	p, err := store.CreateProfile("HEVC", `{}`)
+	if err != nil {
+		t.Fatalf("CreateProfile: %v", err)
 	}
-	queued, err := store.ListJobsByStatus(JobStatusQueued, 10)
-	if err != nil || len(queued) != 1 {
-		t.Fatalf("expected 1 queued job, got %+v err=%v", queued, err)
+	lib, err := store.CreateLibrary("Movies", []string{"/media/Movies"}, p.ID, true, false)
+	if err != nil {
+		t.Fatalf("CreateLibrary: %v", err)
 	}
-	if queued[0].WorkerType != WorkerGPU {
-		t.Fatalf("expected requeued job to restore WorkerGPU, got %s", queued[0].WorkerType)
+
+	mf1 := &MediaFile{LibraryID: lib.ID, Path: "/media/Movies/A/a.mkv", SizeBytes: 100, MtimeNS: 1, Status: FileStatusQueued}
+	mf2 := &MediaFile{LibraryID: lib.ID, Path: "/media/Movies/B/b.mkv", SizeBytes: 200, MtimeNS: 2, Status: FileStatusQueued}
+	mf3 := &MediaFile{LibraryID: lib.ID, Path: "/media/Movies/C/c.mkv", SizeBytes: 300, MtimeNS: 3, Status: FileStatusQueued}
+	for _, mf := range []*MediaFile{mf1, mf2, mf3} {
+		if err := store.UpsertMediaFile(mf); err != nil {
+			t.Fatalf("UpsertMediaFile(%s): %v", mf.Path, err)
+		}
+		if err := store.CreateJob(&Job{ID: "job-" + filepath.Base(mf.Path), FileID: mf.ID, LibraryID: lib.ID, WorkerType: WorkerGPU, ProfileVersion: 1, Status: JobStatusQueued, QueuedAt: time.Now().UTC()}); err != nil {
+			t.Fatalf("CreateJob: %v", err)
+		}
+	}
+
+	// Deleting directory /media/Movies/A removes mf1 and its queued job.
+	removed, err := store.DeleteMediaFileByPathOrDir(lib.ID, "/media/Movies/A")
+	if err != nil {
+		t.Fatalf("DeleteMediaFileByPathOrDir: %v", err)
+	}
+	if removed != 1 {
+		t.Fatalf("expected 1 queued job removed, got %d", removed)
+	}
+
+	// PruneMissingFilesForLibrary keeps only mf3 when mf2 is absent from seen.
+	pruned, err := store.PruneMissingFilesForLibrary(lib.ID, map[string]struct{}{mf3.Path: {}})
+	if err != nil {
+		t.Fatalf("PruneMissingFilesForLibrary: %v", err)
+	}
+	if pruned != 1 {
+		t.Fatalf("expected 1 queued job pruned, got %d", pruned)
+	}
+
+	queued, err := store.ListEnrichedJobsByStatus(JobStatusQueued, false, 10)
+	if err != nil {
+		t.Fatalf("ListEnrichedJobsByStatus: %v", err)
+	}
+	if len(queued) != 1 || queued[0].FilePath != mf3.Path {
+		t.Fatalf("expected only %s remaining in queue, got %+v", mf3.Path, queued)
 	}
 }

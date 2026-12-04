@@ -108,9 +108,18 @@ func ScanLibraryWithProgress(ctx context.Context, store *db.DB, lib db.Library, 
 
 	lastProgressLog := time.Now()
 	lastCachedProgress := time.Now()
+	seen := make(map[string]struct{})
+	allRootsReachable := len(lib.Paths) > 0
 	for _, root := range lib.Paths {
 		if ctx.Err() != nil {
 			return stats, ctx.Err()
+		}
+		if _, statErr := os.Stat(root); statErr != nil {
+			allRootsReachable = false
+			if !os.IsNotExist(statErr) {
+				return stats, statErr
+			}
+			continue
 		}
 		log.Printf("Scanning library %q (id=%d) root %s", lib.Name, lib.ID, root)
 		err := filepath.WalkDir(root, func(path string, d fs.DirEntry, walkErr error) error {
@@ -126,6 +135,8 @@ func ScanLibraryWithProgress(ctx context.Context, store *db.DB, lib db.Library, 
 				return nil
 			}
 
+			seen[path] = struct{}{}
+			seen[filepath.Clean(path)] = struct{}{}
 			stats.Scanned++
 			info, err := d.Info()
 			if err != nil {
@@ -234,6 +245,14 @@ func ScanLibraryWithProgress(ctx context.Context, store *db.DB, lib db.Library, 
 		})
 		if err != nil && !os.IsNotExist(err) {
 			return stats, err
+		}
+	}
+
+	if allRootsReachable && ctx.Err() == nil {
+		if pruned, err := store.PruneMissingFilesForLibrary(lib.ID, seen); err != nil {
+			log.Printf("Library %q prune missing files warning: %v", lib.Name, err)
+		} else if pruned > 0 {
+			log.Printf("Library %q pruned %d queued job(s) for deleted files", lib.Name, pruned)
 		}
 	}
 

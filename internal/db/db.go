@@ -384,6 +384,95 @@ func (d *DB) PruneOutOfScopeFilesForLibrary(libraryID int64, roots []string) err
 	return nil
 }
 
+// DeleteMediaFileByPathOrDir removes queued live jobs and media_files matching targetPath
+// (either an exact file or a directory prefix) for libraryID (or all libraries when libraryID == 0).
+func (d *DB) DeleteMediaFileByPathOrDir(libraryID int64, targetPath string) (int64, error) {
+	var (
+		rows *sql.Rows
+		err  error
+	)
+	if libraryID > 0 {
+		rows, err = d.sql.Query(`SELECT id, path FROM media_files WHERE library_id = ?`, libraryID)
+	} else {
+		rows, err = d.sql.Query(`SELECT id, path FROM media_files`)
+	}
+	if err != nil {
+		return 0, err
+	}
+	defer rows.Close()
+
+	cleanTarget := filepath.Clean(targetPath)
+	var toDelete []int64
+	for rows.Next() {
+		var id int64
+		var p string
+		if err := rows.Scan(&id, &p); err != nil {
+			return 0, err
+		}
+		if filepath.Clean(p) == cleanTarget || pathUnderAnyRoot(p, []string{cleanTarget}) {
+			toDelete = append(toDelete, id)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return 0, err
+	}
+	var removed int64
+	for _, id := range toDelete {
+		if res, err := d.sql.Exec(`DELETE FROM jobs WHERE file_id = ? AND status = 'queued' AND is_test = 0`, id); err == nil {
+			if n, _ := res.RowsAffected(); n > 0 {
+				removed += n
+			}
+		}
+		_, _ = d.sql.Exec(
+			`DELETE FROM media_files WHERE id = ? AND NOT EXISTS (SELECT 1 FROM jobs WHERE file_id = ? AND status = 'running' AND is_test = 0)`,
+			id, id,
+		)
+	}
+	return removed, nil
+}
+
+// PruneMissingFilesForLibrary removes queued live jobs and media_files for libraryID whose paths
+// are absent from the seen set (unless a live job is currently running for that file).
+func (d *DB) PruneMissingFilesForLibrary(libraryID int64, seen map[string]struct{}) (int64, error) {
+	rows, err := d.sql.Query(`SELECT id, path FROM media_files WHERE library_id = ?`, libraryID)
+	if err != nil {
+		return 0, err
+	}
+	defer rows.Close()
+
+	var toDelete []int64
+	for rows.Next() {
+		var id int64
+		var p string
+		if err := rows.Scan(&id, &p); err != nil {
+			return 0, err
+		}
+		if _, ok := seen[p]; ok {
+			continue
+		}
+		if _, ok := seen[filepath.Clean(p)]; ok {
+			continue
+		}
+		toDelete = append(toDelete, id)
+	}
+	if err := rows.Err(); err != nil {
+		return 0, err
+	}
+	var removed int64
+	for _, id := range toDelete {
+		if res, err := d.sql.Exec(`DELETE FROM jobs WHERE file_id = ? AND status = 'queued' AND is_test = 0`, id); err == nil {
+			if n, _ := res.RowsAffected(); n > 0 {
+				removed += n
+			}
+		}
+		_, _ = d.sql.Exec(
+			`DELETE FROM media_files WHERE id = ? AND NOT EXISTS (SELECT 1 FROM jobs WHERE file_id = ? AND status = 'running' AND is_test = 0)`,
+			id, id,
+		)
+	}
+	return removed, nil
+}
+
 // ClearLibraryQueueOnPathChange removes queued live jobs for libraryID, resets queued media files
 // to pending, and deletes media_files no longer covered by newPaths (unless a job is running).
 func (d *DB) ClearLibraryQueueOnPathChange(libraryID int64, newPaths []string) error {
