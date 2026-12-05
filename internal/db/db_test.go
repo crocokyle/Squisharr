@@ -1,6 +1,7 @@
 package db
 
 import (
+	"fmt"
 	"path/filepath"
 	"testing"
 	"time"
@@ -575,5 +576,53 @@ func TestLibraryRoundTripRetention(t *testing.T) {
 	reloaded, _ := store.GetLibrary(created.ID)
 	if len(reloaded.Paths) != 1 || reloaded.Paths[0] != "/media/libraries/anime" || reloaded.ThoroughHealthCheck {
 		t.Fatalf("expected updated library fields to persist, got %+v", reloaded)
+	}
+}
+
+func TestRequeueWhenFileAlreadyActiveMarksFailedSkipped(t *testing.T) {
+	store, err := Open(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer store.Close()
+
+	prof, _ := store.CreateProfile("P", `{}`)
+	lib, _ := store.CreateLibrary("Lib", []string{"/media/tv"}, prof.ID, true, false)
+
+	mfActive := &MediaFile{LibraryID: lib.ID, Path: "/media/tv/ep1.mkv", SizeBytes: 100, MtimeNS: 1, Status: FileStatusQueued}
+	mfFailed := &MediaFile{LibraryID: lib.ID, Path: "/media/tv/ep2.mkv", SizeBytes: 200, MtimeNS: 2, Status: FileStatusFailed}
+	_ = store.UpsertMediaFile(mfActive)
+	_ = store.UpsertMediaFile(mfFailed)
+
+	now := time.Now().UTC()
+	_ = store.CreateJob(&Job{ID: "ep1-queued", FileID: mfActive.ID, LibraryID: lib.ID, WorkerType: WorkerGPU, ProfileVersion: 1, Status: JobStatusQueued, QueuedAt: now})
+	_ = store.CreateJob(&Job{ID: "ep1-failed", FileID: mfActive.ID, LibraryID: lib.ID, WorkerType: WorkerGPU, ProfileVersion: 1, Status: JobStatusFailed, QueuedAt: now})
+	_ = store.CreateJob(&Job{ID: "ep2-failed-1", FileID: mfFailed.ID, LibraryID: lib.ID, WorkerType: WorkerGPU, ProfileVersion: 1, Status: JobStatusFailed, QueuedAt: now})
+	_ = store.CreateJob(&Job{ID: "ep2-failed-2", FileID: mfFailed.ID, LibraryID: lib.ID, WorkerType: WorkerGPU, ProfileVersion: 1, Status: JobStatusFailed, QueuedAt: now})
+
+	// Single RequeueJob on ep1-failed must not hit UNIQUE constraint; it should mark ep1-failed skipped.
+	if _, err := store.RequeueJob("ep1-failed", "ep1-unused"); err != nil {
+		t.Fatalf("RequeueJob on already-active file: %v", err)
+	}
+	st, ok, _ := store.GetJobStatus("ep1-failed")
+	if !ok || st != JobStatusSkipped {
+		t.Fatalf("expected ep1-failed to be skipped, got %s (ok=%v)", st, ok)
+	}
+
+	// RequeueAllFailed with two failed jobs for ep2 must create 1 queued job and skip both failed rows.
+	seq := 0
+	created, err := store.RequeueAllFailed(false, func() string {
+		seq++
+		return fmt.Sprintf("requeued-%d", seq)
+	})
+	if err != nil {
+		t.Fatalf("RequeueAllFailed: %v", err)
+	}
+	if len(created) != 1 {
+		t.Fatalf("expected 1 new queued job for ep2, got %d (%v)", len(created), created)
+	}
+	failedList, _ := store.ListJobsByStatus(JobStatusFailed, 10)
+	if len(failedList) != 0 {
+		t.Fatalf("expected 0 failed jobs remaining, got %d", len(failedList))
 	}
 }

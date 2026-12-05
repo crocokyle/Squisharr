@@ -1139,6 +1139,16 @@ func (d *DB) RequeueJob(jobID string, newJobID string) (isTest bool, err error) 
 	if err != nil {
 		return false, err
 	}
+	if isTestInt == 0 {
+		var activeCount int
+		if err := d.sql.QueryRow(
+			`SELECT COUNT(*) FROM jobs WHERE file_id = ? AND is_test = 0 AND status IN ('queued', 'running')`,
+			fileID,
+		).Scan(&activeCount); err == nil && activeCount > 0 {
+			_, _ = d.sql.Exec(`UPDATE jobs SET status = ? WHERE id = ?`, string(JobStatusSkipped), jobID)
+			return false, nil
+		}
+	}
 	now := time.Now().UTC()
 	nativeWT := WorkerType(workerType)
 	if strings.Contains(taskDiff, `"video_transcode"`) {
@@ -1212,6 +1222,17 @@ func (d *DB) RequeueAllFailed(isTest bool, newID func() string) ([]string, error
 	now := time.Now().UTC()
 	created := make([]string, 0, len(failed))
 	for _, f := range failed {
+		if f.isTestInt == 0 {
+			var activeCount int
+			if err := tx.QueryRow(
+				`SELECT COUNT(*) FROM jobs WHERE file_id = ? AND is_test = 0 AND status IN ('queued', 'running')`,
+				f.fileID,
+			).Scan(&activeCount); err != nil {
+				return nil, err
+			} else if activeCount > 0 {
+				continue
+			}
+		}
 		nid := newID()
 		nodeID := f.nodeID
 		if nodeID == "" {
