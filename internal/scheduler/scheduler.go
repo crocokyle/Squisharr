@@ -59,6 +59,7 @@ type Scheduler struct {
 	enqueueMu     sync.Mutex
 	liveLogMu     sync.RWMutex
 	liveLogs      map[string]string
+	activeWG      sync.WaitGroup
 }
 
 // New creates a new Scheduler with default Easy Does It / Lookahead worker counts.
@@ -341,6 +342,20 @@ func (s *Scheduler) RecoverNodeJobs(nodeID string) (int64, error) {
 		}
 	}
 	return int64(len(jobIDs)), nil
+}
+
+// Wait blocks until all in-flight local worker goroutines exit (so child ffmpeg processes are
+// killed and reaped on shutdown) or until timeout elapses.
+func (s *Scheduler) Wait(timeout time.Duration) {
+	done := make(chan struct{})
+	go func() {
+		s.activeWG.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(timeout):
+	}
 }
 
 // EnqueueLibrary evaluates pending files in lib against its TargetProfile and queues non-compliant ones.
@@ -817,7 +832,9 @@ func (s *Scheduler) Start(ctx context.Context) {
 				}
 
 				j.WorkerType = slotType
+				s.activeWG.Add(1)
 				go func(job db.Job, slot db.WorkerType, useCPU bool) {
+					defer s.activeWG.Done()
 					var slotMu sync.Mutex
 					heldSlot := slot
 					wasDelivery := false

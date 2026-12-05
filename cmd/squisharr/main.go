@@ -176,4 +176,5 @@ func main() {
 	if err := srv.Shutdown(shutdownCtx); err != nil {
 		log.Printf("graceful shutdown error: %v", err)
 	}
+	sched.Wait(5 * time.Second)
 }
