@@ -273,7 +273,7 @@ func (d *DB) GetQueueETAWithNodesAndRunning(isTest bool, nodes []NodeWorkerCapac
 
 	histRows, err := d.sql.Query(
 		`SELECT j.node_id, j.worker_type, j.task_diff_json, j.original_size_bytes, j.duration_ms,
-			CASE WHEN json_valid(m.ffprobe_json) THEN COALESCE(CAST(json_extract(m.ffprobe_json, '$.format.duration') AS REAL), 0.0) ELSE 0.0 END
+			COALESCE(m.duration_sec, 0.0)
 		 FROM jobs j
 		 LEFT JOIN media_files m ON m.id = j.file_id
 		 WHERE j.status = 'success' AND j.is_test = ? AND j.duration_ms > 0
@@ -439,7 +439,7 @@ func (d *DB) GetQueueETAWithNodesAndRunning(isTest bool, nodes []NodeWorkerCapac
 
 	qRows, err := d.sql.Query(
 		`SELECT j.worker_type, j.task_diff_json, j.original_size_bytes,
-			CASE WHEN json_valid(m.ffprobe_json) THEN COALESCE(CAST(json_extract(m.ffprobe_json, '$.format.duration') AS REAL), 0.0) ELSE 0.0 END
+			COALESCE(m.duration_sec, 0.0)
 		 FROM jobs j
 		 LEFT JOIN libraries l ON l.id = j.library_id
 		 LEFT JOIN media_files m ON m.id = j.file_id

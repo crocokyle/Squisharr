@@ -147,13 +147,13 @@ func ScanLibraryWithProgress(ctx context.Context, store *db.DB, lib db.Library, 
 			size := info.Size()
 			mtimeNS := info.ModTime().UnixNano()
 
-			existing, err := store.GetMediaFileByPath(path)
+			existing, hasFFprobe, err := store.GetMediaFileScanInfoByPath(path)
 			if err != nil && !errors.Is(err, sql.ErrNoRows) {
 				stats.Errors++
 				log.Printf("Library %q DB lookup error for %q: %v", lib.Name, path, err)
 				return nil
 			}
-			if existing != nil && existing.SizeBytes == size && existing.MtimeNS == mtimeNS && existing.FFprobeJSON != "" {
+			if existing != nil && existing.SizeBytes == size && existing.MtimeNS == mtimeNS && hasFFprobe {
 				if existing.LibraryID != lib.ID {
 					prevLib, lerr := store.GetLibrary(existing.LibraryID)
 					if lerr != nil || !libraryCoversPath(prevLib, existing.Path) {

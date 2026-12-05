@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -91,6 +92,10 @@ CREATE TABLE IF NOT EXISTS media_files (
 	mtime_ns INTEGER NOT NULL,
 	content_hash TEXT NOT NULL DEFAULT '',
 	ffprobe_json TEXT NOT NULL DEFAULT '',
+	duration_sec REAL NOT NULL DEFAULT 0,
+	video_codec TEXT NOT NULL DEFAULT '',
+	video_width INTEGER NOT NULL DEFAULT 0,
+	video_height INTEGER NOT NULL DEFAULT 0,
 	status TEXT NOT NULL DEFAULT 'pending',
 	ignored_profile_version INTEGER NOT NULL DEFAULT 0,
 	ignored_size_bytes INTEGER NOT NULL DEFAULT 0,
@@ -177,10 +182,19 @@ CREATE TABLE IF NOT EXISTS remote_nodes (
 	_, _ = d.sql.Exec(`ALTER TABLE remote_nodes ADD COLUMN allow_gpu_for_cpu INTEGER NOT NULL DEFAULT 0;`)
 	_, _ = d.sql.Exec(`ALTER TABLE remote_nodes ADD COLUMN auto_workers INTEGER NOT NULL DEFAULT 1;`)
 	_, _ = d.sql.Exec(`ALTER TABLE libraries ADD COLUMN thorough_health_check INTEGER NOT NULL DEFAULT 0;`)
+	_, _ = d.sql.Exec(`ALTER TABLE media_files ADD COLUMN duration_sec REAL NOT NULL DEFAULT 0;`)
+	_, _ = d.sql.Exec(`ALTER TABLE media_files ADD COLUMN video_codec TEXT NOT NULL DEFAULT '';`)
+	_, _ = d.sql.Exec(`ALTER TABLE media_files ADD COLUMN video_width INTEGER NOT NULL DEFAULT 0;`)
+	_, _ = d.sql.Exec(`ALTER TABLE media_files ADD COLUMN video_height INTEGER NOT NULL DEFAULT 0;`)
 	_, _ = d.sql.Exec(`CREATE INDEX IF NOT EXISTS idx_media_files_content_hash ON media_files(library_id, content_hash);`)
 	_, _ = d.sql.Exec(`CREATE INDEX IF NOT EXISTS idx_media_files_lib_status ON media_files(library_id, status);`)
+	_, _ = d.sql.Exec(`CREATE INDEX IF NOT EXISTS idx_media_files_status ON media_files(status);`)
+	_, _ = d.sql.Exec(`CREATE INDEX IF NOT EXISTS idx_jobs_is_test_status ON jobs(is_test, status);`)
+	_, _ = d.sql.Exec(`CREATE INDEX IF NOT EXISTS idx_jobs_file_status_test ON jobs(file_id, status, is_test);`)
+	_, _ = d.sql.Exec(`CREATE INDEX IF NOT EXISTS idx_jobs_status_test_finished ON jobs(status, is_test, finished_at DESC);`)
 	_, _ = d.sql.Exec(`DELETE FROM jobs WHERE status = 'queued' AND is_test = 0 AND rowid NOT IN (SELECT MIN(rowid) FROM jobs WHERE status = 'queued' AND is_test = 0 GROUP BY file_id);`)
 	_, _ = d.sql.Exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_jobs_unique_active_file ON jobs(file_id) WHERE is_test = 0 AND status IN ('queued', 'running');`)
+	_ = d.backfillMediaFileMeta()
 	_ = d.PruneAllOutOfScopeFiles()
 	return nil
 }
@@ -528,6 +542,33 @@ func (d *DB) GetMediaFileByPath(path string) (*MediaFile, error) {
 	return scanMediaFileRow(row)
 }
 
+// GetMediaFileScanInfoByPath returns lightweight file metadata for directory scanning without loading ffprobe_json.
+func (d *DB) GetMediaFileScanInfoByPath(path string) (*MediaFile, bool, error) {
+	row := d.sql.QueryRow(
+		`SELECT id, library_id, path, size_bytes, mtime_ns, content_hash, (ffprobe_json != ''), status,
+			ignored_profile_version, ignored_size_bytes, ignored_mtime_ns,
+			last_checked_at, created_at, updated_at
+		FROM media_files WHERE path = ?`, path,
+	)
+	var mf MediaFile
+	var hasFFprobe bool
+	var status string
+	var lastChecked sql.NullTime
+	if err := row.Scan(
+		&mf.ID, &mf.LibraryID, &mf.Path, &mf.SizeBytes, &mf.MtimeNS, &mf.ContentHash, &hasFFprobe, &status,
+		&mf.IgnoredProfileVersion, &mf.IgnoredSizeBytes, &mf.IgnoredMtimeNS,
+		&lastChecked, &mf.CreatedAt, &mf.UpdatedAt,
+	); err != nil {
+		return nil, false, err
+	}
+	mf.Status = FileStatus(status)
+	if lastChecked.Valid {
+		t := lastChecked.Time
+		mf.LastCheckedAt = &t
+	}
+	return &mf, hasFFprobe, nil
+}
+
 // FindMediaFileByContentHash returns the most recently updated MediaFile matching libraryID and contentHash.
 func (d *DB) FindMediaFileByContentHash(libraryID int64, contentHash string) (*MediaFile, error) {
 	if contentHash == "" {
@@ -671,22 +712,27 @@ func (d *DB) UpsertMediaFile(f *MediaFile) error {
 	if f.Status == "" {
 		f.Status = FileStatusPending
 	}
+	durSec, vCodec, vW, vH := extractFFprobeSummary(f.FFprobeJSON)
 	res, err := d.sql.Exec(
-		`INSERT INTO media_files (library_id, path, size_bytes, mtime_ns, content_hash, ffprobe_json, status, ignored_profile_version, ignored_size_bytes, ignored_mtime_ns, last_checked_at, created_at, updated_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		`INSERT INTO media_files (library_id, path, size_bytes, mtime_ns, content_hash, ffprobe_json, duration_sec, video_codec, video_width, video_height, status, ignored_profile_version, ignored_size_bytes, ignored_mtime_ns, last_checked_at, created_at, updated_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		 ON CONFLICT(path) DO UPDATE SET
 		   library_id=excluded.library_id,
 		   size_bytes=excluded.size_bytes,
 		   mtime_ns=excluded.mtime_ns,
 		   content_hash=CASE WHEN excluded.content_hash != '' THEN excluded.content_hash ELSE media_files.content_hash END,
 		   ffprobe_json=CASE WHEN excluded.ffprobe_json != '' THEN excluded.ffprobe_json ELSE media_files.ffprobe_json END,
+		   duration_sec=CASE WHEN excluded.ffprobe_json != '' THEN excluded.duration_sec ELSE media_files.duration_sec END,
+		   video_codec=CASE WHEN excluded.ffprobe_json != '' THEN excluded.video_codec ELSE media_files.video_codec END,
+		   video_width=CASE WHEN excluded.ffprobe_json != '' THEN excluded.video_width ELSE media_files.video_width END,
+		   video_height=CASE WHEN excluded.ffprobe_json != '' THEN excluded.video_height ELSE media_files.video_height END,
 		   status=excluded.status,
 		   ignored_profile_version=CASE WHEN excluded.ignored_profile_version > 0 THEN excluded.ignored_profile_version ELSE media_files.ignored_profile_version END,
 		   ignored_size_bytes=CASE WHEN excluded.ignored_size_bytes > 0 THEN excluded.ignored_size_bytes ELSE media_files.ignored_size_bytes END,
 		   ignored_mtime_ns=CASE WHEN excluded.ignored_mtime_ns > 0 THEN excluded.ignored_mtime_ns ELSE media_files.ignored_mtime_ns END,
 		   last_checked_at=excluded.last_checked_at,
 		   updated_at=excluded.updated_at`,
-		f.LibraryID, f.Path, f.SizeBytes, f.MtimeNS, f.ContentHash, f.FFprobeJSON, string(f.Status), f.IgnoredProfileVersion, f.IgnoredSizeBytes, f.IgnoredMtimeNS, f.LastCheckedAt, now, now,
+		f.LibraryID, f.Path, f.SizeBytes, f.MtimeNS, f.ContentHash, f.FFprobeJSON, durSec, vCodec, vW, vH, string(f.Status), f.IgnoredProfileVersion, f.IgnoredSizeBytes, f.IgnoredMtimeNS, f.LastCheckedAt, now, now,
 	)
 	if err != nil {
 		return err
@@ -1103,7 +1149,8 @@ func (d *DB) ListEnrichedJobsByStatusFiltered(status JobStatus, isTest bool, lim
 		`SELECT j.id, j.file_id, j.library_id, j.is_test, j.node_id, j.worker_type, j.profile_version,
 			j.task_diff_json, j.ffmpeg_command, j.status, j.exit_code, j.error_summary,
 			j.original_size_bytes, j.output_size_bytes, j.verification_json, j.log_path, j.log_size_bytes,
-			j.queued_at, j.started_at, j.finished_at, j.duration_ms, j.priority, m.path, m.ffprobe_json, COALESCE(l.name, '')
+			j.queued_at, j.started_at, j.finished_at, j.duration_ms, j.priority, m.path,
+			COALESCE(m.video_codec, ''), COALESCE(m.video_width, 0), COALESCE(m.video_height, 0), COALESCE(l.name, '')
 		FROM jobs j
 		JOIN media_files m ON m.id = j.file_id
 		LEFT JOIN libraries l ON l.id = j.library_id
@@ -1124,12 +1171,14 @@ func (d *DB) ListEnrichedJobsByStatusFiltered(status JobStatus, isTest bool, lim
 		var workerType, st string
 		var exitCode, outSize sql.NullInt64
 		var startedAt, finishedAt sql.NullTime
-		var ffprobeJSON string
+		var vCodec string
+		var vW, vH int
 		if err := rows.Scan(
 			&ej.ID, &ej.FileID, &ej.LibraryID, &isTestInt, &ej.NodeID, &workerType, &ej.ProfileVersion,
 			&ej.TaskDiffJSON, &ej.FFmpegCommand, &st, &exitCode, &ej.ErrorSummary,
 			&ej.OriginalSizeBytes, &outSize, &ej.VerificationJSON, &ej.LogPath, &ej.LogSizeBytes,
-			&ej.QueuedAt, &startedAt, &finishedAt, &ej.DurationMS, &ej.Priority, &ej.FilePath, &ffprobeJSON, &ej.LibraryName,
+			&ej.QueuedAt, &startedAt, &finishedAt, &ej.DurationMS, &ej.Priority, &ej.FilePath,
+			&vCodec, &vW, &vH, &ej.LibraryName,
 		); err != nil {
 			return nil, err
 		}
@@ -1155,7 +1204,10 @@ func (d *DB) ListEnrichedJobsByStatusFiltered(status JobStatus, isTest bool, lim
 		if ej.Status == JobStatusFailed {
 			ej.FailureStatus = FriendlyFailureStatus(ej.ErrorSummary, ej.ExitCode)
 		}
-		populateEnrichedVideoMeta(&ej, ffprobeJSON)
+		ej.VideoCodec = vCodec
+		if vW > 0 && vH > 0 {
+			ej.Resolution = fmt.Sprintf("%dx%d", vW, vH)
+		}
 		out = append(out, ej)
 	}
 	return out, rows.Err()
@@ -1181,8 +1233,8 @@ func (d *DB) ListCompleteEntries(isTest bool, limit int, search string) ([]Enric
 	args = append(args, limit)
 
 	rows, err := d.sql.Query(
-		`SELECT m.id, m.library_id, m.path, m.size_bytes, m.ffprobe_json, m.ignored_profile_version,
-			m.last_checked_at, m.updated_at, COALESCE(l.name, '')
+		`SELECT m.id, m.library_id, m.path, m.size_bytes, COALESCE(m.video_codec, ''), COALESCE(m.video_width, 0), COALESCE(m.video_height, 0),
+			m.ignored_profile_version, m.last_checked_at, m.updated_at, COALESCE(l.name, '')
 		FROM media_files m
 		LEFT JOIN libraries l ON l.id = m.library_id
 		`+where+`
@@ -1197,11 +1249,11 @@ func (d *DB) ListCompleteEntries(isTest bool, limit int, search string) ([]Enric
 
 	for rows.Next() {
 		var fileID, libID, sizeBytes int64
-		var profVer int
-		var path, ffprobeJSON, libName string
+		var profVer, vW, vH int
+		var path, vCodec, libName string
 		var lastChecked sql.NullTime
 		var updatedAt time.Time
-		if err := rows.Scan(&fileID, &libID, &path, &sizeBytes, &ffprobeJSON, &profVer, &lastChecked, &updatedAt, &libName); err != nil {
+		if err := rows.Scan(&fileID, &libID, &path, &sizeBytes, &vCodec, &vW, &vH, &profVer, &lastChecked, &updatedAt, &libName); err != nil {
 			return nil, err
 		}
 		ts := updatedAt
@@ -1226,8 +1278,11 @@ func (d *DB) ListCompleteEntries(isTest bool, limit int, search string) ([]Enric
 			},
 			FilePath:    path,
 			LibraryName: libName,
+			VideoCodec:  vCodec,
 		}
-		populateEnrichedVideoMeta(&ej, ffprobeJSON)
+		if vW > 0 && vH > 0 {
+			ej.Resolution = fmt.Sprintf("%dx%d", vW, vH)
+		}
 		out = append(out, ej)
 	}
 	if err := rows.Err(); err != nil {
@@ -1250,11 +1305,14 @@ func (d *DB) ListCompleteEntries(isTest bool, limit int, search string) ([]Enric
 	return out, nil
 }
 
-func populateEnrichedVideoMeta(ej *EnrichedJob, ffprobeJSON string) {
+func extractFFprobeSummary(ffprobeJSON string) (durationSec float64, videoCodec string, width, height int) {
 	if ffprobeJSON == "" {
-		return
+		return 0, "", 0, 0
 	}
 	var probe struct {
+		Format struct {
+			Duration string `json:"duration"`
+		} `json:"format"`
 		Streams []struct {
 			CodecType string `json:"codec_type"`
 			CodecName string `json:"codec_name"`
@@ -1262,17 +1320,70 @@ func populateEnrichedVideoMeta(ej *EnrichedJob, ffprobeJSON string) {
 			Height    int    `json:"height"`
 		} `json:"streams"`
 	}
-	if json.Unmarshal([]byte(ffprobeJSON), &probe) == nil {
-		for _, s := range probe.Streams {
-			if s.CodecType == "video" {
-				ej.VideoCodec = s.CodecName
-				if s.Width > 0 && s.Height > 0 {
-					ej.Resolution = fmt.Sprintf("%dx%d", s.Width, s.Height)
-				}
-				break
-			}
+	if json.Unmarshal([]byte(ffprobeJSON), &probe) != nil {
+		return 0, "", 0, 0
+	}
+	if probe.Format.Duration != "" {
+		if d, err := strconv.ParseFloat(probe.Format.Duration, 64); err == nil && d > 0 {
+			durationSec = d
 		}
 	}
+	for _, s := range probe.Streams {
+		if s.CodecType == "video" {
+			videoCodec = s.CodecName
+			width = s.Width
+			height = s.Height
+			break
+		}
+	}
+	return durationSec, videoCodec, width, height
+}
+
+func (d *DB) backfillMediaFileMeta() error {
+	rows, err := d.sql.Query(
+		`SELECT id, ffprobe_json FROM media_files
+		 WHERE ffprobe_json != '' AND duration_sec = 0 AND video_codec = '' AND video_width = 0`,
+	)
+	if err != nil {
+		return err
+	}
+	type metaRow struct {
+		id     int64
+		dur    float64
+		codec  string
+		width  int
+		height int
+	}
+	var updates []metaRow
+	for rows.Next() {
+		var id int64
+		var raw string
+		if err := rows.Scan(&id, &raw); err != nil {
+			continue
+		}
+		dur, codec, w, h := extractFFprobeSummary(raw)
+		if dur > 0 || codec != "" || w > 0 || h > 0 {
+			updates = append(updates, metaRow{id: id, dur: dur, codec: codec, width: w, height: h})
+		}
+	}
+	_ = rows.Close()
+	if len(updates) == 0 {
+		return nil
+	}
+	tx, err := d.sql.Begin()
+	if err != nil {
+		return err
+	}
+	stmt, err := tx.Prepare(`UPDATE media_files SET duration_sec = ?, video_codec = ?, video_width = ?, video_height = ? WHERE id = ?`)
+	if err != nil {
+		_ = tx.Rollback()
+		return err
+	}
+	for _, u := range updates {
+		_, _ = stmt.Exec(u.dur, u.codec, u.width, u.height, u.id)
+	}
+	_ = stmt.Close()
+	return tx.Commit()
 }
 
 // BumpJobsPriority raises the priority of the given queued jobs above all existing queued jobs,
