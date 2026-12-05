@@ -786,7 +786,7 @@ export function JobTable({ tab, mode = 'live', refreshKey = 0, nodeFilter = 'all
                     : '—'}
                 </td>
               )}
-              {tab === 'success' && (
+              {(tab === 'success' || tab === 'failures') && (
                 <td className="whitespace-nowrap px-4 py-3 text-xs text-neutral-400">
                   {new Date(job.finished_at || job.queued_at).toLocaleString()}
                 </td>
