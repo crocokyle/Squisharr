@@ -262,10 +262,9 @@ export function Dashboard({ mode = 'live', refreshKey = 0, onStats, onNodesChang
                           title="Automatic worker scaling enabled (configured counts act as maximum caps)"
                           className="inline-flex items-center rounded bg-sky-500/15 px-1.5 py-0.5 text-[10px] font-medium text-sky-300"
                         >
-                          Auto
+                          Auto Scaling
                         </span>
                       )}
-                      <span>· {node.paused ? 'Paused' : 'Running'}</span>
                     </div>
                   </div>
                 </div>
