@@ -69,26 +69,34 @@ func Compile(
 	// Stream mapping
 	args = append(args, "-map", "0:v:0?")
 
+	var mappedAudio []scanner.ProbeStream
 	if audioTask != nil {
 		for _, idx := range audioTask.KeepIndices {
 			args = append(args, "-map", fmt.Sprintf("0:%d", idx))
+			if s, ok := findStreamByIndex(probe, idx); ok {
+				mappedAudio = append(mappedAudio, s)
+			}
 		}
 	} else {
 		args = append(args, "-map", "0:a?")
+		if probe != nil {
+			mappedAudio = probe.AudioStreams()
+		}
 	}
 
-	// Subtitles: handle strip_all, keep_langs, and MP4 incompatibility (e.g. PGS/VobSub)
+	// Subtitles: handle strip_all, keep_langs, and container/text-encoder incompatibility (e.g. PGS/VobSub/DVB).
 	dropAllSubs := subTask != nil && subTask.StripAll
+	targetSubText := ext == "mp4" || ext == "m4v" || (subTask != nil && subTask.TargetFormat != "" && subTask.TargetFormat != "copy")
 	if !dropAllSubs {
 		if subTask != nil && len(subTask.KeepIndices) > 0 {
 			for _, idx := range subTask.KeepIndices {
-				if isSubtitleCompatible(probe, idx, ext) {
+				if isSubtitleCompatible(probe, idx, targetSubText) {
 					args = append(args, "-map", fmt.Sprintf("0:%d", idx))
 				}
 			}
-		} else if ext == "mp4" || ext == "m4v" || hasIncompatibleSubtitles(probe, ext) {
+		} else if targetSubText || hasIncompatibleSubtitles(probe, targetSubText) {
 			for _, s := range probe.SubtitleStreams() {
-				if isSubtitleCompatible(probe, s.Index, ext) {
+				if isSubtitleCompatible(probe, s.Index, targetSubText) {
 					args = append(args, "-map", fmt.Sprintf("0:%d", s.Index))
 				}
 			}
@@ -125,8 +133,23 @@ func Compile(
 	// Audio encoding
 	if audioTask != nil && audioTask.TargetCodec != "" && audioTask.TargetCodec != "copy" {
 		args = append(args, "-c:a", audioTask.TargetCodec)
-		if audioTask.MaxChannels > 0 {
-			args = append(args, "-ac", fmt.Sprintf("%d", audioTask.MaxChannels))
+		maxCh := audioTask.MaxChannels
+		codecLower := strings.ToLower(audioTask.TargetCodec)
+		// FFmpeg's ac3/eac3 encoders only support up to 6 channels (5.1).
+		if (codecLower == "ac3" || codecLower == "eac3") && (maxCh == 0 || maxCh > 6) {
+			maxCh = 6
+		}
+		if maxCh > 0 {
+			if len(mappedAudio) > 0 {
+				// Downmix only streams that exceed maxCh so 2.0 stereo tracks are never upmixed.
+				for outIdx, s := range mappedAudio {
+					if s.Channels > maxCh {
+						args = append(args, fmt.Sprintf("-ac:a:%d", outIdx), fmt.Sprintf("%d", maxCh))
+					}
+				}
+			} else {
+				args = append(args, "-ac", fmt.Sprintf("%d", maxCh))
+			}
 		}
 	} else {
 		args = append(args, "-c:a", "copy")
@@ -178,7 +201,19 @@ func hasSubtitleCodec(probe *scanner.ProbeResult, codec string) bool {
 	return false
 }
 
-func isSubtitleCompatible(probe *scanner.ProbeResult, streamIdx int, ext string) bool {
+func findStreamByIndex(probe *scanner.ProbeResult, idx int) (scanner.ProbeStream, bool) {
+	if probe == nil {
+		return scanner.ProbeStream{}, false
+	}
+	for _, s := range probe.Streams {
+		if s.Index == idx {
+			return s, true
+		}
+	}
+	return scanner.ProbeStream{}, false
+}
+
+func isSubtitleCompatible(probe *scanner.ProbeResult, streamIdx int, targetText bool) bool {
 	if probe == nil {
 		return true
 	}
@@ -188,7 +223,7 @@ func isSubtitleCompatible(probe *scanner.ProbeResult, streamIdx int, ext string)
 			if c == "" || c == "none" {
 				return false
 			}
-			if (ext == "mp4" || ext == "m4v") && (c == "hdmv_pgs_subtitle" || c == "dvd_subtitle") {
+			if targetText && (c == "hdmv_pgs_subtitle" || c == "dvd_subtitle" || c == "dvb_subtitle") {
 				return false
 			}
 		}
@@ -196,12 +231,12 @@ func isSubtitleCompatible(probe *scanner.ProbeResult, streamIdx int, ext string)
 	return true
 }
 
-func hasIncompatibleSubtitles(probe *scanner.ProbeResult, ext string) bool {
+func hasIncompatibleSubtitles(probe *scanner.ProbeResult, targetText bool) bool {
 	if probe == nil {
 		return false
 	}
 	for _, s := range probe.SubtitleStreams() {
-		if !isSubtitleCompatible(probe, s.Index, ext) {
+		if !isSubtitleCompatible(probe, s.Index, targetText) {
 			return true
 		}
 	}

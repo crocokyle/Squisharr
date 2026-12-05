@@ -134,3 +134,55 @@ func TestCompileSkipsUnsupportedSubtitleStreamWhenSubKeepAll(t *testing.T) {
 		t.Fatalf("expected stream 0:1 mapped and unsupported stream 0:2 skipped: %v", cmd.Args)
 	}
 }
+
+func TestCompileHybridFallbackOnYUV444(t *testing.T) {
+	tenBit := true
+	spec := profile.TargetProfileSpec{
+		Container: profile.ContainerSpec{Mode: profile.ModeAnyOf, Target: "mkv"},
+		Video:     profile.VideoSpec{Mode: profile.ModeAnyOf, Codecs: []string{"h264"}, Advanced: profile.VideoAdvanced{TenBit: &tenBit}},
+	}
+	probe := &scanner.ProbeResult{
+		Streams: []scanner.ProbeStream{
+			{Index: 0, CodecType: "video", CodecName: "hevc", Height: 1080, PixFmt: "yuv444p10le"},
+		},
+	}
+	diff := profile.Evaluate(spec, probe, "/media/dracula.mkv")
+	cmd := Compile(diff, spec, probe, NVENCProvider{}, "/media/dracula.mkv", "/cache/dracula.tmp.mkv")
+	if cmd.PipelineMode != "hybrid" {
+		t.Fatalf("expected hybrid pipeline for yuv444p10le, got %s", cmd.PipelineMode)
+	}
+	if slices.Contains(cmd.Args, "-hwaccel_output_format") {
+		t.Fatalf("did not expect -hwaccel_output_format cuda for yuv444p10le: %v", cmd.Args)
+	}
+}
+
+func TestCompilePerStreamAudioDownmixAndAC3CapAndDVBSubtitle(t *testing.T) {
+	spec := profile.TargetProfileSpec{
+		Container: profile.ContainerSpec{Mode: profile.ModeAnyOf, Target: "mp4"},
+		Audio:     profile.AudioSpec{KeepLanguages: []string{"eng"}, Codec: "ac3"},
+	}
+	probe := &scanner.ProbeResult{
+		Streams: []scanner.ProbeStream{
+			{Index: 0, CodecType: "video", CodecName: "hevc", Height: 1080, PixFmt: "yuv420p"},
+			{Index: 1, CodecType: "audio", CodecName: "truehd", Channels: 8, Tags: map[string]string{"language": "eng"}},
+			{Index: 2, CodecType: "audio", CodecName: "aac", Channels: 2, Tags: map[string]string{"language": "eng"}},
+			{Index: 3, CodecType: "subtitle", CodecName: "dvb_subtitle"},
+			{Index: 4, CodecType: "subtitle", CodecName: "subrip"},
+		},
+	}
+	diff := profile.Evaluate(spec, probe, "/media/movie.mkv")
+	cmd := Compile(diff, spec, probe, NVENCProvider{}, "/media/movie.mkv", "/cache/movie.tmp.mp4")
+	joined := strings.Join(cmd.Args, " ")
+
+	// 8ch stream (output index 0) must be downmixed to 6ch for ac3, while 2ch stream (index 1) must NOT be upmixed.
+	if !strings.Contains(joined, "-ac:a:0 6") {
+		t.Fatalf("expected -ac:a:0 6 for 8ch audio targeting ac3: %s", joined)
+	}
+	if strings.Contains(joined, "-ac:a:1") || strings.Contains(joined, " -ac ") {
+		t.Fatalf("did not expect stereo stream 1 to be upmixed or global -ac used: %s", joined)
+	}
+	// Bitmap dvb_subtitle (0:3) must be dropped for mp4 mov_text while subrip (0:4) is kept.
+	if slices.Contains(cmd.Args, "0:3") || !slices.Contains(cmd.Args, "0:4") {
+		t.Fatalf("expected dvb_subtitle 0:3 dropped and subrip 0:4 kept: %v", cmd.Args)
+	}
+}

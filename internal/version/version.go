@@ -3,7 +3,7 @@ package version
 // Version is the semantic version shared by the Squisharr server and squisharr-node.
 // Override at build time with:
 // -ldflags="-X github.com/crocokyle/Squisharr/internal/version.Version=x.y.z"
-var Version = "0.4.48"
+var Version = "0.4.49"
 
 // IsCompatible reports whether a remote node reporting nodeVersion is compatible with this server.
 func IsCompatible(nodeVersion string) bool {
