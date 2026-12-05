@@ -1367,3 +1367,45 @@ func TestFetchLatestPublishedVersionFollowsPagination(t *testing.T) {
 		t.Fatalf("expected 0.4.52 from page 2, got %q", got)
 	}
 }
+
+func TestNodeUploadBinaryEndpoint(t *testing.T) {
+	t.Setenv("SQUISHARR_DISABLE_UPDATE_CHECK", "1")
+	cacheDir := t.TempDir()
+	cfg := config.Config{
+		ConfigDir: t.TempDir(),
+		CacheDir:  cacheDir,
+	}
+	store, err := db.Open(filepath.Join(cfg.ConfigDir, "test.db"))
+	if err != nil {
+		t.Fatalf("db.Open: %v", err)
+	}
+	defer store.Close()
+
+	logStore, _ := logs.NewStore(t.TempDir())
+	sched := scheduler.New(store, logStore, cfg, compiler.CPUProvider{}, "ffmpeg", "ffprobe")
+	srv := New(cfg, store, logStore, sched, compiler.CPUProvider{})
+	hub := nodegrpc.NewHub(cacheDir, nil)
+	srv.hub = hub
+
+	tok, err := hub.IssueStreamToken("job-bin-1", "/media/in.mkv", time.Hour)
+	if err != nil {
+		t.Fatalf("IssueStreamToken: %v", err)
+	}
+
+	payload := []byte{0x1a, 0x45, 0xdf, 0xa3, 0x00, 0x01, 0x02, 0x03}
+	badRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(badRec, httptest.NewRequest(http.MethodPost, "/api/node-upload/job-bin-1?token=wrong", bytes.NewReader(payload)))
+	if badRec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for invalid token, got %d", badRec.Code)
+	}
+
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/node-upload/job-bin-1?token="+tok, bytes.NewReader(payload)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 for valid upload, got %d: %s", rec.Code, rec.Body.String())
+	}
+	got, err := os.ReadFile(filepath.Join(cacheDir, "job-bin-1.remote.out"))
+	if err != nil || !bytes.Equal(got, payload) {
+		t.Fatalf("expected exact binary payload on disk, got %x err=%v", got, err)
+	}
+}

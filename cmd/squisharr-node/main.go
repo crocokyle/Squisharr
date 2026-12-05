@@ -649,8 +649,7 @@ func runRemoteJob(jobCtx, rootCtx context.Context, jobCancel context.CancelFunc,
 		Stage:   "Sending to server",
 		LogText: logBuf.String(),
 	}, &upProgResp)
-	fmt.Fprintf(&logBuf, "[orchestration] streaming output via gRPC back to server\n")
-	if err := sendFileToServer(ctx, conn, job.JobID, tempOut, func(sent, total int64, rate float64) {
+	progressFn := func(sent, total int64, rate float64) {
 		if total <= 0 {
 			return
 		}
@@ -668,9 +667,20 @@ func runRemoteJob(jobCtx, rootCtx context.Context, jobCancel context.CancelFunc,
 			Stage:   "Sending to server",
 			LogText: logBuf.String(),
 		}, &r)
-	}); err != nil {
-		log.Printf("Job %s upload failed: %v", job.JobID, err)
-		reportCompletion(ctx, conn, nodeID, job.JobID, -1, fmt.Sprintf("gRPC upload failed: %v", err), logBuf.String(), time.Since(start))
+	}
+	var upErr error
+	if job.HTTPPort > 0 && job.StreamPath != "" {
+		uploadPath := strings.Replace(job.StreamPath, "/api/node-stream/", "/api/node-upload/", 1)
+		uploadURL := buildHTTPStreamURL(serverAddr, uploadPath, job.HTTPPort)
+		fmt.Fprintf(&logBuf, "[orchestration] streaming output via HTTP binary upload: %s\n", uploadURL)
+		upErr = sendFileHTTP(ctx, uploadURL, tempOut, progressFn)
+	} else {
+		fmt.Fprintf(&logBuf, "[orchestration] streaming output via gRPC back to server\n")
+		upErr = sendFileToServer(ctx, conn, job.JobID, tempOut, progressFn)
+	}
+	if upErr != nil {
+		log.Printf("Job %s upload failed: %v", job.JobID, upErr)
+		reportCompletion(ctx, conn, nodeID, job.JobID, -1, fmt.Sprintf("upload failed: %v", upErr), logBuf.String(), time.Since(start))
 		return
 	}
 	log.Printf("Completed job %s in %s", job.JobID, time.Since(start).Round(time.Millisecond))
@@ -754,6 +764,76 @@ func receiveFileFromServer(ctx context.Context, conn *grpc.ClientConn, jobID, re
 			return 0, nil
 		}
 	}
+}
+
+type httpProgressReader struct {
+	r          io.Reader
+	total      int64
+	sent       int64
+	started    time.Time
+	lastReport time.Time
+	onProgress func(sent, total int64, rate float64)
+}
+
+func (pr *httpProgressReader) Read(p []byte) (int, error) {
+	n, err := pr.r.Read(p)
+	if n > 0 {
+		pr.sent += int64(n)
+		if pr.onProgress != nil && time.Since(pr.lastReport) >= 500*time.Millisecond {
+			elapsed := time.Since(pr.started).Seconds()
+			var rate float64
+			if elapsed > 0 {
+				rate = float64(pr.sent) / elapsed
+			}
+			pr.onProgress(pr.sent, pr.total, rate)
+			pr.lastReport = time.Now()
+		}
+	}
+	return n, err
+}
+
+func sendFileHTTP(ctx context.Context, uploadURL, localSrc string, onProgress func(sent, total int64, rate float64)) error {
+	f, err := os.Open(localSrc)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	now := time.Now()
+	pr := &httpProgressReader{
+		r:          f,
+		total:      st.Size(),
+		started:    now,
+		lastReport: now,
+		onProgress: onProgress,
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, uploadURL, pr)
+	if err != nil {
+		return err
+	}
+	req.ContentLength = st.Size()
+	req.Header.Set("Content-Type", "application/octet-stream")
+	resp, err := (&http.Client{}).Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		return fmt.Errorf("HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+	}
+	if onProgress != nil {
+		elapsed := time.Since(now).Seconds()
+		var rate float64
+		if elapsed > 0 {
+			rate = float64(st.Size()) / elapsed
+		}
+		onProgress(st.Size(), st.Size(), rate)
+	}
+	return nil
 }
 
 func sendFileToServer(ctx context.Context, conn *grpc.ClientConn, jobID, localSrc string, onProgress func(sent, total int64, rate float64)) error {

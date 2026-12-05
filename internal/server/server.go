@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log"
 	"math"
 	"net/http"
@@ -285,6 +286,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/auth/login", s.handleAuthLogin)
 	mux.HandleFunc("POST /api/auth/logout", s.handleAuthLogout)
 	mux.HandleFunc("GET /api/node-stream/{jobID}", s.handleNodeStream)
+	mux.HandleFunc("POST /api/node-upload/{jobID}", s.handleNodeUpload)
 	mux.HandleFunc("GET /api/node-update/{filename}", s.handleNodeUpdateDownload)
 
 	// Protected API routes
@@ -2151,6 +2153,44 @@ func (s *Server) handleNodeStream(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	http.ServeContent(w, r, filepath.Base(filePath), st.ModTime(), f)
+}
+
+func (s *Server) handleNodeUpload(w http.ResponseWriter, r *http.Request) {
+	if s.hub == nil {
+		http.Error(w, "node hub unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	jobID := r.PathValue("jobID")
+	token := r.URL.Query().Get("token")
+	if _, ok := s.hub.ValidateStreamToken(jobID, token); !ok {
+		http.Error(w, "invalid or expired upload token", http.StatusUnauthorized)
+		return
+	}
+	cacheDir := s.hub.CacheDir()
+	if cacheDir == "" {
+		http.Error(w, "server cache directory unavailable", http.StatusInternalServerError)
+		return
+	}
+	_ = os.MkdirAll(cacheDir, 0o755)
+	dst := filepath.Join(cacheDir, fmt.Sprintf("%s.remote.out", jobID))
+	outFile, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+	if err != nil {
+		http.Error(w, "failed to open output file", http.StatusInternalServerError)
+		return
+	}
+	buf := make([]byte, 256*1024)
+	if _, err := io.CopyBuffer(outFile, r.Body, buf); err != nil {
+		_ = outFile.Close()
+		_ = os.Remove(dst)
+		http.Error(w, "upload stream failed", http.StatusBadRequest)
+		return
+	}
+	if err := outFile.Close(); err != nil {
+		_ = os.Remove(dst)
+		http.Error(w, "failed to finalize output file", http.StatusInternalServerError)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
 
 func (s *Server) handleRenameNode(w http.ResponseWriter, r *http.Request) {

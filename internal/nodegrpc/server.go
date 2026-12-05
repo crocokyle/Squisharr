@@ -176,6 +176,13 @@ func NewHub(cacheDir string, onNodeTimeout func(nodeID string)) *Hub {
 	}
 }
 
+// CacheDir returns the server-side cache directory used for remote node outputs.
+func (h *Hub) CacheDir() string {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	return h.cacheDir
+}
+
 // SetHTTPPort configures the server's HTTP port advertised to remote nodes for Range streaming.
 func (h *Hub) SetHTTPPort(port int) {
 	h.mu.Lock()
