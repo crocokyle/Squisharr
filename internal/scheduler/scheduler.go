@@ -849,6 +849,7 @@ type slotPool struct {
 	activeCounts      map[db.WorkerType]int
 	inFlight          map[string]bool
 	pendingDeliveries int
+	deliverySem       chan struct{} // 1 dedicated reserved I/O delivery worker, uncounted in configured IO workers
 }
 
 func newSlotPool() *slotPool {
@@ -858,7 +859,8 @@ func newSlotPool() *slotPool {
 			db.WorkerCPU: 0,
 			db.WorkerIO:  0,
 		},
-		inFlight: make(map[string]bool),
+		inFlight:    make(map[string]bool),
+		deliverySem: make(chan struct{}, 1),
 	}
 }
 
@@ -872,12 +874,8 @@ func (p *slotPool) tryAcquire(jobID string, slotType db.WorkerType, limits Worke
 	if ioCap < 1 {
 		ioCap = 1
 	}
-	// Backpressure: pause new GPU/CPU dispatches if too many finished outputs await I/O delivery.
+	// Backpressure: pause new GPU/CPU dispatches if too many finished outputs await delivery.
 	if slotType != db.WorkerIO && p.pendingDeliveries >= max(2, ioCap*2) {
-		return false
-	}
-	// Prioritize pending I/O deliveries over starting new I/O remux jobs.
-	if slotType == db.WorkerIO && p.pendingDeliveries > 0 {
 		return false
 	}
 	limit := limits.IO
@@ -904,28 +902,26 @@ func (p *slotPool) handoffToIO(ctx context.Context, jobID string, fromSlot db.Wo
 	p.pendingDeliveries++
 	p.mu.Unlock()
 
-	for {
+	select {
+	case p.deliverySem <- struct{}{}:
+		return "", true
+	case <-ctx.Done():
 		p.mu.Lock()
-		ioLimit := getLimits().IO
-		if ioLimit < 1 {
-			ioLimit = 1
-		}
-		if p.activeCounts[db.WorkerIO] < ioLimit {
-			p.activeCounts[db.WorkerIO]++
-			p.mu.Unlock()
-			return db.WorkerIO, true
+		if p.pendingDeliveries > 0 {
+			p.pendingDeliveries--
 		}
 		p.mu.Unlock()
-
-		select {
-		case <-ctx.Done():
-			return "", true
-		case <-time.After(100 * time.Millisecond):
-		}
+		return "", false
 	}
 }
 
 func (p *slotPool) release(jobID string, heldSlot db.WorkerType, wasDelivery bool) {
+	if wasDelivery {
+		select {
+		case <-p.deliverySem:
+		default:
+		}
+	}
 	p.mu.Lock()
 	if heldSlot != "" && p.activeCounts[heldSlot] > 0 {
 		p.activeCounts[heldSlot]--

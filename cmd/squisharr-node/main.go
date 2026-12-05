@@ -145,6 +145,10 @@ func main() {
 	pollTicker := time.NewTicker(2 * time.Second)
 	defer pollTicker.Stop()
 
+	// 1 dedicated reserved delivery I/O worker per node (uncounted in configured workers.IO)
+	// so finished GPU/CPU transcodes never starve behind queued I/O jobs.
+	deliverySem := make(chan struct{}, 1)
+
 	go runBrowseStreamLoop(ctx, conn, nodeID)
 
 	for {
@@ -263,11 +267,19 @@ func main() {
 				go func(job nodegrpc.ClaimJobResponse, workerType string, jCtx context.Context, jCancel context.CancelFunc) {
 					var slotMu sync.Mutex
 					heldType := workerType
+					heldDelivery := false
 					defer func() {
 						jCancel()
 						slotMu.Lock()
 						ht := heldType
+						hd := heldDelivery
 						slotMu.Unlock()
+						if hd {
+							select {
+							case <-deliverySem:
+							default:
+							}
+						}
 						activeMu.Lock()
 						delete(activeJobIDs, job.JobID)
 						delete(jobCancels, job.JobID)
@@ -281,7 +293,7 @@ func main() {
 							return
 						}
 						// Release GPU/CPU slot immediately so another transcode can start,
-						// then acquire an I/O slot for uploading the finished file to the server.
+						// then acquire this node's reserved delivery I/O worker to upload the output.
 						activeMu.Lock()
 						if activeByType[workerType] > 0 {
 							activeByType[workerType]--
@@ -298,28 +310,18 @@ func main() {
 							Stage:  "Waiting for I/O",
 						}, &progResp)
 
-						for {
+						select {
+						case deliverySem <- struct{}{}:
+							slotMu.Lock()
+							heldDelivery = true
+							slotMu.Unlock()
 							activeMu.Lock()
-							ioLimit := workers.IO
-							if ioLimit < 1 {
-								ioLimit = 1
-							}
-							if activeByType["io"] < ioLimit {
-								activeByType["io"]++
-								activeJobIDs[job.JobID] = "io"
-								activeMu.Unlock()
-								slotMu.Lock()
-								heldType = "io"
-								slotMu.Unlock()
-								return
-							}
+							activeJobIDs[job.JobID] = "delivery"
 							activeMu.Unlock()
-
-							select {
-							case <-ctx.Done():
-								return
-							case <-time.After(100 * time.Millisecond):
-							}
+						case <-jCtx.Done():
+							return
+						case <-ctx.Done():
+							return
 						}
 					}
 					runRemoteJob(jCtx, ctx, jCancel, conn, serverAddr, nodeID, cacheDir, ffmpegPath, job, onTranscodeDone)

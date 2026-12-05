@@ -405,38 +405,61 @@ func TestSlotPoolHandoffPriorityAndBackpressure(t *testing.T) {
 	pool := newSlotPool()
 	limits := WorkerCounts{GPU: 1, CPU: 1, IO: 1}
 
+	// Fill the configured I/O worker pool with a queued I/O remux job.
+	if !pool.tryAcquire("io-remux-1", db.WorkerIO, limits) {
+		t.Fatal("expected io-remux-1 to acquire configured I/O slot")
+	}
 	if !pool.tryAcquire("gpu-1", db.WorkerGPU, limits) {
 		t.Fatal("expected gpu-1 to acquire GPU slot")
 	}
-	if pool.activeCounts[db.WorkerGPU] != 1 {
-		t.Fatalf("expected 1 active GPU, got %d", pool.activeCounts[db.WorkerGPU])
+	if pool.activeCounts[db.WorkerGPU] != 1 || pool.activeCounts[db.WorkerIO] != 1 {
+		t.Fatalf("expected 1 active GPU and 1 active IO, got %+v", pool.activeCounts)
 	}
 
-	// Handoff releases GPU immediately and acquires I/O slot.
-	held, delivery := pool.handoffToIO(context.Background(), "gpu-1", db.WorkerGPU, func() WorkerCounts { return limits })
-	if held != db.WorkerIO || !delivery {
-		t.Fatalf("expected handoff to WorkerIO delivery, got held=%s delivery=%v", held, delivery)
+	// Handoff releases GPU immediately and acquires the reserved delivery worker even though
+	// configured IO workers are full (1/1) — and does not count against activeCounts[WorkerIO].
+	held, delivery := pool.handoffToIO(context.Background(), "gpu-1", db.WorkerGPU, func() WorkerCounts { return WorkerCounts{GPU: 1, CPU: 1, IO: 0} })
+	if held != "" || !delivery {
+		t.Fatalf("expected handoff to reserved delivery worker (held=\"\", delivery=true), got held=%q delivery=%v", held, delivery)
 	}
 	if pool.activeCounts[db.WorkerGPU] != 0 || pool.activeCounts[db.WorkerIO] != 1 {
 		t.Fatalf("unexpected activeCounts after handoff: %+v", pool.activeCounts)
 	}
 
-	// New I/O remux should be deferred while a delivery is pending/active.
-	if pool.tryAcquire("io-remux", db.WorkerIO, WorkerCounts{GPU: 1, CPU: 1, IO: 2}) {
-		t.Fatal("expected new I/O remux to defer while I/O delivery is pending")
-	}
-
-	// GPU slot is free immediately for gpu-2 while gpu-1 is in I/O delivery.
+	// GPU slot is free immediately for gpu-2 while gpu-1 delivers on the reserved worker.
 	if !pool.tryAcquire("gpu-2", db.WorkerGPU, limits) {
-		t.Fatal("expected gpu-2 to acquire freed GPU slot while gpu-1 delivers on I/O")
+		t.Fatal("expected gpu-2 to acquire freed GPU slot while gpu-1 delivers on reserved worker")
 	}
 
-	// Release gpu-1 delivery and verify counts return to clean state.
-	pool.release("gpu-1", held, delivery)
-	if pool.activeCounts[db.WorkerIO] != 0 || pool.pendingDeliveries != 0 {
-		t.Fatalf("expected I/O and pendingDeliveries to be 0 after release, got io=%d pending=%d", pool.activeCounts[db.WorkerIO], pool.pendingDeliveries)
+	// Second concurrent handoff waits for the 1 reserved delivery worker until gpu-1 releases it.
+	done2 := make(chan bool, 1)
+	go func() {
+		h2, d2 := pool.handoffToIO(context.Background(), "gpu-2", db.WorkerGPU, func() WorkerCounts { return limits })
+		pool.release("gpu-2", h2, d2)
+		done2 <- d2
+	}()
+
+	select {
+	case <-done2:
+		t.Fatal("expected second delivery to wait while reserved delivery worker is held by gpu-1")
+	case <-time.After(30 * time.Millisecond):
 	}
-	pool.release("gpu-2", db.WorkerGPU, false)
+
+	// Release gpu-1 delivery: gpu-2 should acquire the reserved delivery worker and finish immediately.
+	pool.release("gpu-1", held, delivery)
+	select {
+	case d2 := <-done2:
+		if !d2 {
+			t.Fatal("expected gpu-2 to acquire reserved delivery worker")
+		}
+	case <-time.After(500 * time.Millisecond):
+		t.Fatal("timed out waiting for gpu-2 to acquire released reserved delivery worker")
+	}
+
+	pool.release("io-remux-1", db.WorkerIO, false)
+	if pool.activeCounts[db.WorkerIO] != 0 || pool.pendingDeliveries != 0 {
+		t.Fatalf("expected IO and pendingDeliveries to be 0 after release, got io=%d pending=%d", pool.activeCounts[db.WorkerIO], pool.pendingDeliveries)
+	}
 }
 
 func TestPrioritizeQueuedJobsComplementBottlenecks(t *testing.T) {
