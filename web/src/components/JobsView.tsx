@@ -216,7 +216,7 @@ export function JobTabsCard({
     <div className="rounded-xl border border-neutral-800/80 bg-neutral-950">
       <div className="grid grid-cols-1 items-center gap-2 border-b border-neutral-800/80 px-5 py-3 sm:grid-cols-[1fr_auto_1fr]">
         <div className="flex flex-wrap items-center gap-3">
-          {mode === 'live' && subTab === 'queue' && (
+          {mode === 'live' && (
             <>
               <div ref={iqTooltipRef} className="relative inline-flex items-center gap-1.5">
                 <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-neutral-300 select-none">
