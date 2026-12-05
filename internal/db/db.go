@@ -155,6 +155,7 @@ CREATE TABLE IF NOT EXISTS remote_nodes (
 	run_mode TEXT NOT NULL DEFAULT 'windowed',
 	allow_cpu_for_gpu INTEGER NOT NULL DEFAULT 0,
 	allow_gpu_for_cpu INTEGER NOT NULL DEFAULT 0,
+	auto_workers INTEGER NOT NULL DEFAULT 1,
 	last_heartbeat DATETIME NOT NULL
 );
 `
@@ -171,6 +172,7 @@ CREATE TABLE IF NOT EXISTS remote_nodes (
 	_, _ = d.sql.Exec(`ALTER TABLE remote_nodes ADD COLUMN run_mode TEXT NOT NULL DEFAULT 'windowed';`)
 	_, _ = d.sql.Exec(`ALTER TABLE remote_nodes ADD COLUMN allow_cpu_for_gpu INTEGER NOT NULL DEFAULT 0;`)
 	_, _ = d.sql.Exec(`ALTER TABLE remote_nodes ADD COLUMN allow_gpu_for_cpu INTEGER NOT NULL DEFAULT 0;`)
+	_, _ = d.sql.Exec(`ALTER TABLE remote_nodes ADD COLUMN auto_workers INTEGER NOT NULL DEFAULT 1;`)
 	_, _ = d.sql.Exec(`ALTER TABLE libraries ADD COLUMN thorough_health_check INTEGER NOT NULL DEFAULT 0;`)
 	_, _ = d.sql.Exec(`CREATE INDEX IF NOT EXISTS idx_media_files_content_hash ON media_files(library_id, content_hash);`)
 	_, _ = d.sql.Exec(`CREATE INDEX IF NOT EXISTS idx_media_files_lib_status ON media_files(library_id, status);`)

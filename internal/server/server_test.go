@@ -1200,3 +1200,74 @@ func TestDevExportLibrarySignaturesAndFailureLogs(t *testing.T) {
 		}
 	}
 }
+
+func TestAutoWorkersEndpointRespectsIntelligentQueuingLock(t *testing.T) {
+	t.Setenv("SQUISHARR_DISABLE_UPDATE_CHECK", "1")
+	cfg := config.Config{
+		ConfigDir: t.TempDir(),
+		CacheDir:  t.TempDir(),
+	}
+	store, err := db.Open(filepath.Join(cfg.ConfigDir, "test.db"))
+	if err != nil {
+		t.Fatalf("db.Open: %v", err)
+	}
+	defer store.Close()
+
+	logStore, _ := logs.NewStore(t.TempDir())
+	sched := scheduler.New(store, logStore, cfg, compiler.CPUProvider{}, "ffmpeg", "ffprobe")
+	hub := nodegrpc.NewHub(cfg.CacheDir, nil)
+	hub.SetStore(store)
+	_, _ = hub.RegisterNode(context.Background(), &nodegrpc.RegisterRequest{
+		NodeID:   "win-node",
+		Hostname: "Anuhea",
+		CPUCores: 16,
+		HasNVENC: true,
+		Version:  version.Version,
+	})
+
+	srv := New(cfg, store, logStore, sched, compiler.CPUProvider{}, hub)
+
+	// Intelligent queuing starts enabled: turning auto_workers off must return 409 Conflict.
+	reqLock := httptest.NewRequest(http.MethodPut, "/api/nodes/local/auto-workers", strings.NewReader(`{"auto_workers":false}`))
+	recLock := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(recLock, reqLock)
+	if recLock.Code != http.StatusConflict {
+		t.Fatalf("expected 409 Conflict while intelligent queuing enabled, got %d: %s", recLock.Code, recLock.Body.String())
+	}
+
+	// Disable intelligent queuing via API, then disabling auto_workers on local and remote succeeds.
+	reqIQ := httptest.NewRequest(http.MethodPost, "/api/workers/intelligent-queuing", strings.NewReader(`{"enabled":false}`))
+	recIQ := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(recIQ, reqIQ)
+	if recIQ.Code != http.StatusOK {
+		t.Fatalf("disable intelligent queuing status=%d: %s", recIQ.Code, recIQ.Body.String())
+	}
+
+	for _, id := range []string{"local", "win-node"} {
+		req := httptest.NewRequest(http.MethodPut, "/api/nodes/"+id+"/auto-workers", strings.NewReader(`{"auto_workers":false}`))
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("PUT /api/nodes/%s/auto-workers status=%d: %s", id, rec.Code, rec.Body.String())
+		}
+	}
+
+	// GET /api/nodes should report auto_workers=false and effective_auto_workers=false for both nodes.
+	recList := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(recList, httptest.NewRequest(http.MethodGet, "/api/nodes", nil))
+	if recList.Code != http.StatusOK {
+		t.Fatalf("GET /api/nodes status=%d", recList.Code)
+	}
+	var nodes []nodegrpc.RemoteNode
+	if err := json.Unmarshal(recList.Body.Bytes(), &nodes); err != nil {
+		t.Fatalf("unmarshal nodes: %v", err)
+	}
+	if len(nodes) != 2 {
+		t.Fatalf("expected 2 nodes, got %d", len(nodes))
+	}
+	for _, n := range nodes {
+		if n.AutoWorkers || n.EffectiveAutoWorkers {
+			t.Fatalf("expected auto_workers=false and effective_auto_workers=false on %s, got %+v", n.NodeID, n)
+		}
+	}
+}

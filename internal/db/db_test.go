@@ -737,3 +737,54 @@ func TestGetQueueETAWithNodesDurationAndRunning(t *testing.T) {
 		t.Fatalf("expected 75.0s ETA (15s running + 240s/4x = 60s), got %.4fs", etaSec)
 	}
 }
+
+func TestRemoteNodeAutoWorkersPersistence(t *testing.T) {
+	store, err := Open(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer store.Close()
+
+	now := time.Now().UTC()
+	if err := store.UpsertRemoteNode(RemoteNodeRecord{
+		NodeID:        "win-1",
+		Hostname:      "Anuhea",
+		CPUCores:      16,
+		HasNVENC:      true,
+		Paused:        false,
+		GPUWorkers:    3,
+		CPUWorkers:    2,
+		IOWorkers:     2,
+		AutoUpdate:    true,
+		AutoWorkers:   true,
+		LastHeartbeat: now,
+	}); err != nil {
+		t.Fatalf("UpsertRemoteNode: %v", err)
+	}
+
+	nodes, err := store.ListRemoteNodes()
+	if err != nil || len(nodes) != 1 || !nodes[0].AutoWorkers {
+		t.Fatalf("expected AutoWorkers=true on initial upsert, got %+v err=%v", nodes, err)
+	}
+
+	if err := store.UpdateRemoteNodeAutoWorkers("win-1", false); err != nil {
+		t.Fatalf("UpdateRemoteNodeAutoWorkers: %v", err)
+	}
+
+	// Re-upserting on reconnect must preserve auto_workers=false.
+	if err := store.UpsertRemoteNode(RemoteNodeRecord{
+		NodeID:        "win-1",
+		Hostname:      "Anuhea",
+		CPUCores:      16,
+		HasNVENC:      true,
+		AutoWorkers:   true,
+		LastHeartbeat: now.Add(time.Minute),
+	}); err != nil {
+		t.Fatalf("re-upsert: %v", err)
+	}
+
+	nodes, err = store.ListRemoteNodes()
+	if err != nil || len(nodes) != 1 || nodes[0].AutoWorkers {
+		t.Fatalf("expected AutoWorkers=false to persist across reconnect, got %+v err=%v", nodes, err)
+	}
+}

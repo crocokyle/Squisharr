@@ -6,6 +6,7 @@ import { FileBrowserModal } from './FileBrowserModal';
 interface NodeSettingsModalProps {
   node: RemoteNode | null;
   inline?: boolean;
+  intelligentQueuing?: boolean;
   onClose: () => void;
   onSaved: (updated: RemoteNode) => void;
   onDeleted: (nodeId: string) => void;
@@ -15,6 +16,7 @@ interface NodeSettingsModalProps {
 export function NodeSettingsModal({
   node,
   inline = false,
+  intelligentQueuing: intelligentQueuingProp,
   onClose,
   onSaved,
   onDeleted,
@@ -28,6 +30,8 @@ export function NodeSettingsModal({
   const [runModeDraft, setRunModeDraft] = useState<'windowed' | 'tray'>('windowed');
   const [allowCPUForGPUDraft, setAllowCPUForGPUDraft] = useState(false);
   const [allowGPUForCPUDraft, setAllowGPUForCPUDraft] = useState(false);
+  const [autoWorkersDraft, setAutoWorkersDraft] = useState(true);
+  const [iqFetched, setIqFetched] = useState(false);
   const [browsingCache, setBrowsingCache] = useState(false);
   const [settingsErr, setSettingsErr] = useState('');
   const [pushingUpdate, setPushingUpdate] = useState(false);
@@ -44,6 +48,10 @@ export function NodeSettingsModal({
     setRunModeDraft(node.run_mode === 'tray' ? 'tray' : 'windowed');
     setAllowCPUForGPUDraft(Boolean(node.allow_cpu_for_gpu));
     setAllowGPUForCPUDraft((node.capabilities ? node.capabilities.includes('gpu') : node.has_nvenc) && Boolean(node.allow_gpu_for_cpu));
+    setAutoWorkersDraft(node.auto_workers !== false);
+    if (intelligentQueuingProp === undefined) {
+      api.getWorkers().then((w) => setIqFetched(Boolean(w.intelligent_queuing))).catch(() => {});
+    }
     setBrowsingCache(false);
     setSettingsErr('');
     setUpdateStatus('');
@@ -53,6 +61,7 @@ export function NodeSettingsModal({
   if (!node) return null;
 
   const hasGPU = node.capabilities ? node.capabilities.includes('gpu') : node.has_nvenc;
+  const intelligentQueuing = intelligentQueuingProp !== undefined ? intelligentQueuingProp : iqFetched;
 
   const handlePushUpdate = async () => {
     if (node.is_local) return;
@@ -89,6 +98,8 @@ export function NodeSettingsModal({
       let nextRunMode: 'windowed' | 'tray' = node.run_mode === 'tray' ? 'tray' : 'windowed';
       let nextAllowCPUForGPU = Boolean(node.allow_cpu_for_gpu);
       let nextAllowGPUForCPU = Boolean(node.allow_gpu_for_cpu);
+      let nextAutoWorkers = node.auto_workers !== false;
+      let nextEffectiveAuto = intelligentQueuing || nextAutoWorkers;
 
       if (trimmedName !== (node.hostname || node.node_id)) {
         const res = await api.renameNode(node.node_id, trimmedName);
@@ -129,6 +140,11 @@ export function NodeSettingsModal({
         nextAllowCPUForGPU = res.allow_cpu_for_gpu;
         nextAllowGPUForCPU = res.allow_gpu_for_cpu;
       }
+      if (!intelligentQueuing && autoWorkersDraft !== (node.auto_workers !== false)) {
+        const res = await api.setNodeAutoWorkers(node.node_id, autoWorkersDraft);
+        nextAutoWorkers = res.auto_workers;
+        nextEffectiveAuto = res.effective_auto_workers;
+      }
 
       onSaved({
         ...node,
@@ -140,6 +156,8 @@ export function NodeSettingsModal({
         run_mode: nextRunMode,
         allow_cpu_for_gpu: nextAllowCPUForGPU,
         allow_gpu_for_cpu: nextAllowGPUForCPU,
+        auto_workers: nextAutoWorkers,
+        effective_auto_workers: nextEffectiveAuto,
       });
       onClose();
     } catch (err) {
@@ -226,6 +244,35 @@ export function NodeSettingsModal({
               Copy input to cache before transcoding
             </label>
           )}
+          <div className="flex items-center justify-between gap-3 rounded-lg border border-neutral-800/80 bg-black/60 px-3 py-2.5 text-xs">
+            <div>
+              <div className="font-medium text-neutral-200">Automatic worker scaling</div>
+              <div className="text-[11px] text-neutral-500">
+                {intelligentQueuing
+                  ? 'Locked on while Intelligent Hardware Queuing is enabled. Worker counts act as maximum caps.'
+                  : 'Dynamically scales workers up to your configured maximums based on live bottlenecks. Turn off for static worker counts.'}
+              </div>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={intelligentQueuing || autoWorkersDraft}
+              aria-label="Automatic worker scaling"
+              disabled={intelligentQueuing}
+              onClick={() => setAutoWorkersDraft((v) => !v)}
+              className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors disabled:opacity-60 disabled:cursor-not-allowed ${
+                intelligentQueuing || autoWorkersDraft
+                  ? 'border-emerald-500/60 bg-emerald-600'
+                  : 'border-neutral-700 bg-neutral-800'
+              }`}
+            >
+              <span
+                className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white transition-transform ${
+                  intelligentQueuing || autoWorkersDraft ? 'translate-x-4' : 'translate-x-0.5'
+                }`}
+              />
+            </button>
+          </div>
           <div className="space-y-2 rounded-lg border border-neutral-800/80 bg-black/60 px-3 py-2.5 text-xs text-neutral-300">
             <div className="text-[11px] font-medium uppercase tracking-wider text-neutral-500">Worker Overflow</div>
             <label className="flex items-center gap-2">

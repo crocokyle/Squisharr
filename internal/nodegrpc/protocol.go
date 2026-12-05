@@ -85,12 +85,19 @@ type HeartbeatResponse struct {
 
 // ClaimJobRequest is sent by a remote node polling for queued work.
 type ClaimJobRequest struct {
-	NodeID         string       `json:"node_id"`
-	HasNVENC       bool         `json:"has_nvenc"`
-	ActiveWorkers  NodeWorkers  `json:"active_workers"`
-	MaxWorkers     *NodeWorkers `json:"max_workers,omitempty"`
-	AllowCPUForGPU bool         `json:"allow_cpu_for_gpu,omitempty"`
-	AllowGPUForCPU bool         `json:"allow_gpu_for_cpu,omitempty"`
+	NodeID           string       `json:"node_id"`
+	HasNVENC         bool         `json:"has_nvenc"`
+	ActiveWorkers    NodeWorkers  `json:"active_workers"`
+	MaxWorkers       *NodeWorkers `json:"max_workers,omitempty"`
+	AllowCPUForGPU   bool         `json:"allow_cpu_for_gpu,omitempty"`
+	AllowGPUForCPU   bool         `json:"allow_gpu_for_cpu,omitempty"`
+	AutoWorkers      bool         `json:"auto_workers,omitempty"`
+	CPUPercent       float64      `json:"cpu_percent,omitempty"`
+	GPUPercent       float64      `json:"gpu_percent,omitempty"`
+	EncoderPercent   float64      `json:"encoder_percent,omitempty"`
+	DecoderPercent   float64      `json:"decoder_percent,omitempty"`
+	IOWaitPercent    float64      `json:"iowait_percent,omitempty"`
+	OtherNVENCOnline bool         `json:"other_nvenc_online,omitempty"`
 }
 
 // ClaimJobResponse returns a claimed job and FFmpeg arguments with {{INPUT}}/{{OUTPUT}} placeholders.

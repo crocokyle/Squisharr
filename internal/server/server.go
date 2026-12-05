@@ -352,6 +352,7 @@ func (s *Server) Handler() http.Handler {
 	api.HandleFunc("PUT /api/nodes/{id}/name", s.handleRenameNode)
 	api.HandleFunc("DELETE /api/nodes/{id}", s.handleDeleteNode)
 	api.HandleFunc("PUT /api/nodes/{id}/auto-update", s.handleSetNodeAutoUpdate)
+	api.HandleFunc("PUT /api/nodes/{id}/auto-workers", s.handleSetNodeAutoWorkers)
 	api.HandleFunc("PUT /api/nodes/{id}/launch-settings", s.handleSetNodeLaunchSettings)
 	api.HandleFunc("PUT /api/nodes/{id}/overflow", s.handleSetNodeOverflow)
 	api.HandleFunc("POST /api/nodes/{id}/update", s.handlePushNodeUpdate)
@@ -902,22 +903,22 @@ func (s *Server) handleDashboardStatsForMode(isTest bool) http.HandlerFunc {
 		var nodeCaps []db.NodeWorkerCapacity
 		var runningETAs map[string]float64
 		if s.sched != nil {
+			smart := s.sched.GetIntelligentQueuing()
 			counts := s.sched.GetWorkerCounts()
 			allowCPU, allowGPU := s.sched.GetLocalOverflow()
+			hasNVENC := s.encoder != nil && s.encoder.Name() == "nvenc"
+			effectiveAuto := smart || s.sched.GetLocalAutoWorkers()
+			if effectiveAuto {
+				allowCPU = true
+				if hasNVENC {
+					allowGPU = true
+				}
+			}
 			gpuW := counts.GPU
-			if s.encoder == nil || s.encoder.Name() != "nvenc" {
+			if !hasNVENC {
 				gpuW = 0
 				allowGPU = false
 			}
-			nodeCaps = append(nodeCaps, db.NodeWorkerCapacity{
-				NodeID:         "local",
-				GPU:            gpuW,
-				CPU:            counts.CPU,
-				IO:             counts.IO,
-				Paused:         s.sched.IsPaused(),
-				AllowCPUForGPU: allowCPU,
-				AllowGPUForCPU: allowGPU,
-			})
 			if s.sched.Tracker != nil {
 				snap := s.sched.Tracker.Snapshot()
 				runningETAs = make(map[string]float64, len(snap))
@@ -927,25 +928,51 @@ func (s *Server) handleDashboardStatsForMode(isTest bool) http.HandlerFunc {
 					}
 				}
 			}
+			cpuW, ioW := counts.CPU, counts.IO
+			if effectiveAuto && len(runningETAs) > 0 {
+				eff := s.sched.GetEffectiveNodeWorkers("local", counts, s.sched.GetLocalAutoWorkers(), hasNVENC)
+				gpuW, cpuW, ioW = eff.GPU, eff.CPU, eff.IO
+			}
+			nodeCaps = append(nodeCaps, db.NodeWorkerCapacity{
+				NodeID:         "local",
+				GPU:            gpuW,
+				CPU:            cpuW,
+				IO:             ioW,
+				Paused:         s.sched.IsPaused(),
+				AllowCPUForGPU: allowCPU,
+				AllowGPUForCPU: allowGPU,
+			})
 		}
 		if s.hub != nil {
+			smart := s.sched != nil && s.sched.GetIntelligentQueuing()
 			for _, n := range s.hub.ListNodes() {
 				if !n.Online {
 					continue
 				}
+				effectiveAuto := smart || n.AutoWorkers
 				gpuW := n.Workers.GPU
-				allowGPU := n.AllowGPUForCPU
+				cpuW, ioW := n.Workers.CPU, n.Workers.IO
+				allowCPU := n.AllowCPUForGPU || effectiveAuto
+				allowGPU := n.AllowGPUForCPU || effectiveAuto
 				if !n.HasNVENC {
 					gpuW = 0
 					allowGPU = false
 				}
+				if effectiveAuto && len(runningETAs) > 0 && s.sched != nil {
+					eff := s.sched.GetEffectiveNodeWorkers(n.NodeID, scheduler.WorkerCounts{
+						GPU: n.Workers.GPU,
+						CPU: n.Workers.CPU,
+						IO:  n.Workers.IO,
+					}, n.AutoWorkers, n.HasNVENC)
+					gpuW, cpuW, ioW = eff.GPU, eff.CPU, eff.IO
+				}
 				nodeCaps = append(nodeCaps, db.NodeWorkerCapacity{
 					NodeID:         n.NodeID,
 					GPU:            gpuW,
-					CPU:            n.Workers.CPU,
-					IO:             n.Workers.IO,
+					CPU:            cpuW,
+					IO:             ioW,
 					Paused:         n.Paused,
-					AllowCPUForGPU: n.AllowCPUForGPU,
+					AllowCPUForGPU: allowCPU,
 					AllowGPUForCPU: allowGPU,
 				})
 			}
@@ -1807,28 +1834,38 @@ func (s *Server) handleListNodes(w http.ResponseWriter, r *http.Request) {
 	counts := s.sched.GetWorkerCounts()
 	allowCPU, allowGPU := s.sched.GetLocalOverflow()
 	hasNVENC := s.encoder != nil && s.encoder.Name() == "nvenc"
+	smart := s.sched.GetIntelligentQueuing()
+	localAuto := s.sched.GetLocalAutoWorkers()
 	gpuWorkers := counts.GPU
 	if !hasNVENC {
 		gpuWorkers = 0
 		allowGPU = false
 	}
+	effLocal := s.sched.GetEffectiveNodeWorkers("local", counts, localAuto, hasNVENC)
 	localNode := nodegrpc.RemoteNode{
-		NodeID:         "local",
-		Hostname:       s.localNodeDisplayName(),
-		Version:        version.Version,
-		OS:             runtime.GOOS,
-		Arch:           runtime.GOARCH,
-		Incompatible:   false,
-		AllowCPUForGPU: allowCPU,
-		AllowGPUForCPU: allowGPU,
-		IsLocal:        true,
-		CPUCores:     runtime.NumCPU(),
-		HasNVENC:     hasNVENC,
-		Capabilities: nodegrpc.NodeCapabilities(hasNVENC),
-		CacheDir:     s.sched.GetCacheDir(),
-		CacheInput:   s.sched.GetCacheInput(),
-		Online:       true,
-		Paused:       s.sched.IsPaused(),
+		NodeID:               "local",
+		Hostname:             s.localNodeDisplayName(),
+		Version:              version.Version,
+		OS:                   runtime.GOOS,
+		Arch:                 runtime.GOARCH,
+		Incompatible:         false,
+		AllowCPUForGPU:       allowCPU,
+		AllowGPUForCPU:       allowGPU,
+		AutoWorkers:          localAuto,
+		EffectiveAutoWorkers: smart || localAuto,
+		EffectiveWorkers: &nodegrpc.NodeWorkers{
+			GPU: effLocal.GPU,
+			CPU: effLocal.CPU,
+			IO:  effLocal.IO,
+		},
+		IsLocal:              true,
+		CPUCores:             runtime.NumCPU(),
+		HasNVENC:             hasNVENC,
+		Capabilities:         nodegrpc.NodeCapabilities(hasNVENC),
+		CacheDir:             s.sched.GetCacheDir(),
+		CacheInput:           s.sched.GetCacheInput(),
+		Online:               true,
+		Paused:               s.sched.IsPaused(),
 		Workers: nodegrpc.NodeWorkers{
 			GPU: gpuWorkers,
 			CPU: counts.CPU,
@@ -1838,7 +1875,20 @@ func (s *Server) handleListNodes(w http.ResponseWriter, r *http.Request) {
 	}
 	nodes := []nodegrpc.RemoteNode{localNode}
 	if s.hub != nil {
-		nodes = append(nodes, s.hub.ListNodes()...)
+		for _, rn := range s.hub.ListNodes() {
+			effRemote := s.sched.GetEffectiveNodeWorkers(rn.NodeID, scheduler.WorkerCounts{
+				GPU: rn.Workers.GPU,
+				CPU: rn.Workers.CPU,
+				IO:  rn.Workers.IO,
+			}, rn.AutoWorkers, rn.HasNVENC)
+			rn.EffectiveAutoWorkers = smart || rn.AutoWorkers
+			rn.EffectiveWorkers = &nodegrpc.NodeWorkers{
+				GPU: effRemote.GPU,
+				CPU: effRemote.CPU,
+				IO:  effRemote.IO,
+			}
+			nodes = append(nodes, rn)
+		}
 	}
 	writeJSON(w, http.StatusOK, nodes)
 }
@@ -2110,6 +2160,51 @@ func (s *Server) handleSetNodeAutoUpdate(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"node_id": id, "auto_update": req.AutoUpdate})
+}
+
+func (s *Server) handleSetNodeAutoWorkers(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	var req struct {
+		AutoWorkers bool `json:"auto_workers"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json"})
+		return
+	}
+	smart := s.sched != nil && s.sched.GetIntelligentQueuing()
+	if !req.AutoWorkers && smart {
+		writeJSON(w, http.StatusConflict, map[string]string{"error": "Automatic worker scaling cannot be disabled while Intelligent Hardware Queuing is enabled"})
+		return
+	}
+	if id == "local" {
+		s.sched.SetLocalAutoWorkers(req.AutoWorkers)
+		if s.store != nil {
+			val := "false"
+			if req.AutoWorkers {
+				val = "true"
+			}
+			_ = s.store.SetAppSetting("local_auto_workers", val)
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"node_id":                "local",
+			"auto_workers":           req.AutoWorkers,
+			"effective_auto_workers": smart || req.AutoWorkers,
+		})
+		return
+	}
+	if s.hub == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "node hub unavailable"})
+		return
+	}
+	if err := s.hub.SetNodeAutoWorkers(id, req.AutoWorkers); err != nil {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"node_id":                id,
+		"auto_workers":           req.AutoWorkers,
+		"effective_auto_workers": smart || req.AutoWorkers,
+	})
 }
 
 func (s *Server) handleSetNodeLaunchSettings(w http.ResponseWriter, r *http.Request) {

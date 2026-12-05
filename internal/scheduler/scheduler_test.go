@@ -685,3 +685,120 @@ func TestRecoverNodeJobsLeavesLocalRunningJobsUntouched(t *testing.T) {
 		t.Fatalf("expected remote temp file to be removed, stat err=%v", err)
 	}
 }
+
+func TestAssessAutoLimitsRampUpCapAndBackoff(t *testing.T) {
+	sched := New(nil, nil, config.Config{}, compiler.NVENCProvider{}, "ffmpeg", "ffprobe")
+	caps := WorkerCounts{GPU: 3, CPU: 2, IO: 3}
+	baseTime := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
+
+	// First assessment initializes to conservative ramp targets (1 GPU, 1 CPU, 2 IO).
+	got := sched.AssessAutoLimits("local", caps, WorkerCounts{}, NodeHeadroom{CPUPercent: 10, EncoderPercent: 10, GPUPercent: 10, HasNVENC: true}, BottleneckContext{}, true, baseTime)
+	if got != (WorkerCounts{GPU: 1, CPU: 1, IO: 2}) {
+		t.Fatalf("expected initial ramp target {1,1,2}, got %+v", got)
+	}
+
+	// Within cooldown (< 12s), even with active workers saturated and low load, it must not scale up yet.
+	got = sched.AssessAutoLimits("local", caps, WorkerCounts{GPU: 1, CPU: 1, IO: 2}, NodeHeadroom{CPUPercent: 20, EncoderPercent: 20, GPUPercent: 20, HasNVENC: true}, BottleneckContext{}, true, baseTime.Add(5*time.Second))
+	if got != (WorkerCounts{GPU: 1, CPU: 1, IO: 2}) {
+		t.Fatalf("expected cooldown to prevent early scale up, got %+v", got)
+	}
+
+	// After cooldown, saturated workers with ample headroom scale up +1 toward caps.
+	got = sched.AssessAutoLimits("local", caps, WorkerCounts{GPU: 1, CPU: 1, IO: 2}, NodeHeadroom{CPUPercent: 20, EncoderPercent: 20, GPUPercent: 20, IOWaitPercent: 5, HasNVENC: true}, BottleneckContext{}, true, baseTime.Add(15*time.Second))
+	if got != (WorkerCounts{GPU: 2, CPU: 2, IO: 3}) {
+		t.Fatalf("expected scale up to {2,2,3}, got %+v", got)
+	}
+
+	// One more scale up reaches caps {3,2,3} and never exceeds configured caps.
+	got = sched.AssessAutoLimits("local", caps, WorkerCounts{GPU: 2, CPU: 2, IO: 3}, NodeHeadroom{CPUPercent: 20, EncoderPercent: 20, GPUPercent: 20, IOWaitPercent: 5, HasNVENC: true}, BottleneckContext{}, true, baseTime.Add(30*time.Second))
+	if got != (WorkerCounts{GPU: 3, CPU: 2, IO: 3}) {
+		t.Fatalf("expected capped scale up to {3,2,3}, got %+v", got)
+	}
+
+	// GPU bottleneck + I/O wait stress backs off GPU and IO by 1 after backoff cooldown.
+	got = sched.AssessAutoLimits("local", caps, WorkerCounts{GPU: 3, CPU: 2, IO: 3}, NodeHeadroom{CPUPercent: 40, EncoderPercent: 92, GPUPercent: 95, IOWaitPercent: 30, HasNVENC: true}, BottleneckContext{HasGPUBound: true, HasIOBound: true}, true, baseTime.Add(40*time.Second))
+	if got.GPU != 2 || got.IO != 2 || got.CPU != 1 {
+		t.Fatalf("expected backoff under GPU+IO stress to {GPU:2 CPU:1 IO:2}, got %+v", got)
+	}
+
+	// Cap == 0 stays 0, and !hasNVENC forces GPU to 0.
+	gotZero := sched.AssessAutoLimits("cpu-only", WorkerCounts{GPU: 2, CPU: 1, IO: 0}, WorkerCounts{}, NodeHeadroom{}, BottleneckContext{}, false, baseTime)
+	if gotZero.GPU != 0 || gotZero.IO != 0 || gotZero.CPU != 1 {
+		t.Fatalf("expected GPU=0 without NVENC and IO=0 when cap=0, got %+v", gotZero)
+	}
+}
+
+func TestClaimRemoteJobRespectsAutoLimitsAndStaticMode(t *testing.T) {
+	cfg := config.Config{CacheDir: t.TempDir()}
+	store, err := db.Open(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatalf("db.Open: %v", err)
+	}
+	defer store.Close()
+
+	prof, _ := store.CreateProfile("HEVC", `{"video":{"mode":"any_of","codecs":["hevc"]}}`)
+	lib, _ := store.CreateLibrary("TV", []string{t.TempDir()}, prof.ID, true, false)
+
+	mf1 := &db.MediaFile{LibraryID: lib.ID, Path: "/media/ep1.mkv", SizeBytes: 1000, MtimeNS: 1, Status: db.FileStatusQueued}
+	mf2 := &db.MediaFile{LibraryID: lib.ID, Path: "/media/ep2.mkv", SizeBytes: 1000, MtimeNS: 2, Status: db.FileStatusQueued}
+	_ = store.UpsertMediaFile(mf1)
+	_ = store.UpsertMediaFile(mf2)
+
+	now := time.Now().UTC()
+	_ = store.CreateJob(&db.Job{
+		ID: "j1", FileID: mf1.ID, LibraryID: lib.ID, WorkerType: db.WorkerGPU, ProfileVersion: 1, Status: db.JobStatusQueued, QueuedAt: now,
+	})
+	_ = store.CreateJob(&db.Job{
+		ID: "j2", FileID: mf2.ID, LibraryID: lib.ID, WorkerType: db.WorkerGPU, ProfileVersion: 1, Status: db.JobStatusQueued, QueuedAt: now.Add(time.Second),
+	})
+
+	sched := New(store, nil, cfg, compiler.CPUProvider{}, "ffmpeg", "ffprobe")
+	sched.SetIntelligentQueuing(false)
+
+	// In Auto mode with cap=3, initial ramp target for GPU is 1: with CPU busy (Active=1/1),
+	// node already running 1 GPU job cannot claim a 2nd GPU job yet.
+	respAuto, err := sched.ClaimRemoteJob(context.Background(), &nodegrpc.ClaimJobRequest{
+		NodeID:        "win-node",
+		HasNVENC:      true,
+		AutoWorkers:   true,
+		ActiveWorkers: nodegrpc.NodeWorkers{GPU: 1, CPU: 1, IO: 1},
+		MaxWorkers:    &nodegrpc.NodeWorkers{GPU: 3, CPU: 1, IO: 1},
+	})
+	if err != nil {
+		t.Fatalf("ClaimRemoteJob(auto): %v", err)
+	}
+	if respAuto.HasJob {
+		t.Fatalf("expected auto ramp target=1 to block claiming 2nd GPU job initially when CPU is busy, got %+v", respAuto)
+	}
+
+	// In Static mode (smart=false, AutoWorkers=false), node with Active=1 and Max=3 claims immediately on GPU!
+	respStatic, err := sched.ClaimRemoteJob(context.Background(), &nodegrpc.ClaimJobRequest{
+		NodeID:        "win-node",
+		HasNVENC:      true,
+		AutoWorkers:   false,
+		ActiveWorkers: nodegrpc.NodeWorkers{GPU: 1, CPU: 1, IO: 1},
+		MaxWorkers:    &nodegrpc.NodeWorkers{GPU: 3, CPU: 1, IO: 1},
+	})
+	if err != nil {
+		t.Fatalf("ClaimRemoteJob(static): %v", err)
+	}
+	if !respStatic.HasJob || respStatic.WorkerType != string(db.WorkerGPU) {
+		t.Fatalf("expected static mode with Max=3 Active=1 to claim GPU job immediately, got %+v", respStatic)
+	}
+
+	// In Auto mode when CPU slot is idle and headroom allows, Pass 2 overflows GPU job onto idle CPU slot.
+	respOverflow, err := sched.ClaimRemoteJob(context.Background(), &nodegrpc.ClaimJobRequest{
+		NodeID:        "win-node",
+		HasNVENC:      true,
+		AutoWorkers:   true,
+		CPUPercent:    15,
+		ActiveWorkers: nodegrpc.NodeWorkers{GPU: 1, CPU: 0, IO: 1},
+		MaxWorkers:    &nodegrpc.NodeWorkers{GPU: 3, CPU: 1, IO: 1},
+	})
+	if err != nil {
+		t.Fatalf("ClaimRemoteJob(auto overflow): %v", err)
+	}
+	if !respOverflow.HasJob || respOverflow.WorkerType != string(db.WorkerCPU) {
+		t.Fatalf("expected auto overflow to idle CPU slot, got %+v", respOverflow)
+	}
+}

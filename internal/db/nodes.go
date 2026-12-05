@@ -23,6 +23,7 @@ type RemoteNodeRecord struct {
 	RunMode        string
 	AllowCPUForGPU bool
 	AllowGPUForCPU bool
+	AutoWorkers    bool
 	LastHeartbeat  time.Time
 }
 
@@ -61,8 +62,8 @@ func (d *DB) UpsertRemoteNode(n RemoteNodeRecord) error {
 		runMode = "windowed"
 	}
 	_, err := d.sql.Exec(
-		`INSERT INTO remote_nodes (node_id, hostname, cpu_cores, has_nvenc, nvenc_codecs_json, cache_dir, paused, gpu_workers, cpu_workers, io_workers, auto_update, run_on_startup, run_mode, allow_cpu_for_gpu, allow_gpu_for_cpu, last_heartbeat)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		`INSERT INTO remote_nodes (node_id, hostname, cpu_cores, has_nvenc, nvenc_codecs_json, cache_dir, paused, gpu_workers, cpu_workers, io_workers, auto_update, run_on_startup, run_mode, allow_cpu_for_gpu, allow_gpu_for_cpu, auto_workers, last_heartbeat)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		 ON CONFLICT(node_id) DO UPDATE SET
 		   hostname=CASE WHEN remote_nodes.hostname != '' THEN remote_nodes.hostname ELSE excluded.hostname END,
 		   cpu_cores=excluded.cpu_cores,
@@ -71,7 +72,7 @@ func (d *DB) UpsertRemoteNode(n RemoteNodeRecord) error {
 		   cache_dir=CASE WHEN remote_nodes.cache_dir != '' THEN remote_nodes.cache_dir ELSE excluded.cache_dir END,
 		   last_heartbeat=excluded.last_heartbeat`,
 		n.NodeID, n.Hostname, n.CPUCores, boolToInt(n.HasNVENC), string(codecsJSON),
-		n.CacheDir, boolToInt(n.Paused), n.GPUWorkers, n.CPUWorkers, n.IOWorkers, boolToInt(n.AutoUpdate), boolToInt(n.RunOnStartup), runMode, boolToInt(n.AllowCPUForGPU), boolToInt(n.AllowGPUForCPU), n.LastHeartbeat.UTC(),
+		n.CacheDir, boolToInt(n.Paused), n.GPUWorkers, n.CPUWorkers, n.IOWorkers, boolToInt(n.AutoUpdate), boolToInt(n.RunOnStartup), runMode, boolToInt(n.AllowCPUForGPU), boolToInt(n.AllowGPUForCPU), boolToInt(n.AutoWorkers), n.LastHeartbeat.UTC(),
 	)
 	return err
 }
@@ -88,6 +89,12 @@ func (d *DB) UpdateRemoteNodeOverflow(nodeID string, allowCPUForGPU, allowGPUFor
 // UpdateRemoteNodeAutoUpdate persists a remote node's automatic update preference.
 func (d *DB) UpdateRemoteNodeAutoUpdate(nodeID string, autoUpdate bool) error {
 	_, err := d.sql.Exec(`UPDATE remote_nodes SET auto_update = ? WHERE node_id = ?`, boolToInt(autoUpdate), nodeID)
+	return err
+}
+
+// UpdateRemoteNodeAutoWorkers persists whether a remote node uses automatic worker scaling.
+func (d *DB) UpdateRemoteNodeAutoWorkers(nodeID string, autoWorkers bool) error {
+	_, err := d.sql.Exec(`UPDATE remote_nodes SET auto_workers = ? WHERE node_id = ?`, boolToInt(autoWorkers), nodeID)
 	return err
 }
 
@@ -147,7 +154,7 @@ func (d *DB) SetAppSetting(key, value string) error {
 // ListRemoteNodes returns all persisted remote nodes.
 func (d *DB) ListRemoteNodes() ([]RemoteNodeRecord, error) {
 	rows, err := d.sql.Query(
-		`SELECT node_id, hostname, cpu_cores, has_nvenc, nvenc_codecs_json, cache_dir, paused, gpu_workers, cpu_workers, io_workers, auto_update, run_on_startup, run_mode, allow_cpu_for_gpu, allow_gpu_for_cpu, last_heartbeat
+		`SELECT node_id, hostname, cpu_cores, has_nvenc, nvenc_codecs_json, cache_dir, paused, gpu_workers, cpu_workers, io_workers, auto_update, run_on_startup, run_mode, allow_cpu_for_gpu, allow_gpu_for_cpu, auto_workers, last_heartbeat
 		 FROM remote_nodes ORDER BY node_id ASC`,
 	)
 	if err != nil {
@@ -157,11 +164,11 @@ func (d *DB) ListRemoteNodes() ([]RemoteNodeRecord, error) {
 	var out []RemoteNodeRecord
 	for rows.Next() {
 		var r RemoteNodeRecord
-		var hasNV, paused, autoUpd, runStartup, allowCPU, allowGPU int
+		var hasNV, paused, autoUpd, runStartup, allowCPU, allowGPU, autoWorkers int
 		var codecsJSON string
 		if err := rows.Scan(
 			&r.NodeID, &r.Hostname, &r.CPUCores, &hasNV, &codecsJSON, &r.CacheDir,
-			&paused, &r.GPUWorkers, &r.CPUWorkers, &r.IOWorkers, &autoUpd, &runStartup, &r.RunMode, &allowCPU, &allowGPU, &r.LastHeartbeat,
+			&paused, &r.GPUWorkers, &r.CPUWorkers, &r.IOWorkers, &autoUpd, &runStartup, &r.RunMode, &allowCPU, &allowGPU, &autoWorkers, &r.LastHeartbeat,
 		); err != nil {
 			return nil, err
 		}
@@ -171,6 +178,7 @@ func (d *DB) ListRemoteNodes() ([]RemoteNodeRecord, error) {
 		r.RunOnStartup = runStartup != 0
 		r.AllowCPUForGPU = allowCPU != 0
 		r.AllowGPUForCPU = allowGPU != 0
+		r.AutoWorkers = autoWorkers != 0
 		if r.RunMode != "tray" {
 			r.RunMode = "windowed"
 		}

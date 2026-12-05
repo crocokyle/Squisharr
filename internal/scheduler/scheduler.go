@@ -46,6 +46,7 @@ type Scheduler struct {
 	mu                  sync.RWMutex
 	counts              WorkerCounts
 	paused              bool
+	localAutoWorkers    bool
 	localCacheDir       string
 	cacheInput          bool
 	localAllowCPUForGPU bool
@@ -53,7 +54,9 @@ type Scheduler struct {
 	intelligentQueuing  bool
 	queueSort           string
 	cpuSampler          metrics.CPUSampler
-	cancelMu           sync.Mutex
+	autoScaleMu         sync.Mutex
+	autoScale           map[string]*nodeAutoScaleState
+	cancelMu            sync.Mutex
 	activeCancels map[string]context.CancelFunc
 	claimMu       sync.Mutex
 	enqueueMu     sync.Mutex
@@ -75,12 +78,16 @@ func New(store *db.DB, logStore *logs.Store, cfg config.Config, encoder compiler
 	}
 	counts := WorkerCounts{GPU: 1, CPU: 1, IO: 1}
 	paused := true
+	localAutoWorkers := true
 	if store != nil {
 		if g, c, i, err := store.GetWorkerSettings(false); err == nil {
 			counts = WorkerCounts{GPU: g, CPU: c, IO: i}
 		}
 		if v, err := store.GetAppSetting("local_paused"); err == nil && v == "false" {
 			paused = false
+		}
+		if v, err := store.GetAppSetting("local_auto_workers"); err == nil && v == "false" {
+			localAutoWorkers = false
 		}
 	}
 	return &Scheduler{
@@ -93,8 +100,10 @@ func New(store *db.DB, logStore *logs.Store, cfg config.Config, encoder compiler
 		ffprobePath:        ffprobePath,
 		counts:             counts,
 		paused:             paused,
+		localAutoWorkers:   localAutoWorkers,
 		localCacheDir:      cfg.CacheDir,
 		intelligentQueuing: true,
+		autoScale:          make(map[string]*nodeAutoScaleState),
 		activeCancels:      make(map[string]context.CancelFunc),
 		liveLogs:           make(map[string]string),
 	}
@@ -205,6 +214,20 @@ func (s *Scheduler) GetLocalOverflow() (allowCPUForGPU, allowGPUForCPU bool) {
 	return s.localAllowCPUForGPU, s.localAllowGPUForCPU
 }
 
+// GetLocalAutoWorkers returns whether the local host node has automatic worker scaling enabled.
+func (s *Scheduler) GetLocalAutoWorkers() bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.localAutoWorkers
+}
+
+// SetLocalAutoWorkers configures whether the local host node uses automatic worker scaling.
+func (s *Scheduler) SetLocalAutoWorkers(enabled bool) {
+	s.mu.Lock()
+	s.localAutoWorkers = enabled
+	s.mu.Unlock()
+}
+
 // SetLocalOverflow configures whether the host node allows CPU→GPU and GPU→CPU overflow.
 func (s *Scheduler) SetLocalOverflow(allowCPUForGPU, allowGPUForCPU bool) {
 	s.mu.Lock()
@@ -279,9 +302,142 @@ func (s *Scheduler) SetQueueSort(sortKey string) {
 type NodeHeadroom struct {
 	CPUPercent     float64
 	EncoderPercent float64
+	DecoderPercent float64
 	GPUPercent     float64
 	IOWaitPercent  float64
 	HasNVENC       bool
+}
+
+type nodeAutoScaleState struct {
+	initialized   bool
+	target        WorkerCounts
+	lastScaleUp   [3]time.Time
+	lastScaleDown [3]time.Time
+}
+
+const (
+	poolIdxGPU = 0
+	poolIdxCPU = 1
+	poolIdxIO  = 2
+
+	autoScaleUpCooldown   = 12 * time.Second
+	autoScaleDownCooldown = 6 * time.Second
+)
+
+func clampWorkerTarget(val, capVal int) int {
+	if capVal <= 0 {
+		return 0
+	}
+	if val < 1 {
+		return 1
+	}
+	if val > capVal {
+		return capVal
+	}
+	return val
+}
+
+func initialAutoTarget(cap WorkerCounts) WorkerCounts {
+	return WorkerCounts{
+		GPU: min(1, max(0, cap.GPU)),
+		CPU: min(1, max(0, cap.CPU)),
+		IO:  min(2, max(0, cap.IO)),
+	}
+}
+
+// GetEffectiveNodeWorkers returns the active worker limit for nodeID given its configured max caps,
+// per-node auto_workers flag, NVENC capability, and global Intelligent Hardware Queuing state.
+func (s *Scheduler) GetEffectiveNodeWorkers(nodeID string, cap WorkerCounts, autoWorkers bool, hasNVENC bool) WorkerCounts {
+	if !hasNVENC {
+		cap.GPU = 0
+	}
+	if !(s.GetIntelligentQueuing() || autoWorkers) {
+		return WorkerCounts{
+			GPU: max(0, cap.GPU),
+			CPU: max(0, cap.CPU),
+			IO:  max(0, cap.IO),
+		}
+	}
+	s.autoScaleMu.Lock()
+	defer s.autoScaleMu.Unlock()
+	if st, ok := s.autoScale[nodeID]; ok && st != nil && st.initialized {
+		return WorkerCounts{
+			GPU: clampWorkerTarget(st.target.GPU, cap.GPU),
+			CPU: clampWorkerTarget(st.target.CPU, cap.CPU),
+			IO:  clampWorkerTarget(st.target.IO, cap.IO),
+		}
+	}
+	return initialAutoTarget(cap)
+}
+
+// AssessAutoLimits dynamically scales effective worker targets up to cap when headroom allows
+// and backs off under GPU, CPU, or holistic I/O bottlenecks.
+func (s *Scheduler) AssessAutoLimits(
+	nodeID string,
+	cap WorkerCounts,
+	active WorkerCounts,
+	hr NodeHeadroom,
+	bn BottleneckContext,
+	hasNVENC bool,
+	now time.Time,
+) WorkerCounts {
+	if !hasNVENC {
+		cap.GPU = 0
+	}
+	s.autoScaleMu.Lock()
+	defer s.autoScaleMu.Unlock()
+	if s.autoScale == nil {
+		s.autoScale = make(map[string]*nodeAutoScaleState)
+	}
+	st := s.autoScale[nodeID]
+	if st == nil {
+		st = &nodeAutoScaleState{}
+		s.autoScale[nodeID] = st
+	}
+	if !st.initialized {
+		st.target = initialAutoTarget(cap)
+		for i := range st.lastScaleUp {
+			st.lastScaleUp[i] = now
+			st.lastScaleDown[i] = now
+		}
+		st.initialized = true
+	}
+	st.target.GPU = clampWorkerTarget(st.target.GPU, cap.GPU)
+	st.target.CPU = clampWorkerTarget(st.target.CPU, cap.CPU)
+	st.target.IO = clampWorkerTarget(st.target.IO, cap.IO)
+
+	ioStressed := hr.IOWaitPercent >= 25 || bn.HasIOBound
+
+	adjustPool := func(cur, capVal, activeVal int, stressed, canGrow bool, idx int) int {
+		if capVal <= 0 {
+			return 0
+		}
+		if stressed {
+			if cur > 1 && now.Sub(st.lastScaleDown[idx]) >= autoScaleDownCooldown {
+				st.lastScaleDown[idx] = now
+				return cur - 1
+			}
+			return cur
+		}
+		if activeVal >= cur && cur < capVal && canGrow && now.Sub(st.lastScaleUp[idx]) >= autoScaleUpCooldown {
+			st.lastScaleUp[idx] = now
+			return cur + 1
+		}
+		return cur
+	}
+
+	gpuStressed := hr.EncoderPercent >= 85 || hr.GPUPercent >= 90 || hr.DecoderPercent >= 85 || bn.HasGPUBound || ioStressed
+	gpuCanGrow := hr.EncoderPercent < 70 && hr.GPUPercent < 80 && hr.DecoderPercent < 75 && hr.CPUPercent < 85 && hr.IOWaitPercent < 20 && !bn.HasCPUBound
+	st.target.GPU = adjustPool(st.target.GPU, cap.GPU, active.GPU, gpuStressed, gpuCanGrow, poolIdxGPU)
+
+	cpuStressed := hr.CPUPercent >= 85 || bn.HasCPUBound || ioStressed
+	cpuCanGrow := hr.CPUPercent < 70 && hr.IOWaitPercent < 20
+	st.target.CPU = adjustPool(st.target.CPU, cap.CPU, active.CPU, cpuStressed, cpuCanGrow, poolIdxCPU)
+
+	ioCanGrow := hr.IOWaitPercent < 15 && hr.CPUPercent < 85
+	st.target.IO = adjustPool(st.target.IO, cap.IO, active.IO, ioStressed, ioCanGrow, poolIdxIO)
+
+	return st.target
 }
 
 // AssessHardwareLimits dynamically scales worker concurrency up within safe bounds
@@ -798,6 +954,7 @@ func (s *Scheduler) Start(ctx context.Context) {
 				continue
 			}
 			smart := s.GetIntelligentQueuing()
+			effectiveAuto := smart || s.GetLocalAutoWorkers()
 			var queued []db.Job
 			var err error
 			if smart {
@@ -808,22 +965,34 @@ func (s *Scheduler) Start(ctx context.Context) {
 			if err != nil || len(queued) == 0 {
 				continue
 			}
-			limits := s.GetWorkerCounts()
+			baseCaps := s.GetWorkerCounts()
+			limits := baseCaps
+			hasNVENC := s.encoder != nil && s.encoder.Name() == "nvenc"
 			var bnCtx BottleneckContext
 			var localHR NodeHeadroom
-			if smart {
+			if effectiveAuto {
 				bnCtx = s.buildBottleneckContext("local")
-				queued = prioritizeQueuedJobs(queued, bnCtx)
+				if smart {
+					queued = prioritizeQueuedJobs(queued, bnCtx)
+				}
 				cpuPct, ioWaitPct := s.cpuSampler.SampleBreakdown()
 				gpu := metrics.SampleGPU()
 				localHR = NodeHeadroom{
 					CPUPercent:     cpuPct,
 					EncoderPercent: gpu.Encoder,
+					DecoderPercent: gpu.Decoder,
 					GPUPercent:     gpu.GPU,
 					IOWaitPercent:  ioWaitPct,
-					HasNVENC:       s.encoder != nil && s.encoder.Name() == "nvenc",
+					HasNVENC:       hasNVENC,
 				}
-				limits = AssessHardwareLimits(limits, localHR, bnCtx)
+				pool.mu.Lock()
+				activeCounts := WorkerCounts{
+					GPU: pool.activeCounts[db.WorkerGPU],
+					CPU: pool.activeCounts[db.WorkerCPU],
+					IO:  pool.activeCounts[db.WorkerIO],
+				}
+				pool.mu.Unlock()
+				limits = s.AssessAutoLimits("local", baseCaps, activeCounts, localHR, bnCtx, hasNVENC, time.Now())
 			}
 
 			tryDispatch := func(j db.Job, slotType db.WorkerType, forceCPU bool) bool {
@@ -891,7 +1060,7 @@ func (s *Scheduler) Start(ctx context.Context) {
 					AllowCPUForGPU: allowCPU,
 					AllowGPUForCPU: allowGPU,
 				}
-				if smart {
+				if effectiveAuto {
 					if localHR.CPUPercent < 65 && !bnCtx.HasCPUBound {
 						schedSpec.AllowCPUForGPU = true
 					}
@@ -899,7 +1068,7 @@ func (s *Scheduler) Start(ctx context.Context) {
 						schedSpec.AllowGPUForCPU = true
 					}
 				}
-				if slot, forceCPU, ok := PickOverflowSlot(j.WorkerType, schedSpec, hasNativeQueued[db.WorkerCPU], hasNativeQueued[db.WorkerGPU]); ok && (!smart || allowOverflowForBottleneck(slot, bnCtx)) {
+				if slot, forceCPU, ok := PickOverflowSlot(j.WorkerType, schedSpec, hasNativeQueued[db.WorkerCPU], hasNativeQueued[db.WorkerGPU]); ok && (!effectiveAuto || allowOverflowForBottleneck(slot, bnCtx)) {
 					tryDispatch(j, slot, forceCPU)
 				}
 			}
@@ -1021,6 +1190,29 @@ func prioritizeQueuedJobs(queued []db.Job, ctx BottleneckContext) []db.Job {
 	return out
 }
 
+func prioritizeQueuedJobsForNode(queued []db.Job, ctx BottleneckContext, hasNVENC bool, otherNVENCOnline bool) []db.Job {
+	out := make([]db.Job, len(queued))
+	copy(out, queued)
+	sort.SliceStable(out, func(i, j int) bool {
+		return scoreQueuedJobForNode(out[i], ctx, hasNVENC, otherNVENCOnline) > scoreQueuedJobForNode(out[j], ctx, hasNVENC, otherNVENCOnline)
+	})
+	return out
+}
+
+func scoreQueuedJobForNode(j db.Job, ctx BottleneckContext, hasNVENC bool, otherNVENCOnline bool) int {
+	score := scoreQueuedJob(j, ctx)
+	if hasNVENC && j.WorkerType == db.WorkerGPU {
+		score += 12
+	} else if !hasNVENC && otherNVENCOnline && j.WorkerType == db.WorkerGPU {
+		// Let GPU-capable nodes take heavy GPU transcodes when available; keep CPU nodes on CPU/IO first.
+		score -= 15
+		if j.OriginalSizeBytes >= 1024*1024*1024 {
+			score -= 10
+		}
+	}
+	return score
+}
+
 // PrioritizeEnrichedJobs orders queued EnrichedJobs using the same intelligent
 // hardware-aware scoring used for job dispatch.
 func (s *Scheduler) PrioritizeEnrichedJobs(queued []db.EnrichedJob) []db.EnrichedJob {
@@ -1115,6 +1307,7 @@ func (s *Scheduler) ClaimRemoteJob(_ context.Context, req *nodegrpc.ClaimJobRequ
 	defer s.claimMu.Unlock()
 
 	smart := s.GetIntelligentQueuing()
+	effectiveAuto := smart || req.AutoWorkers
 	var queued []db.Job
 	var err error
 	if smart {
@@ -1126,13 +1319,42 @@ func (s *Scheduler) ClaimRemoteJob(_ context.Context, req *nodegrpc.ClaimJobRequ
 		return &nodegrpc.ClaimJobResponse{HasJob: false}, nil
 	}
 	var bnCtx BottleneckContext
-	if smart {
+	var effectiveLimits *WorkerCounts
+	if effectiveAuto {
 		bnCtx = s.buildBottleneckContext(req.NodeID)
-		queued = prioritizeQueuedJobs(queued, bnCtx)
+		otherNVENC := req.OtherNVENCOnline || (!s.IsPaused() && s.encoder != nil && s.encoder.Name() == "nvenc" && s.GetWorkerCounts().GPU > 0)
+		if smart {
+			queued = prioritizeQueuedJobsForNode(queued, bnCtx, req.HasNVENC, otherNVENC)
+		}
+		if req.MaxWorkers != nil {
+			cap := WorkerCounts{GPU: req.MaxWorkers.GPU, CPU: req.MaxWorkers.CPU, IO: req.MaxWorkers.IO}
+			active := WorkerCounts{GPU: req.ActiveWorkers.GPU, CPU: req.ActiveWorkers.CPU, IO: req.ActiveWorkers.IO}
+			remoteHR := NodeHeadroom{
+				CPUPercent:     req.CPUPercent,
+				GPUPercent:     req.GPUPercent,
+				EncoderPercent: req.EncoderPercent,
+				DecoderPercent: req.DecoderPercent,
+				IOWaitPercent:  req.IOWaitPercent,
+				HasNVENC:       req.HasNVENC,
+			}
+			eff := s.AssessAutoLimits(req.NodeID, cap, active, remoteHR, bnCtx, req.HasNVENC, time.Now())
+			effectiveLimits = &eff
+		}
 	}
 
 	slotAvailable := func(slot db.WorkerType) bool {
 		if slot == db.WorkerGPU && !req.HasNVENC {
+			return false
+		}
+		if effectiveLimits != nil {
+			switch slot {
+			case db.WorkerGPU:
+				return req.ActiveWorkers.GPU < effectiveLimits.GPU
+			case db.WorkerCPU:
+				return req.ActiveWorkers.CPU < effectiveLimits.CPU
+			case db.WorkerIO:
+				return req.ActiveWorkers.IO < effectiveLimits.IO
+			}
 			return false
 		}
 		if req.MaxWorkers == nil {
@@ -1192,15 +1414,15 @@ func (s *Scheduler) ClaimRemoteJob(_ context.Context, req *nodegrpc.ClaimJobRequ
 			AllowCPUForGPU: req.AllowCPUForGPU,
 			AllowGPUForCPU: req.AllowGPUForCPU,
 		}
-		if smart {
-			if !bnCtx.HasCPUBound {
+		if effectiveAuto {
+			if !bnCtx.HasCPUBound && (!effectiveAuto || req.CPUPercent < 70) {
 				schedSpec.AllowCPUForGPU = true
 			}
-			if req.HasNVENC && !bnCtx.HasGPUBound {
+			if req.HasNVENC && !bnCtx.HasGPUBound && req.EncoderPercent < 70 && req.GPUPercent < 80 {
 				schedSpec.AllowGPUForCPU = true
 			}
 		}
-		if slot, forceCPU, ok := PickOverflowSlot(queued[i].WorkerType, schedSpec, hasNativeQueued[db.WorkerCPU], hasNativeQueued[db.WorkerGPU]); ok && (!smart || allowOverflowForBottleneck(slot, bnCtx)) {
+		if slot, forceCPU, ok := PickOverflowSlot(queued[i].WorkerType, schedSpec, hasNativeQueued[db.WorkerCPU], hasNativeQueued[db.WorkerGPU]); ok && (!effectiveAuto || allowOverflowForBottleneck(slot, bnCtx)) {
 			if resp, claimed := claimWithSlot(queued[i], slot, forceCPU); claimed {
 				return resp, nil
 			}

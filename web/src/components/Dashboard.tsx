@@ -33,6 +33,7 @@ export function Dashboard({ mode = 'live', refreshKey = 0, onStats, onNodesChang
   const [showSavedGB, setShowSavedGB] = useState(true);
   const [stats, setStats] = useState<DashboardStats | null>(null);
   const [nodes, setNodes] = useState<RemoteNode[]>([]);
+  const [intelligentQueuing, setIntelligentQueuing] = useState<boolean>(true);
   const [editingNode, setEditingNode] = useState<RemoteNode | null>(null);
   const [util, setUtil] = useState<NodeUtilizationResponse>({ nodes: [], series: [] });
 
@@ -47,6 +48,9 @@ export function Dashboard({ mode = 'live', refreshKey = 0, onStats, onNodesChang
       api.listNodes().then((list) => {
         setNodes(list);
         onNodesChange?.(list);
+      }).catch(() => {});
+      api.getWorkers().then((w) => {
+        setIntelligentQueuing(w.intelligent_queuing !== false);
       }).catch(() => {});
       api.nodesUtilization().then(setUtil).catch(() => {});
     }
@@ -253,6 +257,14 @@ export function Dashboard({ mode = 'live', refreshKey = 0, onStats, onNodesChang
                           <Zap className="h-2.5 w-2.5" /> GPU
                         </span>
                       )}
+                      {(node.effective_auto_workers ?? (node.auto_workers !== false)) && (
+                        <span
+                          title="Automatic worker scaling enabled (configured counts act as maximum caps)"
+                          className="inline-flex items-center rounded bg-sky-500/15 px-1.5 py-0.5 text-[10px] font-medium text-sky-300"
+                        >
+                          Auto
+                        </span>
+                      )}
                       <span>· {node.paused ? 'Paused' : 'Running'}</span>
                     </div>
                   </div>
@@ -267,10 +279,18 @@ export function Dashboard({ mode = 'live', refreshKey = 0, onStats, onNodesChang
                   ] as const).map(({ key, label, icon: Icon, color }) => {
                     const hasGPU = node.capabilities ? node.capabilities.includes('gpu') : node.has_nvenc;
                     const disabled = key === 'gpu' && !hasGPU;
+                    const isAuto = node.effective_auto_workers ?? (node.auto_workers !== false);
+                    const effVal = node.effective_workers?.[key];
+                    const maxVal = disabled ? 0 : (node.workers?.[key] ?? 0);
+                    const stepperTitle = disabled
+                      ? 'No compatible GPU detected on this node'
+                      : isAuto
+                        ? `Max ${label} workers (Auto scaling${effVal !== undefined ? `: target ${effVal}/${maxVal}` : ''})`
+                        : `Static ${label} workers`;
                     return (
                       <div
                         key={key}
-                        title={disabled ? 'No compatible GPU detected on this node' : undefined}
+                        title={stepperTitle}
                         className={`flex items-center gap-1.5 rounded-lg border border-neutral-800 bg-black px-2.5 py-1 ${
                           disabled ? 'opacity-40 cursor-not-allowed' : ''
                         }`}
@@ -321,6 +341,7 @@ export function Dashboard({ mode = 'live', refreshKey = 0, onStats, onNodesChang
 
       <NodeSettingsModal
         node={editingNode}
+        intelligentQueuing={intelligentQueuing}
         onClose={() => setEditingNode(null)}
         onSaved={(updated) => setNodes((prev) => prev.map((n) => (n.node_id === updated.node_id ? updated : n)))}
         onDeleted={(nodeId) => setNodes((prev) => prev.filter((n) => n.node_id !== nodeId))}

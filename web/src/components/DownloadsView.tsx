@@ -9,6 +9,7 @@ export function DownloadsView({ section = 'all' }: { section?: 'nodes' | 'downlo
   const [grpcPort, setGrpcPort] = useState<number>(9494);
   const [serverVersion, setServerVersion] = useState<string>('');
   const [nodes, setNodes] = useState<RemoteNode[]>([]);
+  const [intelligentQueuing, setIntelligentQueuing] = useState<boolean>(true);
   const [nameDrafts, setNameDrafts] = useState<Record<string, string>>({});
   const [editingNode, setEditingNode] = useState<RemoteNode | null>(null);
   const [copiedKey, setCopiedKey] = useState<string>('');
@@ -17,11 +18,12 @@ export function DownloadsView({ section = 'all' }: { section?: 'nodes' | 'downlo
 
   const load = async () => {
     try {
-      const [dl, n] = await Promise.all([api.listDownloads(), api.listNodes()]);
+      const [dl, n, w] = await Promise.all([api.listDownloads(), api.listNodes(), api.getWorkers().catch(() => null)]);
       setBinaries(dl.binaries || []);
       if (dl.grpc_port) setGrpcPort(dl.grpc_port);
       if (dl.server_version) setServerVersion(dl.server_version);
       setNodes(n || []);
+      if (w) setIntelligentQueuing(w.intelligent_queuing !== false);
     } catch {
       // ignore transient errors
     }
@@ -261,6 +263,7 @@ export function DownloadsView({ section = 'all' }: { section?: 'nodes' | 'downlo
       <NodeSettingsModal
         inline
         node={editingNode}
+        intelligentQueuing={intelligentQueuing}
         onClose={() => setEditingNode(null)}
         onSaved={(updated) => setNodes((prev) => prev.map((n) => (n.node_id === updated.node_id ? updated : n)))}
         onDeleted={(nodeId) => setNodes((prev) => prev.filter((n) => n.node_id !== nodeId))}

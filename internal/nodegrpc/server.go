@@ -42,8 +42,11 @@ type RemoteNode struct {
 	AutoUpdate            bool        `json:"auto_update"`
 	RunOnStartup          bool        `json:"run_on_startup"`
 	RunMode               string      `json:"run_mode"`
-	AllowCPUForGPU        bool        `json:"allow_cpu_for_gpu"`
-	AllowGPUForCPU        bool        `json:"allow_gpu_for_cpu"`
+	AllowCPUForGPU        bool         `json:"allow_cpu_for_gpu"`
+	AllowGPUForCPU        bool         `json:"allow_gpu_for_cpu"`
+	AutoWorkers           bool         `json:"auto_workers"`
+	EffectiveAutoWorkers  bool         `json:"effective_auto_workers"`
+	EffectiveWorkers      *NodeWorkers `json:"effective_workers,omitempty"`
 	UpdatePending         bool        `json:"update_pending,omitempty"`
 	pendingUpdateFilename string
 	IsLocal               bool        `json:"is_local"`
@@ -139,6 +142,7 @@ func (h *Hub) SetStore(store *db.DB) {
 				RunMode:        r.RunMode,
 				AllowCPUForGPU: r.AllowCPUForGPU,
 				AllowGPUForCPU: r.AllowGPUForCPU,
+				AutoWorkers:    r.AutoWorkers,
 				Online:         false,
 				Paused:         r.Paused,
 				Workers:        NodeWorkers{GPU: r.GPUWorkers, CPU: r.CPUWorkers, IO: r.IOWorkers},
@@ -272,6 +276,23 @@ func (h *Hub) SetNodeOverflow(nodeID string, allowCPUForGPU, allowGPUForCPU bool
 	h.mu.Unlock()
 	if store != nil {
 		_ = store.UpdateRemoteNodeOverflow(nodeID, allowCPUForGPU, allowGPUForCPU)
+	}
+	return nil
+}
+
+// SetNodeAutoWorkers updates and persists whether a remote node uses automatic worker scaling.
+func (h *Hub) SetNodeAutoWorkers(nodeID string, autoWorkers bool) error {
+	h.mu.Lock()
+	n, ok := h.nodes[nodeID]
+	if !ok {
+		h.mu.Unlock()
+		return fmt.Errorf("node %q not found", nodeID)
+	}
+	n.AutoWorkers = autoWorkers
+	store := h.store
+	h.mu.Unlock()
+	if store != nil {
+		_ = store.UpdateRemoteNodeAutoWorkers(nodeID, autoWorkers)
 	}
 	return nil
 }
@@ -471,6 +492,7 @@ func (h *Hub) RegisterNode(_ context.Context, req *RegisterRequest) (*RegisterRe
 	runMode := "windowed"
 	allowCPUForGPU := false
 	allowGPUForCPU := false
+	autoWorkers := true
 	workers := NodeWorkers{GPU: gpuDefault, CPU: 1, IO: 1}
 	cacheDir := req.CacheDir
 	hostname := req.Hostname
@@ -483,6 +505,7 @@ func (h *Hub) RegisterNode(_ context.Context, req *RegisterRequest) (*RegisterRe
 		}
 		allowCPUForGPU = existing.AllowCPUForGPU
 		allowGPUForCPU = existing.AllowGPUForCPU
+		autoWorkers = existing.AutoWorkers
 		workers = existing.Workers
 		if existing.Hostname != "" {
 			hostname = existing.Hostname
@@ -512,6 +535,7 @@ func (h *Hub) RegisterNode(_ context.Context, req *RegisterRequest) (*RegisterRe
 		RunMode:               runMode,
 		AllowCPUForGPU:        allowCPUForGPU,
 		AllowGPUForCPU:        allowGPUForCPU,
+		AutoWorkers:           autoWorkers,
 		UpdatePending:         updatePending,
 		pendingUpdateFilename: pendingFilename,
 		CPUCores:              req.CPUCores,
@@ -545,6 +569,7 @@ func (h *Hub) RegisterNode(_ context.Context, req *RegisterRequest) (*RegisterRe
 			RunMode:        node.RunMode,
 			AllowCPUForGPU: node.AllowCPUForGPU,
 			AllowGPUForCPU: node.AllowGPUForCPU,
+			AutoWorkers:    node.AutoWorkers,
 			LastHeartbeat:  node.LastHeartbeat,
 		})
 	}
@@ -792,11 +817,25 @@ func (h *Hub) ClaimJob(ctx context.Context, req *ClaimJobRequest) (*ClaimJobResp
 	paused := registered && n.Paused
 	incompatible := registered && (!version.IsCompatible(n.Version) || n.UpdatePending)
 	var wCopy NodeWorkers
-	var allowCPUForGPU, allowGPUForCPU bool
+	var allowCPUForGPU, allowGPUForCPU, autoWorkers bool
+	var cpuPct, gpuPct, encPct, decPct, ioWaitPct float64
 	if registered {
 		wCopy = n.Workers
 		allowCPUForGPU = n.AllowCPUForGPU
 		allowGPUForCPU = n.AllowGPUForCPU
+		autoWorkers = n.AutoWorkers
+		cpuPct = n.CPUPercent
+		gpuPct = n.GPUPercent
+		encPct = n.EncoderPercent
+		decPct = n.DecoderPercent
+		ioWaitPct = n.IOWaitPercent
+	}
+	otherNVENCOnline := false
+	for id, other := range h.nodes {
+		if id != req.NodeID && other.Online && !other.Paused && other.HasNVENC && other.Workers.GPU > 0 {
+			otherNVENCOnline = true
+			break
+		}
 	}
 	hasWorkers := registered && (wCopy.GPU > 0 || wCopy.CPU > 0 || wCopy.IO > 0)
 	h.mu.RUnlock()
@@ -810,6 +849,13 @@ func (h *Hub) ClaimJob(ctx context.Context, req *ClaimJobRequest) (*ClaimJobResp
 	reqCopy.MaxWorkers = &wCopy
 	reqCopy.AllowCPUForGPU = allowCPUForGPU
 	reqCopy.AllowGPUForCPU = allowGPUForCPU
+	reqCopy.AutoWorkers = autoWorkers
+	reqCopy.CPUPercent = cpuPct
+	reqCopy.GPUPercent = gpuPct
+	reqCopy.EncoderPercent = encPct
+	reqCopy.DecoderPercent = decPct
+	reqCopy.IOWaitPercent = ioWaitPct
+	reqCopy.OtherNVENCOnline = otherNVENCOnline
 	resp, err := cb(ctx, &reqCopy)
 	if err != nil || resp == nil || !resp.HasJob {
 		return resp, err
