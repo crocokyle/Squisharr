@@ -204,6 +204,10 @@ func Evaluate(spec TargetProfileSpec, probe *scanner.ProbeResult, filePath strin
 				var keep []int
 				dropped := false
 				for _, s := range subs {
+					if isUnsupportedSubtitleCodec(s.CodecName) {
+						dropped = true
+						continue
+					}
 					if containsFold(spec.Subtitles.KeepLanguages, s.Language()) {
 						keep = append(keep, s.Index)
 					} else {
@@ -224,6 +228,11 @@ func Evaluate(spec TargetProfileSpec, probe *scanner.ProbeResult, filePath strin
 	}
 
 	return res
+}
+
+func isUnsupportedSubtitleCodec(codec string) bool {
+	c := strings.TrimSpace(strings.ToLower(codec))
+	return c == "" || c == "none"
 }
 
 func containsFold(list []string, target string) bool {

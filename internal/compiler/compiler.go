@@ -86,7 +86,7 @@ func Compile(
 					args = append(args, "-map", fmt.Sprintf("0:%d", idx))
 				}
 			}
-		} else if ext == "mp4" || ext == "m4v" {
+		} else if ext == "mp4" || ext == "m4v" || hasIncompatibleSubtitles(probe, ext) {
 			for _, s := range probe.SubtitleStreams() {
 				if isSubtitleCompatible(probe, s.Index, ext) {
 					args = append(args, "-map", fmt.Sprintf("0:%d", s.Index))
@@ -104,13 +104,17 @@ func Compile(
 		if videoTask.TonemapSDR {
 			filters = append(filters, "zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv,format=yuv420p")
 		}
-		if sf := provider.BuildScaleFilter(videoTask.TargetHeight, gpuPipe); sf != "" {
+		tenBit := videoTask.PreserveHDR10
+		if spec.Video.Advanced.TenBit != nil {
+			tenBit = *spec.Video.Advanced.TenBit
+		}
+		if sf := provider.BuildScaleFilter(videoTask.TargetHeight, gpuPipe, tenBit); sf != "" {
 			filters = append(filters, sf)
 		}
 		if len(filters) > 0 {
 			args = append(args, "-vf", strings.Join(filters, ","))
 		}
-		args = append(args, provider.BuildEncodeArgs(*videoTask, spec)...)
+		args = append(args, provider.BuildEncodeArgs(*videoTask, spec, gpuPipe)...)
 		if (ext == "mp4" || ext == "m4v") && strings.EqualFold(videoTask.TargetCodec, "hevc") {
 			args = append(args, "-tag:v", "hvc1")
 		}
@@ -175,19 +179,31 @@ func hasSubtitleCodec(probe *scanner.ProbeResult, codec string) bool {
 }
 
 func isSubtitleCompatible(probe *scanner.ProbeResult, streamIdx int, ext string) bool {
-	if ext != "mp4" && ext != "m4v" {
-		return true
-	}
 	if probe == nil {
 		return true
 	}
 	for _, s := range probe.Streams {
 		if s.Index == streamIdx {
-			c := strings.ToLower(s.CodecName)
-			if c == "hdmv_pgs_subtitle" || c == "dvd_subtitle" {
+			c := strings.TrimSpace(strings.ToLower(s.CodecName))
+			if c == "" || c == "none" {
+				return false
+			}
+			if (ext == "mp4" || ext == "m4v") && (c == "hdmv_pgs_subtitle" || c == "dvd_subtitle") {
 				return false
 			}
 		}
 	}
 	return true
+}
+
+func hasIncompatibleSubtitles(probe *scanner.ProbeResult, ext string) bool {
+	if probe == nil {
+		return false
+	}
+	for _, s := range probe.SubtitleStreams() {
+		if !isSubtitleCompatible(probe, s.Index, ext) {
+			return true
+		}
+	}
+	return false
 }

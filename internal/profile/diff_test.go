@@ -73,3 +73,33 @@ func TestParseSpecAllowsMaxSizeRatioOver100Percent(t *testing.T) {
 		t.Fatalf("expected require_smaller=true and max_size_ratio=1.3, got %+v", spec.Guardrail)
 	}
 }
+
+func TestEvaluateDropsUnsupportedSubtitleCodec(t *testing.T) {
+	spec := TargetProfileSpec{
+		Container: ContainerSpec{Mode: ModeAnyOf, Target: "mkv"},
+		Video:     VideoSpec{Mode: ModeAnyOf, Codecs: []string{"hevc"}},
+		Subtitles: SubtitleSpec{Mode: SubKeepLangs, KeepLanguages: []string{"eng"}},
+	}
+	probe := &scanner.ProbeResult{
+		Streams: []scanner.ProbeStream{
+			{Index: 0, CodecType: "video", CodecName: "hevc", Height: 1080},
+			{Index: 1, CodecType: "subtitle", CodecName: "subrip", Tags: map[string]string{"language": "eng"}},
+			{Index: 2, CodecType: "subtitle", CodecName: "", Tags: map[string]string{"language": "eng"}},
+			{Index: 3, CodecType: "subtitle", CodecName: "none", Tags: map[string]string{"language": "eng"}},
+		},
+	}
+
+	res := Evaluate(spec, probe, "/media/futurama.mkv")
+	if res.Compliant {
+		t.Fatal("expected non-compliant when unsupported subtitle streams are present")
+	}
+	var subTask *Task
+	for i := range res.Tasks {
+		if res.Tasks[i].Type == TaskSubtitleFilter {
+			subTask = &res.Tasks[i]
+		}
+	}
+	if subTask == nil || subTask.StripAll || len(subTask.KeepIndices) != 1 || subTask.KeepIndices[0] != 1 {
+		t.Fatalf("expected only stream 1 to be kept, got %+v", subTask)
+	}
+}

@@ -23,8 +23,8 @@ type EncoderProvider interface {
 	Name() string
 	Detect(ctx context.Context, ffmpegPath string) (Capabilities, error)
 	BuildDecodeArgs(in scanner.ProbeStream, tonemapSDR bool) (args []string, gpuPipeline bool)
-	BuildScaleFilter(targetHeight int, gpuPipeline bool) string
-	BuildEncodeArgs(task profile.Task, spec profile.TargetProfileSpec) []string
+	BuildScaleFilter(targetHeight int, gpuPipeline bool, tenBit bool) string
+	BuildEncodeArgs(task profile.Task, spec profile.TargetProfileSpec, gpuPipeline bool) []string
 }
 
 // NVENCProvider implements EncoderProvider for NVIDIA NVENC/CUVID.
@@ -89,17 +89,33 @@ func (NVENCProvider) BuildDecodeArgs(in scanner.ProbeStream, tonemapSDR bool) ([
 	return []string{"-hwaccel", "cuda", "-hwaccel_output_format", "cuda"}, true
 }
 
-func (NVENCProvider) BuildScaleFilter(targetHeight int, gpuPipeline bool) string {
-	if targetHeight <= 0 {
+func (NVENCProvider) BuildScaleFilter(targetHeight int, gpuPipeline bool, tenBit bool) string {
+	if gpuPipeline {
+		if targetHeight > 0 && tenBit {
+			return fmt.Sprintf("scale_cuda=-2:%d:format=p010le", targetHeight)
+		}
+		if targetHeight > 0 {
+			return fmt.Sprintf("scale_cuda=-2:%d", targetHeight)
+		}
+		if tenBit {
+			return "scale_cuda=format=p010le"
+		}
 		return ""
 	}
-	if gpuPipeline {
-		return fmt.Sprintf("scale_cuda=-2:%d", targetHeight)
+	if targetHeight <= 0 {
+		return ""
 	}
 	return fmt.Sprintf("scale=-2:%d", targetHeight)
 }
 
-func (NVENCProvider) BuildEncodeArgs(task profile.Task, spec profile.TargetProfileSpec) []string {
+func wantsNVENC10Bit(task profile.Task, spec profile.TargetProfileSpec) bool {
+	if spec.Video.Advanced.TenBit != nil {
+		return *spec.Video.Advanced.TenBit
+	}
+	return task.PreserveHDR10
+}
+
+func (NVENCProvider) BuildEncodeArgs(task profile.Task, spec profile.TargetProfileSpec, gpuPipeline bool) []string {
 	enc := "hevc_nvenc"
 	switch strings.ToLower(task.TargetCodec) {
 	case "h264":
@@ -126,9 +142,10 @@ func (NVENCProvider) BuildEncodeArgs(task profile.Task, spec profile.TargetProfi
 	}
 
 	args := []string{"-c:v", enc, "-preset", preset, "-rc", "vbr", "-cq", fmt.Sprintf("%d", cq)}
-	if task.PreserveHDR10 && (spec.Video.Advanced.TenBit == nil || *spec.Video.Advanced.TenBit) {
-		args = append(args, "-pix_fmt", "p010le")
-	} else if spec.Video.Advanced.TenBit != nil && *spec.Video.Advanced.TenBit {
+	// In full-GPU CUDA pipeline mode, pixel format conversion is handled inside scale_cuda
+	// (via :format=p010le); passing -pix_fmt p010le inserts a software format filter that fails
+	// to link against CUDA hardware frames.
+	if !gpuPipeline && wantsNVENC10Bit(task, spec) {
 		args = append(args, "-pix_fmt", "p010le")
 	}
 	if spec.Video.Advanced.MaxBitrateKbps != nil && *spec.Video.Advanced.MaxBitrateKbps > 0 {
@@ -151,14 +168,14 @@ func (CPUProvider) BuildDecodeArgs(_ scanner.ProbeStream, _ bool) ([]string, boo
 	return nil, false
 }
 
-func (CPUProvider) BuildScaleFilter(targetHeight int, _ bool) string {
+func (CPUProvider) BuildScaleFilter(targetHeight int, _ bool, _ bool) string {
 	if targetHeight <= 0 {
 		return ""
 	}
 	return fmt.Sprintf("scale=-2:%d", targetHeight)
 }
 
-func (CPUProvider) BuildEncodeArgs(task profile.Task, spec profile.TargetProfileSpec) []string {
+func (CPUProvider) BuildEncodeArgs(task profile.Task, spec profile.TargetProfileSpec, _ bool) []string {
 	enc := "libx265"
 	switch strings.ToLower(task.TargetCodec) {
 	case "h264":

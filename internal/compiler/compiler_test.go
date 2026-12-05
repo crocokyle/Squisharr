@@ -83,3 +83,54 @@ func TestCompileIOOnlyRemux(t *testing.T) {
 		t.Fatalf("expected stream copy for IO remux: %v", cmd.Args)
 	}
 }
+
+func TestCompileFullGPUPipeline10BitUsesScaleCudaFormat(t *testing.T) {
+	tenBit := true
+	spec := profile.TargetProfileSpec{
+		Container:  profile.ContainerSpec{Mode: profile.ModeAnyOf, Target: "mkv"},
+		Video:      profile.VideoSpec{Mode: profile.ModeAnyOf, Codecs: []string{"hevc"}, QualityPreset: profile.QualityBalanced, Advanced: profile.VideoAdvanced{TenBit: &tenBit}},
+		Resolution: profile.ResolutionSpec{Operator: profile.ResLTE, Height: 1080},
+	}
+	probe := &scanner.ProbeResult{
+		Streams: []scanner.ProbeStream{
+			{Index: 0, CodecType: "video", CodecName: "hevc", Height: 2160, PixFmt: "yuv420p10le"},
+			{Index: 1, CodecType: "audio", CodecName: "aac", Channels: 2},
+		},
+	}
+	diff := profile.Evaluate(spec, probe, "/media/theboys.mkv")
+	cmd := Compile(diff, spec, probe, NVENCProvider{}, "/media/theboys.mkv", "/cache/theboys.tmp.mkv")
+
+	if cmd.PipelineMode != "gpu" {
+		t.Fatalf("expected gpu pipeline, got %s", cmd.PipelineMode)
+	}
+	joined := strings.Join(cmd.Args, " ")
+	if !strings.Contains(joined, "scale_cuda=-2:1080:format=p010le") {
+		t.Fatalf("expected scale_cuda=-2:1080:format=p010le in args: %s", joined)
+	}
+	if slices.Contains(cmd.Args, "-pix_fmt") {
+		t.Fatalf("did not expect software -pix_fmt flag in full-GPU CUDA pipeline: %v", cmd.Args)
+	}
+}
+
+func TestCompileSkipsUnsupportedSubtitleStreamWhenSubKeepAll(t *testing.T) {
+	spec := profile.TargetProfileSpec{
+		Container: profile.ContainerSpec{Mode: profile.ModeAnyOf, Target: "mkv"},
+		Video:     profile.VideoSpec{Mode: profile.ModeAnyOf, Codecs: []string{"hevc"}},
+	}
+	probe := &scanner.ProbeResult{
+		Streams: []scanner.ProbeStream{
+			{Index: 0, CodecType: "video", CodecName: "h264", Height: 1080, PixFmt: "yuv420p"},
+			{Index: 1, CodecType: "subtitle", CodecName: "subrip"},
+			{Index: 2, CodecType: "subtitle", CodecName: ""},
+		},
+	}
+	diff := profile.Evaluate(spec, probe, "/media/show.mkv")
+	cmd := Compile(diff, spec, probe, CPUProvider{}, "/media/show.mkv", "/cache/show.tmp.mkv")
+
+	if slices.Contains(cmd.Args, "0:s?") {
+		t.Fatalf("expected explicit compatible subtitle mapping instead of 0:s?: %v", cmd.Args)
+	}
+	if !slices.Contains(cmd.Args, "0:1") || slices.Contains(cmd.Args, "0:2") {
+		t.Fatalf("expected stream 0:1 mapped and unsupported stream 0:2 skipped: %v", cmd.Args)
+	}
+}
