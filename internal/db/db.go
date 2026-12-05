@@ -762,15 +762,25 @@ func (d *DB) MarkJobStartedForNode(jobID, nodeID string, startedAt time.Time, wo
 	return err
 }
 
+// UpdateJobExecutionDetails updates a running job's live original size, task diff, and compiled FFmpeg command
+// so the UI and history always reflect what actually ran (even after profile edits or file replacements).
+func (d *DB) UpdateJobExecutionDetails(jobID string, originalSizeBytes int64, taskDiffJSON, ffmpegCommand string) error {
+	_, err := d.sql.Exec(
+		`UPDATE jobs SET original_size_bytes = ?, task_diff_json = ?, ffmpeg_command = ? WHERE id = ?`,
+		originalSizeBytes, taskDiffJSON, ffmpegCommand, jobID,
+	)
+	return err
+}
+
 // UpdateJobCompletion updates a job's execution outcome, verification, and log metadata.
 func (d *DB) UpdateJobCompletion(j *Job) error {
 	_, err := d.sql.Exec(
 		`UPDATE jobs SET
-			status = ?, exit_code = ?, error_summary = ?, output_size_bytes = ?,
+			status = ?, exit_code = ?, error_summary = ?, original_size_bytes = CASE WHEN ? > 0 THEN ? ELSE original_size_bytes END, output_size_bytes = ?,
 			verification_json = ?, log_path = ?, log_size_bytes = ?,
 			started_at = ?, finished_at = ?, duration_ms = ?
 		WHERE id = ?`,
-		string(j.Status), j.ExitCode, j.ErrorSummary, j.OutputSizeBytes,
+		string(j.Status), j.ExitCode, j.ErrorSummary, j.OriginalSizeBytes, j.OriginalSizeBytes, j.OutputSizeBytes,
 		j.VerificationJSON, j.LogPath, j.LogSizeBytes,
 		j.StartedAt, j.FinishedAt, j.DurationMS, j.ID,
 	)

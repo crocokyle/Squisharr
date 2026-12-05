@@ -827,6 +827,9 @@ func (s *Scheduler) finalizeTranscode(
 	}
 	verBytes, _ := json.Marshal(ver)
 	job.VerificationJSON = string(verBytes)
+	if ver.OriginalSize > 0 {
+		job.OriginalSizeBytes = ver.OriginalSize
+	}
 	if ver.OutputSize > 0 {
 		job.OutputSizeBytes = &ver.OutputSize
 	}
@@ -1294,6 +1297,16 @@ func (s *Scheduler) dispatchJobWithHandoff(ctx context.Context, job *db.Job, for
 		enc = compiler.CPUProvider{}
 	}
 	compiled := compiler.Compile(diff, spec, &probe, enc, inputPath, tempOut)
+	if diffBytes, mErr := json.Marshal(diff.Tasks); mErr == nil {
+		job.TaskDiffJSON = string(diffBytes)
+	}
+	job.FFmpegCommand = s.ffmpegPath + " " + strings.Join(compiled.Args, " ")
+	if st, sErr := os.Stat(mf.Path); sErr == nil && st.Size() > 0 {
+		job.OriginalSizeBytes = st.Size()
+	} else if mf.SizeBytes > 0 {
+		job.OriginalSizeBytes = mf.SizeBytes
+	}
+	_ = s.store.UpdateJobExecutionDetails(job.ID, job.OriginalSizeBytes, job.TaskDiffJSON, job.FFmpegCommand)
 	_ = s.executeJob(ctx, job, *mf, *lib, spec, compiled, onTranscodeDone)
 }
 
@@ -1384,12 +1397,22 @@ func (s *Scheduler) ClaimRemoteJob(_ context.Context, req *nodegrpc.ClaimJobRequ
 			return nil, false
 		}
 		compiled := compiler.Compile(diff, spec, &probe, enc, "{{INPUT}}", "{{OUTPUT}}")
+		origSize := mf.SizeBytes
+		if st, sErr := os.Stat(mf.Path); sErr == nil && st.Size() > 0 {
+			origSize = st.Size()
+		}
+		taskDiffJSON := job.TaskDiffJSON
+		if diffBytes, mErr := json.Marshal(diff.Tasks); mErr == nil {
+			taskDiffJSON = string(diffBytes)
+		}
+		cmdStr := "ffmpeg " + strings.Join(compiled.Args, " ")
+		_ = s.store.UpdateJobExecutionDetails(job.ID, origSize, taskDiffJSON, cmdStr)
 		return &nodegrpc.ClaimJobResponse{
 			HasJob:         true,
 			JobID:          job.ID,
 			WorkerType:     string(slot),
 			InputPath:      mf.Path,
-			InputSizeBytes: mf.SizeBytes,
+			InputSizeBytes: origSize,
 			DurationSec:    probe.DurationSeconds(),
 			OutputExt:      diff.TargetContainer,
 			FFmpegArgs:     compiled.Args,
