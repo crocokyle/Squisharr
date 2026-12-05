@@ -900,18 +900,33 @@ func (s *Server) handleDashboardStatsForMode(isTest bool) http.HandlerFunc {
 			series = []db.ThroughputPoint{}
 		}
 		var nodeCaps []db.NodeWorkerCapacity
+		var runningETAs map[string]float64
 		if s.sched != nil {
 			counts := s.sched.GetWorkerCounts()
+			allowCPU, allowGPU := s.sched.GetLocalOverflow()
 			gpuW := counts.GPU
 			if s.encoder == nil || s.encoder.Name() != "nvenc" {
 				gpuW = 0
+				allowGPU = false
 			}
 			nodeCaps = append(nodeCaps, db.NodeWorkerCapacity{
-				NodeID: "local",
-				GPU:    gpuW,
-				CPU:    counts.CPU,
-				IO:     counts.IO,
+				NodeID:         "local",
+				GPU:            gpuW,
+				CPU:            counts.CPU,
+				IO:             counts.IO,
+				Paused:         s.sched.IsPaused(),
+				AllowCPUForGPU: allowCPU,
+				AllowGPUForCPU: allowGPU,
 			})
+			if s.sched.Tracker != nil {
+				snap := s.sched.Tracker.Snapshot()
+				runningETAs = make(map[string]float64, len(snap))
+				for id, info := range snap {
+					if info.ETASec > 0 {
+						runningETAs[id] = info.ETASec
+					}
+				}
+			}
 		}
 		if s.hub != nil {
 			for _, n := range s.hub.ListNodes() {
@@ -919,18 +934,23 @@ func (s *Server) handleDashboardStatsForMode(isTest bool) http.HandlerFunc {
 					continue
 				}
 				gpuW := n.Workers.GPU
+				allowGPU := n.AllowGPUForCPU
 				if !n.HasNVENC {
 					gpuW = 0
+					allowGPU = false
 				}
 				nodeCaps = append(nodeCaps, db.NodeWorkerCapacity{
-					NodeID: n.NodeID,
-					GPU:    gpuW,
-					CPU:    n.Workers.CPU,
-					IO:     n.Workers.IO,
+					NodeID:         n.NodeID,
+					GPU:            gpuW,
+					CPU:            n.Workers.CPU,
+					IO:             n.Workers.IO,
+					Paused:         n.Paused,
+					AllowCPUForGPU: n.AllowCPUForGPU,
+					AllowGPUForCPU: allowGPU,
 				})
 			}
 		}
-		buckets, etaSec, err := s.store.GetQueueETAWithNodes(isTest, nodeCaps)
+		buckets, etaSec, err := s.store.GetQueueETAWithNodesAndRunning(isTest, nodeCaps, runningETAs)
 		if err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 			return

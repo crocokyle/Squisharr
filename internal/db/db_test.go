@@ -664,7 +664,7 @@ func TestGetQueueETAWithNodesPerNodeThroughput(t *testing.T) {
 		OriginalSizeBytes: 10000, QueuedAt: now,
 	})
 
-	// local has 2 GPU workers (2 * 1000 = 2000 B/s), anuhea has 2 GPU workers (2 * 4000 = 8000 B/s) => total 10,000 B/s => 1.0s ETA.
+	// Single 10,000-byte job cannot split across workers; it runs on the fastest slot (anuhea @ 4000 B/s) => 2.5s.
 	buckets, etaSec, err := store.GetQueueETAWithNodes(false, []NodeWorkerCapacity{
 		{NodeID: "local", GPU: 2, CPU: 1, IO: 1},
 		{NodeID: "anuhea", GPU: 2, CPU: 0, IO: 1},
@@ -672,7 +672,68 @@ func TestGetQueueETAWithNodesPerNodeThroughput(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetQueueETAWithNodes: %v", err)
 	}
-	if etaSec < 0.99 || etaSec > 1.01 {
-		t.Fatalf("expected 1.0s ETA from 2*1000 + 2*4000 = 10000 B/s, got %.4fs (buckets=%+v)", etaSec, buckets)
+	if etaSec < 2.49 || etaSec > 2.51 {
+		t.Fatalf("expected 2.5s ETA on fastest node slot (10000 / 4000), got %.4fs (buckets=%+v)", etaSec, buckets)
+	}
+}
+
+func TestGetQueueETAWithNodesDurationAndRunning(t *testing.T) {
+	store, err := Open(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer store.Close()
+
+	prof, _ := store.CreateProfile("P", `{}`)
+	lib, _ := store.CreateLibrary("Lib", []string{"/media/tv"}, prof.ID, true, false)
+
+	// 120s video transcoded in 30s on anuhea => 4.0x realtime speed.
+	mfDone := &MediaFile{
+		LibraryID: lib.ID, Path: "/media/tv/done.mkv", SizeBytes: 5000, MtimeNS: 1, Status: FileStatusSuccess,
+		FFprobeJSON: `{"format":{"duration":"120.0"}}`,
+	}
+	// Currently running job with 15s remaining.
+	mfRun := &MediaFile{
+		LibraryID: lib.ID, Path: "/media/tv/run.mkv", SizeBytes: 5000, MtimeNS: 2, Status: FileStatusRunning,
+	}
+	// Queued 240s video_transcode job => takes 240 / 4.0 = 60s on anuhea.
+	mfQueued := &MediaFile{
+		LibraryID: lib.ID, Path: "/media/tv/queued.mkv", SizeBytes: 1000, MtimeNS: 3, Status: FileStatusQueued,
+		FFprobeJSON: `{"format":{"duration":"240.0"}}`,
+	}
+	_ = store.UpsertMediaFile(mfDone)
+	_ = store.UpsertMediaFile(mfRun)
+	_ = store.UpsertMediaFile(mfQueued)
+
+	now := time.Now().UTC()
+	_ = store.CreateJob(&Job{
+		ID: "done-vid", FileID: mfDone.ID, LibraryID: lib.ID, NodeID: "anuhea",
+		WorkerType: WorkerGPU, ProfileVersion: 1, Status: JobStatusSuccess,
+		TaskDiffJSON: `{"tasks":[{"type":"video_transcode"}]}`,
+		OriginalSizeBytes: 5000, DurationMS: 30000, QueuedAt: now, FinishedAt: &now,
+	})
+	_ = store.CreateJob(&Job{
+		ID: "run-vid", FileID: mfRun.ID, LibraryID: lib.ID, NodeID: "anuhea",
+		WorkerType: WorkerGPU, ProfileVersion: 1, Status: JobStatusRunning,
+		TaskDiffJSON: `{"tasks":[{"type":"video_transcode"}]}`,
+		OriginalSizeBytes: 5000, QueuedAt: now,
+	})
+	_ = store.CreateJob(&Job{
+		ID: "q-vid", FileID: mfQueued.ID, LibraryID: lib.ID,
+		WorkerType: WorkerGPU, ProfileVersion: 1, Status: JobStatusQueued,
+		TaskDiffJSON: `{"tasks":[{"type":"video_transcode"}]}`,
+		OriginalSizeBytes: 1000, QueuedAt: now,
+	})
+
+	// local is paused so only anuhea (1 GPU worker, running job has 15s left) drains queue: 15s + 60s = 75s.
+	_, etaSec, err := store.GetQueueETAWithNodesAndRunning(false, []NodeWorkerCapacity{
+		{NodeID: "local", GPU: 1, Paused: true},
+		{NodeID: "anuhea", GPU: 1, Paused: false},
+	}, map[string]float64{"run-vid": 15.0})
+	if err != nil {
+		t.Fatalf("GetQueueETAWithNodesAndRunning: %v", err)
+	}
+	if etaSec < 74.9 || etaSec > 75.1 {
+		t.Fatalf("expected 75.0s ETA (15s running + 240s/4x = 60s), got %.4fs", etaSec)
 	}
 }

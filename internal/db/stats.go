@@ -1,8 +1,10 @@
 package db
 
 import (
-	"database/sql"
+	"encoding/json"
 	"fmt"
+	"strconv"
+	"strings"
 )
 
 // ThroughputPoint represents one time bucket on the Dashboard Throughput Graph.
@@ -189,102 +191,326 @@ type QueueBucketStats struct {
 
 // NodeWorkerCapacity describes an online node's assigned worker counts for ETA calculation.
 type NodeWorkerCapacity struct {
-	NodeID string
-	GPU    int
-	CPU    int
-	IO     int
+	NodeID         string
+	GPU            int
+	CPU            int
+	IO             int
+	Paused         bool
+	AllowCPUForGPU bool
+	AllowGPUForCPU bool
 }
 
 // GetQueueETA computes dynamic per-worker-type backlog ETA from rolling average throughput.
 func (d *DB) GetQueueETA(isTest bool) ([]QueueBucketStats, float64, error) {
-	return d.GetQueueETAWithNodes(isTest, nil)
+	return d.GetQueueETAWithNodesAndRunning(isTest, nil, nil)
 }
 
-// GetQueueETAWithNodes computes per-worker-type backlog ETA using each online node's own
-// successful job history (falling back to global/default baseline) scaled by its assigned workers.
+// GetQueueETAWithNodes computes backlog ETA using each online node's historical throughput
+// scaled by its assigned worker counts.
 func (d *DB) GetQueueETAWithNodes(isTest bool, nodes []NodeWorkerCapacity) ([]QueueBucketStats, float64, error) {
-	buckets := []WorkerType{WorkerGPU, WorkerCPU, WorkerIO}
-	out := make([]QueueBucketStats, 0, len(buckets))
-	var maxETA float64
+	return d.GetQueueETAWithNodesAndRunning(isTest, nodes, nil)
+}
 
-	for _, wt := range buckets {
-		var qCount int
-		var qBytes int64
-		_ = d.sql.QueryRow(
-			`SELECT COUNT(*), COALESCE(SUM(j.original_size_bytes), 0)
-			 FROM jobs j
-			 LEFT JOIN libraries l ON l.id = j.library_id
-			 WHERE j.status = 'queued' AND j.is_test = ? AND j.worker_type = ? AND (? = 1 OR l.enabled = 1)`,
-			boolToInt(isTest), string(wt), boolToInt(isTest),
-		).Scan(&qCount, &qBytes)
+// GetQueueETAWithNodesAndRunning simulates queue drain across all online nodes' assigned worker slots,
+// using per-node realtime speed (media_duration / job_duration) for video transcodes, bytes/sec for
+// non-video/I/O jobs, and remaining ETA of currently running jobs.
+func (d *DB) GetQueueETAWithNodesAndRunning(isTest bool, nodes []NodeWorkerCapacity, runningETAs map[string]float64) ([]QueueBucketStats, float64, error) {
+	type speedKey struct {
+		nodeID     string
+		workerType WorkerType
+		isVideo    bool
+	}
+	type speedAcc struct {
+		bpsSum   float64
+		bpsCount int
+		spdSum   float64
+		spdCount int
+	}
+	nodeAcc := map[speedKey]*speedAcc{}
+	globalAcc := map[speedKey]*speedAcc{}
+	addSample := func(m map[speedKey]*speedAcc, k speedKey, bps, spd float64) {
+		a := m[k]
+		if a == nil {
+			a = &speedAcc{}
+			m[k] = a
+		}
+		if bps > 0 && a.bpsCount < 25 {
+			a.bpsSum += bps
+			a.bpsCount++
+		}
+		if spd > 0 && a.spdCount < 25 {
+			a.spdSum += spd
+			a.spdCount++
+		}
+	}
 
-		var avgBps sql.NullFloat64
-		_ = d.sql.QueryRow(
-			`SELECT AVG(CAST(original_size_bytes AS REAL) / (CAST(duration_ms AS REAL) / 1000.0))
-			 FROM (SELECT original_size_bytes, duration_ms FROM jobs WHERE status = 'success' AND is_test = ? AND worker_type = ? AND duration_ms > 0 ORDER BY finished_at DESC LIMIT 25)`,
-			boolToInt(isTest), string(wt),
-		).Scan(&avgBps)
+	histRows, err := d.sql.Query(
+		`SELECT j.node_id, j.worker_type, j.task_diff_json, j.original_size_bytes, j.duration_ms, COALESCE(m.ffprobe_json, '')
+		 FROM jobs j
+		 LEFT JOIN media_files m ON m.id = j.file_id
+		 WHERE j.status = 'success' AND j.is_test = ? AND j.duration_ms > 0
+		 ORDER BY j.finished_at DESC
+		 LIMIT 200`,
+		boolToInt(isTest),
+	)
+	if err == nil {
+		for histRows.Next() {
+			var nodeID, wtStr, taskDiff, ffprobeJSON string
+			var origSize, durMS int64
+			if err := histRows.Scan(&nodeID, &wtStr, &taskDiff, &origSize, &durMS, &ffprobeJSON); err != nil {
+				continue
+			}
+			if nodeID == "" {
+				nodeID = "local"
+			}
+			wt := WorkerType(wtStr)
+			isVideo := strings.Contains(taskDiff, `"video_transcode"`)
+			durSec := float64(durMS) / 1000.0
+			if durSec <= 0 {
+				continue
+			}
+			bps := float64(origSize) / durSec
+			var spd float64
+			if isVideo {
+				if mediaDur := parseProbeDurationSec(ffprobeJSON); mediaDur > 0 {
+					spd = mediaDur / durSec
+				}
+			}
+			addSample(nodeAcc, speedKey{nodeID: nodeID, workerType: wt, isVideo: isVideo}, bps, spd)
+			addSample(globalAcc, speedKey{workerType: wt, isVideo: isVideo}, bps, spd)
+		}
+		_ = histRows.Close()
+	}
 
-		globalBps := avgBps.Float64
-		if globalBps <= 0 {
-			// Sensible fallback baseline before first completed job.
-			switch wt {
-			case WorkerGPU:
-				globalBps = 25 * 1024 * 1024
-			case WorkerCPU:
-				globalBps = 5 * 1024 * 1024
-			default:
-				globalBps = 80 * 1024 * 1024
+	defaultBps := func(wt WorkerType, isVideo bool) float64 {
+		if !isVideo {
+			if wt == WorkerCPU {
+				return 40 * 1024 * 1024
+			}
+			return 80 * 1024 * 1024
+		}
+		switch wt {
+		case WorkerGPU:
+			return 25 * 1024 * 1024
+		case WorkerCPU:
+			return 5 * 1024 * 1024
+		default:
+			return 80 * 1024 * 1024
+		}
+	}
+	defaultVideoSpeed := func(wt WorkerType) float64 {
+		switch wt {
+		case WorkerGPU:
+			return 4.0
+		case WorkerCPU:
+			return 0.75
+		default:
+			return 20.0
+		}
+	}
+	lookupBps := func(nodeID string, wt WorkerType, isVideo bool) float64 {
+		if nodeID != "" {
+			if a := nodeAcc[speedKey{nodeID: nodeID, workerType: wt, isVideo: isVideo}]; a != nil && a.bpsCount > 0 {
+				return a.bpsSum / float64(a.bpsCount)
 			}
 		}
+		if a := globalAcc[speedKey{workerType: wt, isVideo: isVideo}]; a != nil && a.bpsCount > 0 {
+			return a.bpsSum / float64(a.bpsCount)
+		}
+		return defaultBps(wt, isVideo)
+	}
+	lookupVideoSpeed := func(nodeID string, wt WorkerType) float64 {
+		if nodeID != "" {
+			if a := nodeAcc[speedKey{nodeID: nodeID, workerType: wt, isVideo: true}]; a != nil && a.spdCount > 0 {
+				return a.spdSum / float64(a.spdCount)
+			}
+		}
+		if a := globalAcc[speedKey{workerType: wt, isVideo: true}]; a != nil && a.spdCount > 0 {
+			return a.spdSum / float64(a.spdCount)
+		}
+		return defaultVideoSpeed(wt)
+	}
 
-		bps := 0.0
-		if len(nodes) == 0 {
-			bps = globalBps
-		} else {
-			for _, n := range nodes {
-				var w int
-				switch wt {
-				case WorkerGPU:
-					w = n.GPU
-				case WorkerCPU:
-					w = n.CPU
-				default:
-					w = n.IO
-				}
-				if w <= 0 {
-					continue
-				}
-				nodeBps := globalBps
-				if n.NodeID != "" {
-					var nAvg sql.NullFloat64
-					_ = d.sql.QueryRow(
-						`SELECT AVG(CAST(original_size_bytes AS REAL) / (CAST(duration_ms AS REAL) / 1000.0))
-						 FROM (SELECT original_size_bytes, duration_ms FROM jobs WHERE status = 'success' AND is_test = ? AND worker_type = ? AND node_id = ? AND duration_ms > 0 ORDER BY finished_at DESC LIMIT 25)`,
-						boolToInt(isTest), string(wt), n.NodeID,
-					).Scan(&nAvg)
-					if nAvg.Valid && nAvg.Float64 > 0 {
-						nodeBps = nAvg.Float64
+	// Build worker slots across active nodes (fall back to paused nodes if all nodes are paused).
+	type simSlot struct {
+		nodeID         string
+		workerType     WorkerType
+		allowCPUForGPU bool
+		allowGPUForCPU bool
+		freeAt         float64
+	}
+	var slots []*simSlot
+	if len(nodes) == 0 {
+		for _, wt := range []WorkerType{WorkerGPU, WorkerCPU, WorkerIO} {
+			slots = append(slots, &simSlot{workerType: wt})
+		}
+	} else {
+		hasUnpaused := false
+		for _, n := range nodes {
+			if !n.Paused {
+				hasUnpaused = true
+				break
+			}
+		}
+		for _, n := range nodes {
+			if hasUnpaused && n.Paused {
+				continue
+			}
+			for i := 0; i < n.GPU; i++ {
+				slots = append(slots, &simSlot{nodeID: n.NodeID, workerType: WorkerGPU, allowCPUForGPU: n.AllowCPUForGPU, allowGPUForCPU: n.AllowGPUForCPU})
+			}
+			for i := 0; i < n.CPU; i++ {
+				slots = append(slots, &simSlot{nodeID: n.NodeID, workerType: WorkerCPU, allowCPUForGPU: n.AllowCPUForGPU, allowGPUForCPU: n.AllowGPUForCPU})
+			}
+			for i := 0; i < n.IO; i++ {
+				slots = append(slots, &simSlot{nodeID: n.NodeID, workerType: WorkerIO, allowCPUForGPU: n.AllowCPUForGPU, allowGPUForCPU: n.AllowGPUForCPU})
+			}
+		}
+	}
+
+	// Seed currently running jobs into their node's earliest-free matching slot.
+	var maxRunningETA float64
+	runRows, err := d.sql.Query(
+		`SELECT id, node_id, worker_type FROM jobs WHERE status = 'running' AND is_test = ?`,
+		boolToInt(isTest),
+	)
+	if err == nil {
+		for runRows.Next() {
+			var jid, nodeID, wtStr string
+			if err := runRows.Scan(&jid, &nodeID, &wtStr); err != nil {
+				continue
+			}
+			eta := runningETAs[jid]
+			if eta <= 0 {
+				continue
+			}
+			if eta > maxRunningETA {
+				maxRunningETA = eta
+			}
+			if nodeID == "" {
+				nodeID = "local"
+			}
+			wt := WorkerType(wtStr)
+			var best *simSlot
+			for _, sl := range slots {
+				if (sl.nodeID == "" || sl.nodeID == nodeID) && sl.workerType == wt {
+					if best == nil || sl.freeAt < best.freeAt {
+						best = sl
 					}
 				}
-				bps += float64(w) * nodeBps
+			}
+			if best != nil && eta > best.freeAt {
+				best.freeAt = eta
 			}
 		}
+		_ = runRows.Close()
+	}
 
-		var eta float64
-		if qBytes > 0 && bps > 0 {
-			eta = float64(qBytes) / bps
+	// Load queued jobs (from enabled libraries in live mode) and simulate greedy dispatch.
+	bucketCounts := map[WorkerType]int{}
+	bucketBytes := map[WorkerType]int64{}
+
+	qRows, err := d.sql.Query(
+		`SELECT j.worker_type, j.task_diff_json, j.original_size_bytes, COALESCE(m.ffprobe_json, '')
+		 FROM jobs j
+		 LEFT JOIN libraries l ON l.id = j.library_id
+		 LEFT JOIN media_files m ON m.id = j.file_id
+		 WHERE j.status = 'queued' AND j.is_test = ? AND (? = 1 OR l.enabled = 1)
+		 ORDER BY j.queued_at ASC, j.rowid ASC`,
+		boolToInt(isTest), boolToInt(isTest),
+	)
+	if err == nil {
+		for qRows.Next() {
+			var wtStr, taskDiff, ffprobeJSON string
+			var origSize int64
+			if err := qRows.Scan(&wtStr, &taskDiff, &origSize, &ffprobeJSON); err != nil {
+				continue
+			}
+			wt := WorkerType(wtStr)
+			bucketCounts[wt]++
+			bucketBytes[wt] += origSize
+
+			isVideo := strings.Contains(taskDiff, `"video_transcode"`)
+			mediaDur := 0.0
+			if isVideo {
+				mediaDur = parseProbeDurationSec(ffprobeJSON)
+			}
+
+			var bestSlot *simSlot
+			bestFinish := -1.0
+			for _, sl := range slots {
+				compatible := sl.workerType == wt ||
+					(wt == WorkerGPU && sl.allowCPUForGPU && sl.workerType == WorkerCPU) ||
+					(wt == WorkerCPU && sl.allowGPUForCPU && sl.workerType == WorkerGPU)
+				if !compatible {
+					continue
+				}
+				var jobSec float64
+				if isVideo && mediaDur > 0 {
+					spd := lookupVideoSpeed(sl.nodeID, sl.workerType)
+					jobSec = mediaDur / spd
+				} else {
+					bps := lookupBps(sl.nodeID, sl.workerType, isVideo)
+					if origSize > 0 && bps > 0 {
+						jobSec = float64(origSize) / bps
+					}
+				}
+				finish := sl.freeAt + jobSec
+				if bestSlot == nil || finish < bestFinish {
+					bestSlot = sl
+					bestFinish = finish
+				}
+			}
+			if bestSlot != nil {
+				bestSlot.freeAt = bestFinish
+			}
 		}
-		if eta > maxETA {
-			maxETA = eta
+		_ = qRows.Close()
+	}
+
+	buckets := []WorkerType{WorkerGPU, WorkerCPU, WorkerIO}
+	out := make([]QueueBucketStats, 0, len(buckets))
+	maxETA := maxRunningETA
+	for _, wt := range buckets {
+		var bucketETA float64
+		var totalBps float64
+		for _, sl := range slots {
+			if sl.workerType == wt {
+				if sl.freeAt > bucketETA {
+					bucketETA = sl.freeAt
+				}
+				totalBps += lookupBps(sl.nodeID, wt, wt != WorkerIO)
+			}
+		}
+		if bucketETA > maxETA {
+			maxETA = bucketETA
 		}
 		out = append(out, QueueBucketStats{
 			WorkerType:      wt,
-			QueuedCount:     qCount,
-			QueuedBytes:     qBytes,
-			AvgBytesPerSec:  bps,
-			EstimatedSecETA: eta,
+			QueuedCount:     bucketCounts[wt],
+			QueuedBytes:     bucketBytes[wt],
+			AvgBytesPerSec:  totalBps,
+			EstimatedSecETA: bucketETA,
 		})
 	}
 	return out, maxETA, nil
+}
+
+func parseProbeDurationSec(ffprobeJSON string) float64 {
+	if ffprobeJSON == "" {
+		return 0
+	}
+	var slim struct {
+		Format struct {
+			Duration string `json:"duration"`
+		} `json:"format"`
+	}
+	if err := json.Unmarshal([]byte(ffprobeJSON), &slim); err != nil || slim.Format.Duration == "" {
+		return 0
+	}
+	d, err := strconv.ParseFloat(slim.Format.Duration, 64)
+	if err != nil || d <= 0 {
+		return 0
+	}
+	return d
 }
