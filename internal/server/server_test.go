@@ -1139,7 +1139,30 @@ func TestDevExportLibrarySignaturesAndFailureLogs(t *testing.T) {
 	sched := scheduler.New(store, logStore, cfg, compiler.CPUProvider{}, "ffmpeg", "ffprobe")
 	srv := New(cfg, store, logStore, sched, compiler.CPUProvider{})
 
-	// 1. Export unique library signatures
+	// 1. Export unique library signatures: 404 before generate, then generate -> poll status -> download cached file
+	preRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(preRec, httptest.NewRequest(http.MethodGet, "/api/dev/library-signatures", nil))
+	if preRec.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 before generating signatures, got %d", preRec.Code)
+	}
+
+	genRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(genRec, httptest.NewRequest(http.MethodPost, "/api/dev/library-signatures/generate", nil))
+	if genRec.Code != http.StatusAccepted {
+		t.Fatalf("POST /api/dev/library-signatures/generate status=%d: %s", genRec.Code, genRec.Body.String())
+	}
+
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		stRec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(stRec, httptest.NewRequest(http.MethodGet, "/api/dev/library-signatures/status", nil))
+		var st DevSignatureStatus
+		if json.Unmarshal(stRec.Body.Bytes(), &st) == nil && !st.Active && st.Available {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+
 	rec := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/dev/library-signatures", nil))
 	if rec.Code != http.StatusOK {

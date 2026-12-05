@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -14,6 +15,18 @@ import (
 	"github.com/crocokyle/Squisharr/internal/version"
 )
 
+// DevSignatureStatus tracks background generation of library-signatures.json.
+type DevSignatureStatus struct {
+	Active      bool   `json:"active"`
+	Done        bool   `json:"done"`
+	Available   bool   `json:"available"`
+	Processed   int    `json:"processed"`
+	Total       int    `json:"total"`
+	UniqueCount int    `json:"unique_count"`
+	GeneratedAt string `json:"generated_at,omitempty"`
+	Error       string `json:"error,omitempty"`
+}
+
 type exportedLibrarySignature struct {
 	Signature       string              `json:"signature"`
 	Count           int                 `json:"count"`
@@ -22,6 +35,22 @@ type exportedLibrarySignature struct {
 	Extension       string              `json:"extension"`
 	SampleSizeBytes int64               `json:"sample_size_bytes"`
 	Probe           scanner.ProbeResult `json:"probe"`
+}
+
+type exportedLibrarySignaturesPayload struct {
+	GeneratedAt string                     `json:"generated_at"`
+	Version     string                     `json:"version"`
+	TotalFiles  int                        `json:"total_files"`
+	UniqueCount int                        `json:"unique_count"`
+	Signatures  []exportedLibrarySignature `json:"signatures"`
+}
+
+func (s *Server) signaturesFilePath() string {
+	dir := s.cfg.ConfigDir
+	if dir == "" {
+		dir = os.TempDir()
+	}
+	return filepath.Join(dir, "library-signatures.json")
 }
 
 func buildVideoSignatureKey(ext string, probe scanner.ProbeResult) string {
@@ -64,43 +93,103 @@ func buildVideoSignatureKey(ext string, probe scanner.ProbeResult) string {
 	)
 }
 
-func (s *Server) handleExportLibrarySignatures(w http.ResponseWriter, r *http.Request) {
-	files, err := s.store.ListAllMediaFilesWithLibrary()
-	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+func (s *Server) currentSignatureStatus() DevSignatureStatus {
+	s.devSigMu.Lock()
+	st := s.devSigStatus
+	s.devSigMu.Unlock()
+
+	if !st.Active {
+		if raw, err := os.ReadFile(s.signaturesFilePath()); err == nil {
+			var meta struct {
+				GeneratedAt string `json:"generated_at"`
+				TotalFiles  int    `json:"total_files"`
+				UniqueCount int    `json:"unique_count"`
+			}
+			if json.Unmarshal(raw, &meta) == nil {
+				st.Available = true
+				st.Done = true
+				st.Total = meta.TotalFiles
+				st.Processed = meta.TotalFiles
+				st.UniqueCount = meta.UniqueCount
+				st.GeneratedAt = meta.GeneratedAt
+			}
+		}
+	}
+	return st
+}
+
+func (s *Server) handleLibrarySignaturesStatus(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, s.currentSignatureStatus())
+}
+
+func (s *Server) handleGenerateLibrarySignatures(w http.ResponseWriter, _ *http.Request) {
+	s.devSigMu.Lock()
+	if s.devSigStatus.Active {
+		cur := s.devSigStatus
+		s.devSigMu.Unlock()
+		writeJSON(w, http.StatusAccepted, cur)
 		return
 	}
+	s.devSigStatus = DevSignatureStatus{
+		Active: true,
+	}
+	s.devSigMu.Unlock()
+
+	go s.runGenerateLibrarySignatures()
+
+	writeJSON(w, http.StatusAccepted, s.currentSignatureStatus())
+}
+
+func (s *Server) runGenerateLibrarySignatures() {
+	files, err := s.store.ListAllMediaFilesWithLibrary()
+	if err != nil {
+		s.devSigMu.Lock()
+		s.devSigStatus.Active = false
+		s.devSigStatus.Done = true
+		s.devSigStatus.Error = err.Error()
+		s.devSigMu.Unlock()
+		return
+	}
+
+	s.devSigMu.Lock()
+	s.devSigStatus.Total = len(files)
+	s.devSigMu.Unlock()
 
 	byKey := make(map[string]*exportedLibrarySignature)
 	libSeen := make(map[string]map[string]bool)
 	var order []string
 	totalProbed := 0
 
-	for _, f := range files {
+	for idx, f := range files {
 		var probe scanner.ProbeResult
-		if err := json.Unmarshal([]byte(f.FFprobeJSON), &probe); err != nil {
-			continue
-		}
-		totalProbed++
-		ext := strings.ToLower(filepath.Ext(f.Path))
-		key := buildVideoSignatureKey(ext, probe)
-		entry, ok := byKey[key]
-		if !ok {
-			entry = &exportedLibrarySignature{
-				Signature:       key,
-				SamplePath:      f.Path,
-				Extension:       ext,
-				SampleSizeBytes: f.SizeBytes,
-				Probe:           probe,
+		if err := json.Unmarshal([]byte(f.FFprobeJSON), &probe); err == nil {
+			totalProbed++
+			ext := strings.ToLower(filepath.Ext(f.Path))
+			key := buildVideoSignatureKey(ext, probe)
+			entry, ok := byKey[key]
+			if !ok {
+				entry = &exportedLibrarySignature{
+					Signature:       key,
+					SamplePath:      f.Path,
+					Extension:       ext,
+					SampleSizeBytes: f.SizeBytes,
+					Probe:           probe,
+				}
+				byKey[key] = entry
+				libSeen[key] = make(map[string]bool)
+				order = append(order, key)
 			}
-			byKey[key] = entry
-			libSeen[key] = make(map[string]bool)
-			order = append(order, key)
+			entry.Count++
+			if f.LibraryName != "" && !libSeen[key][f.LibraryName] {
+				libSeen[key][f.LibraryName] = true
+				entry.Libraries = append(entry.Libraries, f.LibraryName)
+			}
 		}
-		entry.Count++
-		if f.LibraryName != "" && !libSeen[key][f.LibraryName] {
-			libSeen[key][f.LibraryName] = true
-			entry.Libraries = append(entry.Libraries, f.LibraryName)
+		if (idx+1)%25 == 0 || idx+1 == len(files) {
+			s.devSigMu.Lock()
+			s.devSigStatus.Processed = idx + 1
+			s.devSigStatus.UniqueCount = len(order)
+			s.devSigMu.Unlock()
 		}
 	}
 
@@ -115,16 +204,59 @@ func (s *Server) handleExportLibrarySignatures(w http.ResponseWriter, r *http.Re
 		return signatures[i].Signature < signatures[j].Signature
 	})
 
+	generatedAt := time.Now().UTC().Format(time.RFC3339)
+	payload := exportedLibrarySignaturesPayload{
+		GeneratedAt: generatedAt,
+		Version:     version.Version,
+		TotalFiles:  totalProbed,
+		UniqueCount: len(signatures),
+		Signatures:  signatures,
+	}
+	raw, err := json.MarshalIndent(payload, "", "  ")
+	if err == nil {
+		sigPath := s.signaturesFilePath()
+		_ = os.MkdirAll(filepath.Dir(sigPath), 0o755)
+		tmpPath := sigPath + ".tmp"
+		if writeErr := os.WriteFile(tmpPath, raw, 0o644); writeErr != nil {
+			err = writeErr
+		} else {
+			err = os.Rename(tmpPath, sigPath)
+		}
+	}
+
+	s.devSigMu.Lock()
+	s.devSigStatus.Active = false
+	s.devSigStatus.Done = true
+	if err != nil {
+		s.devSigStatus.Error = err.Error()
+	} else {
+		s.devSigStatus.Available = true
+		s.devSigStatus.Processed = len(files)
+		s.devSigStatus.Total = totalProbed
+		s.devSigStatus.UniqueCount = len(signatures)
+		s.devSigStatus.GeneratedAt = generatedAt
+		s.devSigStatus.Error = ""
+	}
+	s.devSigMu.Unlock()
+}
+
+func (s *Server) handleExportLibrarySignatures(w http.ResponseWriter, r *http.Request) {
+	raw, err := os.ReadFile(s.signaturesFilePath())
+	if err != nil {
+		if os.IsNotExist(err) {
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": "signatures not generated yet"})
+			return
+		}
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/json")
 	if r.URL.Query().Get("download") == "1" {
 		w.Header().Set("Content-Disposition", `attachment; filename="squisharr-library-signatures.json"`)
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"generated_at": time.Now().UTC().Format(time.RFC3339),
-		"version":      version.Version,
-		"total_files":  totalProbed,
-		"unique_count": len(signatures),
-		"signatures":   signatures,
-	})
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(raw)
 }
 
 func (s *Server) handleExportFailureLogs(w http.ResponseWriter, r *http.Request) {

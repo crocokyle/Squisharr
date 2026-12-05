@@ -74,10 +74,12 @@ type Server struct {
 	onLibsMu           sync.RWMutex
 	onLibrariesChanged func()
 
-	scanRunMu   sync.Mutex
-	scanMu      sync.RWMutex
-	scanState   ScanState
-	updateState updateCheckState
+	scanRunMu    sync.Mutex
+	scanMu       sync.RWMutex
+	scanState    ScanState
+	updateState  updateCheckState
+	devSigMu     sync.Mutex
+	devSigStatus DevSignatureStatus
 }
 
 // ScanState describes the current or recently completed background library scan.
@@ -324,6 +326,8 @@ func (s *Server) Handler() http.Handler {
 	api.HandleFunc("GET /api/settings", s.handleGetSettings)
 	api.HandleFunc("PUT /api/settings", s.handleUpdateSettings)
 	api.HandleFunc("GET /api/dev/library-signatures", s.handleExportLibrarySignatures)
+	api.HandleFunc("GET /api/dev/library-signatures/status", s.handleLibrarySignaturesStatus)
+	api.HandleFunc("POST /api/dev/library-signatures/generate", s.handleGenerateLibrarySignatures)
 	api.HandleFunc("GET /api/dev/failure-logs", s.handleExportFailureLogs)
 	api.HandleFunc("GET /api/test-mode/signatures", s.handleTestModeSignatures)
 	api.HandleFunc("POST /api/test-mode/run", s.handleTestModeRun)

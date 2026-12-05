@@ -543,7 +543,7 @@ test.describe('Squisharr Web UI', () => {
           {
             node_id: 'local',
             hostname: 'Host (local)',
-            version: '0.4.37',
+            version: '0.4.38',
             incompatible: false,
             is_local: true,
             cpu_cores: 8,
@@ -628,7 +628,7 @@ test.describe('Squisharr Web UI', () => {
         body: JSON.stringify({
           status: 'update_queued',
           node_id: 'anuhea',
-          target_version: '0.4.37',
+          target_version: '0.4.38',
           filename: 'squisharr-node-windows-amd64.exe',
         }),
       });
@@ -687,7 +687,7 @@ test.describe('Squisharr Web UI', () => {
           {
             node_id: 'cpu-only',
             hostname: 'cachyos-crunktop',
-            version: '0.4.37',
+            version: '0.4.38',
             incompatible: false,
             is_local: false,
             cpu_cores: 16,
@@ -796,7 +796,7 @@ test.describe('Squisharr Web UI', () => {
           {
             node_id: 'anuhea',
             hostname: 'Anuhea',
-            version: '0.4.37',
+            version: '0.4.38',
             os: 'windows',
             arch: 'amd64',
             incompatible: false,
@@ -1039,7 +1039,7 @@ test.describe('Squisharr Web UI', () => {
       await route.fulfill({
         status: 200,
         contentType: 'application/json',
-        body: JSON.stringify({ status: 'ok', version: '0.4.37', latest_version: '0.5.0', update_available: true }),
+        body: JSON.stringify({ status: 'ok', version: '0.4.38', latest_version: '0.5.0', update_available: true }),
       });
     });
     await page.route('**/api/dashboard/stats*', async (route) => {
@@ -1064,7 +1064,7 @@ test.describe('Squisharr Web UI', () => {
 
     await page.goto('/');
     const header = page.locator('header');
-    await expect(header.getByText('v0.4.37', { exact: true })).toBeVisible();
+    await expect(header.getByText('v0.4.38', { exact: true })).toBeVisible();
     await expect(header.getByText('v0.5.0 available', { exact: true })).toBeVisible();
     await expect(page.getByText('TV, Movies')).toBeVisible();
     await expect(page.getByRole('progressbar', { name: 'TV, Movies free drive space' })).toBeVisible();
@@ -1090,10 +1090,52 @@ test.describe('Squisharr Web UI', () => {
     expect(errors).toEqual([]);
   });
 
-  test('Settings Developer Mode exports library signatures and failure logs, and HistoryDrawer has copy buttons', async ({ page }) => {
+  test('Settings Developer Mode generates & exports library signatures with progress bar and failure logs, and HistoryDrawer has copy buttons', async ({ page }) => {
     const errors = trackErrors(page);
+    let sigStep = 0;
 
-    await page.route('**/api/dev/library-signatures*', async (route) => {
+    await page.route('**/api/dev/library-signatures/status', async (route) => {
+      if (sigStep === 0) {
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({ active: false, done: false, available: false, processed: 0, total: 0, unique_count: 0 }),
+        });
+      } else if (sigStep === 1) {
+        sigStep = 2;
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({ active: true, done: false, available: false, processed: 6, total: 12, unique_count: 2 }),
+        });
+      } else {
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({ active: false, done: true, available: true, processed: 12, total: 12, unique_count: 3 }),
+        });
+      }
+    });
+    await page.route('**/api/dev/library-signatures/generate', async (route) => {
+      sigStep = 1;
+      await route.fulfill({
+        status: 202,
+        contentType: 'application/json',
+        body: JSON.stringify({ active: true, done: false, available: false, processed: 0, total: 12, unique_count: 0 }),
+      });
+    });
+    await page.route('**/api/dev/library-signatures?*', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          total_files: 12,
+          unique_count: 3,
+          signatures: [{ signature: 'ext=.mkv | container=matroska,webm | v=[h264:1920x1080]', count: 10, sample_path: '/media/TV/ep.mkv' }],
+        }),
+      });
+    });
+    await page.route('**/api/dev/library-signatures', async (route) => {
       await route.fulfill({
         status: 200,
         contentType: 'application/json',
@@ -1115,9 +1157,15 @@ test.describe('Squisharr Web UI', () => {
     await page.goto('/settings/developer');
     await expect(page.getByRole('heading', { name: 'Unique Library Signatures' })).toBeVisible();
     await expect(page.getByRole('heading', { name: 'Export All Failure Logs' })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Copy JSON' })).toBeDisabled();
+    await expect(page.getByRole('button', { name: 'Export Signatures (.json)' })).toBeDisabled();
 
+    await page.getByRole('button', { name: 'Generate Signatures' }).click();
+    await expect(page.getByRole('progressbar', { name: 'Signature generation progress' })).toBeVisible();
+    await expect(page.getByText(/Ready:\s*3 unique signature\(s\) across 12 probed media file\(s\)/)).toBeVisible();
+
+    await expect(page.getByRole('button', { name: 'Copy JSON' })).toBeEnabled();
     await page.getByRole('button', { name: 'Export Signatures (.json)' }).click();
-    await expect(page.getByText(/Found 3 unique signature\(s\) across 12 probed media file\(s\)/)).toBeVisible();
 
     await page.getByRole('button', { name: 'Export Failure Logs (.txt)' }).click();
     await expect(page.getByText('Exported 2 failure log(s) into a single file.')).toBeVisible();
