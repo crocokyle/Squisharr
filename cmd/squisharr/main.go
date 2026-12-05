@@ -119,8 +119,12 @@ func main() {
 
 	// Start gRPC remote node hub & 20s heartbeat recovery monitor.
 	hub := nodegrpc.NewHub(cfg.CacheDir, func(nodeID string) {
-		log.Printf("Remote node %q missed heartbeat timeout; recovering jobs", nodeID)
-		_, _ = sched.RecoverOnStartup()
+		log.Printf("Remote node %q missed heartbeat timeout; recovering node jobs", nodeID)
+		if recovered, err := sched.RecoverNodeJobs(nodeID); err != nil {
+			log.Printf("remote node %q recovery warning: %v", nodeID, err)
+		} else if recovered > 0 {
+			log.Printf("Recovered %d interrupted job(s) from remote node %q", recovered, nodeID)
+		}
 	})
 	hub.SetHTTPPort(cfg.Port)
 	hub.SetStore(store)

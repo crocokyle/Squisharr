@@ -322,6 +322,27 @@ func (s *Scheduler) RecoverOnStartup() (int64, error) {
 	return affected, nil
 }
 
+// RecoverNodeJobs marks running jobs assigned to a disconnected remote node as failed
+// and cleans up only that node's trackers/temp files, leaving local and other nodes' running jobs untouched.
+func (s *Scheduler) RecoverNodeJobs(nodeID string) (int64, error) {
+	jobIDs, err := s.store.MarkNodeRunningJobsInterrupted(nodeID)
+	if err != nil {
+		return 0, err
+	}
+	for _, id := range jobIDs {
+		if s.Tracker != nil {
+			s.Tracker.Delete(id)
+		}
+		s.liveLogMu.Lock()
+		delete(s.liveLogs, id)
+		s.liveLogMu.Unlock()
+		if s.cfg.CacheDir != "" {
+			_ = os.Remove(filepath.Join(s.cfg.CacheDir, fmt.Sprintf("%s.remote.out", id)))
+		}
+	}
+	return int64(len(jobIDs)), nil
+}
+
 // EnqueueLibrary evaluates pending files in lib against its TargetProfile and queues non-compliant ones.
 func (s *Scheduler) EnqueueLibrary(lib db.Library) (int, error) {
 	s.enqueueMu.Lock()

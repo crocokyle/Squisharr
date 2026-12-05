@@ -627,3 +627,61 @@ func TestVerifyAndDeliverMaxSizeRatioOver100Percent(t *testing.T) {
 		t.Fatalf("did not expect size guardrail rejection for 115%% vs 130%% max, got err=%v ver=%+v", err, verOK)
 	}
 }
+
+func TestRecoverNodeJobsLeavesLocalRunningJobsUntouched(t *testing.T) {
+	cfg := config.Config{CacheDir: t.TempDir()}
+	store, err := db.Open(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatalf("db.Open: %v", err)
+	}
+	defer store.Close()
+
+	prof, _ := store.CreateProfile("P", `{}`)
+	lib, _ := store.CreateLibrary("Lib", []string{t.TempDir()}, prof.ID, true, false)
+
+	localMF := &db.MediaFile{LibraryID: lib.ID, Path: "/media/local.mkv", SizeBytes: 1000, MtimeNS: 1, Status: db.FileStatusRunning}
+	remoteMF := &db.MediaFile{LibraryID: lib.ID, Path: "/media/remote.mkv", SizeBytes: 1000, MtimeNS: 1, Status: db.FileStatusRunning}
+	_ = store.UpsertMediaFile(localMF)
+	_ = store.UpsertMediaFile(remoteMF)
+
+	_ = store.CreateJob(&db.Job{
+		ID: "local-running", FileID: localMF.ID, LibraryID: lib.ID, NodeID: "local",
+		WorkerType: db.WorkerCPU, ProfileVersion: 1, Status: db.JobStatusRunning, OriginalSizeBytes: 1000, QueuedAt: time.Now().UTC(),
+	})
+	_ = store.CreateJob(&db.Job{
+		ID: "remote-running", FileID: remoteMF.ID, LibraryID: lib.ID, NodeID: "win-node",
+		WorkerType: db.WorkerGPU, ProfileVersion: 1, Status: db.JobStatusRunning, OriginalSizeBytes: 1000, QueuedAt: time.Now().UTC(),
+	})
+
+	localTmp := filepath.Join(cfg.CacheDir, "local-running.squisharr.tmp.mkv")
+	remoteOut := filepath.Join(cfg.CacheDir, "remote-running.remote.out")
+	_ = os.WriteFile(localTmp, []byte("local-data"), 0o644)
+	_ = os.WriteFile(remoteOut, []byte("remote-data"), 0o644)
+
+	sched := New(store, nil, cfg, compiler.CPUProvider{}, "ffmpeg", "ffprobe")
+	recovered, err := sched.RecoverNodeJobs("win-node")
+	if err != nil {
+		t.Fatalf("RecoverNodeJobs: %v", err)
+	}
+	if recovered != 1 {
+		t.Fatalf("expected 1 recovered remote job, got %d", recovered)
+	}
+
+	// Local running job and its cache temp file must remain untouched.
+	stLocal, ok, err := store.GetJobStatus("local-running")
+	if err != nil || !ok || stLocal != db.JobStatusRunning {
+		t.Fatalf("expected local-running to stay running, got status=%s ok=%v err=%v", stLocal, ok, err)
+	}
+	if _, err := os.Stat(localTmp); err != nil {
+		t.Fatalf("expected local temp file to remain intact: %v", err)
+	}
+
+	// Remote running job should be marked failed and its remote temp file removed.
+	stRemote, ok, err := store.GetJobStatus("remote-running")
+	if err != nil || !ok || stRemote != db.JobStatusFailed {
+		t.Fatalf("expected remote-running to be failed, got status=%s ok=%v err=%v", stRemote, ok, err)
+	}
+	if _, err := os.Stat(remoteOut); !os.IsNotExist(err) {
+		t.Fatalf("expected remote temp file to be removed, stat err=%v", err)
+	}
+}

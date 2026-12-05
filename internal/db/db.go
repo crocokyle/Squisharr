@@ -897,6 +897,50 @@ func (d *DB) MarkRunningJobsInterrupted() (int64, error) {
 	return res.RowsAffected()
 }
 
+// MarkNodeRunningJobsInterrupted marks only running jobs assigned to nodeID as failed
+// after a remote heartbeat timeout, returning the affected job IDs.
+func (d *DB) MarkNodeRunningJobsInterrupted(nodeID string) ([]string, error) {
+	if nodeID == "" {
+		return nil, nil
+	}
+	rows, err := d.sql.Query(`SELECT id, file_id FROM jobs WHERE status = ? AND node_id = ?`, string(JobStatusRunning), nodeID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var jobIDs []string
+	var fileIDs []int64
+	for rows.Next() {
+		var jid string
+		var fid int64
+		if err := rows.Scan(&jid, &fid); err != nil {
+			return nil, err
+		}
+		jobIDs = append(jobIDs, jid)
+		fileIDs = append(fileIDs, fid)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if len(jobIDs) == 0 {
+		return nil, nil
+	}
+
+	now := time.Now().UTC()
+	msg := fmt.Sprintf("remote node %s disconnected", nodeID)
+	if _, err := d.sql.Exec(
+		`UPDATE jobs SET status = ?, error_summary = ?, finished_at = ? WHERE status = ? AND node_id = ?`,
+		string(JobStatusFailed), msg, now, string(JobStatusRunning), nodeID,
+	); err != nil {
+		return nil, err
+	}
+	for _, fid := range fileIDs {
+		_, _ = d.sql.Exec(`UPDATE media_files SET status = ?, updated_at = ? WHERE id = ? AND status = ?`, string(FileStatusFailed), now, fid, string(FileStatusRunning))
+	}
+	return jobIDs, nil
+}
+
 // UpdateProfile updates a TargetProfile and increments its version.
 func (d *DB) UpdateProfile(id int64, name, configJSON string) (*TargetProfile, error) {
 	now := time.Now().UTC()
