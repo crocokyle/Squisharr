@@ -187,8 +187,22 @@ type QueueBucketStats struct {
 	EstimatedSecETA float64    `json:"estimated_sec_eta"`
 }
 
+// NodeWorkerCapacity describes an online node's assigned worker counts for ETA calculation.
+type NodeWorkerCapacity struct {
+	NodeID string
+	GPU    int
+	CPU    int
+	IO     int
+}
+
 // GetQueueETA computes dynamic per-worker-type backlog ETA from rolling average throughput.
 func (d *DB) GetQueueETA(isTest bool) ([]QueueBucketStats, float64, error) {
+	return d.GetQueueETAWithNodes(isTest, nil)
+}
+
+// GetQueueETAWithNodes computes per-worker-type backlog ETA using each online node's own
+// successful job history (falling back to global/default baseline) scaled by its assigned workers.
+func (d *DB) GetQueueETAWithNodes(isTest bool, nodes []NodeWorkerCapacity) ([]QueueBucketStats, float64, error) {
 	buckets := []WorkerType{WorkerGPU, WorkerCPU, WorkerIO}
 	out := make([]QueueBucketStats, 0, len(buckets))
 	var maxETA float64
@@ -211,21 +225,54 @@ func (d *DB) GetQueueETA(isTest bool) ([]QueueBucketStats, float64, error) {
 			boolToInt(isTest), string(wt),
 		).Scan(&avgBps)
 
-		bps := avgBps.Float64
-		if bps <= 0 {
+		globalBps := avgBps.Float64
+		if globalBps <= 0 {
 			// Sensible fallback baseline before first completed job.
 			switch wt {
 			case WorkerGPU:
-				bps = 25 * 1024 * 1024
+				globalBps = 25 * 1024 * 1024
 			case WorkerCPU:
-				bps = 5 * 1024 * 1024
+				globalBps = 5 * 1024 * 1024
 			default:
-				bps = 80 * 1024 * 1024
+				globalBps = 80 * 1024 * 1024
+			}
+		}
+
+		bps := 0.0
+		if len(nodes) == 0 {
+			bps = globalBps
+		} else {
+			for _, n := range nodes {
+				var w int
+				switch wt {
+				case WorkerGPU:
+					w = n.GPU
+				case WorkerCPU:
+					w = n.CPU
+				default:
+					w = n.IO
+				}
+				if w <= 0 {
+					continue
+				}
+				nodeBps := globalBps
+				if n.NodeID != "" {
+					var nAvg sql.NullFloat64
+					_ = d.sql.QueryRow(
+						`SELECT AVG(CAST(original_size_bytes AS REAL) / (CAST(duration_ms AS REAL) / 1000.0))
+						 FROM (SELECT original_size_bytes, duration_ms FROM jobs WHERE status = 'success' AND is_test = ? AND worker_type = ? AND node_id = ? AND duration_ms > 0 ORDER BY finished_at DESC LIMIT 25)`,
+						boolToInt(isTest), string(wt), n.NodeID,
+					).Scan(&nAvg)
+					if nAvg.Valid && nAvg.Float64 > 0 {
+						nodeBps = nAvg.Float64
+					}
+				}
+				bps += float64(w) * nodeBps
 			}
 		}
 
 		var eta float64
-		if qBytes > 0 {
+		if qBytes > 0 && bps > 0 {
 			eta = float64(qBytes) / bps
 		}
 		if eta > maxETA {

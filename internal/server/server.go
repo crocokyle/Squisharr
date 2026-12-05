@@ -899,7 +899,38 @@ func (s *Server) handleDashboardStatsForMode(isTest bool) http.HandlerFunc {
 		if series == nil {
 			series = []db.ThroughputPoint{}
 		}
-		buckets, etaSec, err := s.store.GetQueueETA(isTest)
+		var nodeCaps []db.NodeWorkerCapacity
+		if s.sched != nil {
+			counts := s.sched.GetWorkerCounts()
+			gpuW := counts.GPU
+			if s.encoder == nil || s.encoder.Name() != "nvenc" {
+				gpuW = 0
+			}
+			nodeCaps = append(nodeCaps, db.NodeWorkerCapacity{
+				NodeID: "local",
+				GPU:    gpuW,
+				CPU:    counts.CPU,
+				IO:     counts.IO,
+			})
+		}
+		if s.hub != nil {
+			for _, n := range s.hub.ListNodes() {
+				if !n.Online {
+					continue
+				}
+				gpuW := n.Workers.GPU
+				if !n.HasNVENC {
+					gpuW = 0
+				}
+				nodeCaps = append(nodeCaps, db.NodeWorkerCapacity{
+					NodeID: n.NodeID,
+					GPU:    gpuW,
+					CPU:    n.Workers.CPU,
+					IO:     n.Workers.IO,
+				})
+			}
+		}
+		buckets, etaSec, err := s.store.GetQueueETAWithNodes(isTest, nodeCaps)
 		if err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 			return

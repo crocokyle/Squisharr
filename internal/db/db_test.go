@@ -626,3 +626,53 @@ func TestRequeueWhenFileAlreadyActiveMarksFailedSkipped(t *testing.T) {
 		t.Fatalf("expected 0 failed jobs remaining, got %d", len(failedList))
 	}
 }
+
+func TestGetQueueETAWithNodesPerNodeThroughput(t *testing.T) {
+	store, err := Open(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer store.Close()
+
+	prof, _ := store.CreateProfile("P", `{}`)
+	lib, _ := store.CreateLibrary("Lib", []string{"/media/tv"}, prof.ID, true, false)
+
+	mfDoneLocal := &MediaFile{LibraryID: lib.ID, Path: "/media/tv/done-local.mkv", SizeBytes: 1000, MtimeNS: 1, Status: FileStatusSuccess}
+	mfDoneRemote := &MediaFile{LibraryID: lib.ID, Path: "/media/tv/done-remote.mkv", SizeBytes: 4000, MtimeNS: 2, Status: FileStatusSuccess}
+	mfQueued := &MediaFile{LibraryID: lib.ID, Path: "/media/tv/queued.mkv", SizeBytes: 10000, MtimeNS: 3, Status: FileStatusQueued}
+	_ = store.UpsertMediaFile(mfDoneLocal)
+	_ = store.UpsertMediaFile(mfDoneRemote)
+	_ = store.UpsertMediaFile(mfQueued)
+
+	now := time.Now().UTC()
+	// local node GPU: 1000 bytes in 1000ms => 1000 B/s per worker
+	_ = store.CreateJob(&Job{
+		ID: "done-local", FileID: mfDoneLocal.ID, LibraryID: lib.ID, NodeID: "local",
+		WorkerType: WorkerGPU, ProfileVersion: 1, Status: JobStatusSuccess,
+		OriginalSizeBytes: 1000, DurationMS: 1000, QueuedAt: now, FinishedAt: &now,
+	})
+	// remote node GPU: 4000 bytes in 1000ms => 4000 B/s per worker
+	_ = store.CreateJob(&Job{
+		ID: "done-remote", FileID: mfDoneRemote.ID, LibraryID: lib.ID, NodeID: "anuhea",
+		WorkerType: WorkerGPU, ProfileVersion: 1, Status: JobStatusSuccess,
+		OriginalSizeBytes: 4000, DurationMS: 1000, QueuedAt: now, FinishedAt: &now,
+	})
+	// 10,000 bytes queued on GPU
+	_ = store.CreateJob(&Job{
+		ID: "queued-1", FileID: mfQueued.ID, LibraryID: lib.ID,
+		WorkerType: WorkerGPU, ProfileVersion: 1, Status: JobStatusQueued,
+		OriginalSizeBytes: 10000, QueuedAt: now,
+	})
+
+	// local has 2 GPU workers (2 * 1000 = 2000 B/s), anuhea has 2 GPU workers (2 * 4000 = 8000 B/s) => total 10,000 B/s => 1.0s ETA.
+	buckets, etaSec, err := store.GetQueueETAWithNodes(false, []NodeWorkerCapacity{
+		{NodeID: "local", GPU: 2, CPU: 1, IO: 1},
+		{NodeID: "anuhea", GPU: 2, CPU: 0, IO: 1},
+	})
+	if err != nil {
+		t.Fatalf("GetQueueETAWithNodes: %v", err)
+	}
+	if etaSec < 0.99 || etaSec > 1.01 {
+		t.Fatalf("expected 1.0s ETA from 2*1000 + 2*4000 = 10000 B/s, got %.4fs (buckets=%+v)", etaSec, buckets)
+	}
+}
