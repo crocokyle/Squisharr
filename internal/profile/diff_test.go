@@ -103,3 +103,43 @@ func TestEvaluateDropsUnsupportedSubtitleCodec(t *testing.T) {
 		t.Fatalf("expected only stream 1 to be kept, got %+v", subTask)
 	}
 }
+
+func TestEvaluateMaxBitrateTriggersCompliantCodecTranscodeWithHeadroom(t *testing.T) {
+	maxKbps := 8000
+	spec := TargetProfileSpec{
+		Container: ContainerSpec{Mode: ModeAnyOf, Target: "mkv"},
+		Video: VideoSpec{
+			Mode:          ModeAnyOf,
+			Codecs:        []string{"hevc"},
+			QualityPreset: QualityBalanced,
+			Advanced:      VideoAdvanced{MaxBitrateKbps: &maxKbps},
+		},
+		Resolution: ResolutionSpec{Operator: ResLTE, Height: 1080},
+	}
+
+	// Already HEVC 1080p, but bitrate is 32,500 kbps (> 8000 * 1.15 = 9200 kbps) -> must transcode.
+	bloated := &scanner.ProbeResult{
+		Format: scanner.ProbeFormat{BitRate: "33000000"},
+		Streams: []scanner.ProbeStream{
+			{Index: 0, CodecType: "video", CodecName: "hevc", Width: 1920, Height: 1080, Tags: map[string]string{"BPS": "32500000"}},
+		},
+	}
+	resBloated := Evaluate(spec, bloated, "/media/predator.mkv")
+	if resBloated.Compliant || resBloated.WorkerType != db.WorkerGPU {
+		t.Fatalf("expected bloated HEVC file to trigger GPU transcode, got compliant=%v worker=%s", resBloated.Compliant, resBloated.WorkerType)
+	}
+	if len(resBloated.Tasks) == 0 || resBloated.Tasks[0].Type != TaskVideoTranscode || resBloated.Tasks[0].TargetCodec != "hevc" {
+		t.Fatalf("expected video_transcode to hevc, got %+v", resBloated.Tasks)
+	}
+
+	// Already HEVC 1080p at 8,500 kbps (<= 9,200 kbps VBR margin) -> stays compliant.
+	nearCap := &scanner.ProbeResult{
+		Streams: []scanner.ProbeStream{
+			{Index: 0, CodecType: "video", CodecName: "hevc", Width: 1920, Height: 1080, BitRate: "8500000"},
+		},
+	}
+	resNearCap := Evaluate(spec, nearCap, "/media/predator-encoded.mkv")
+	if !resNearCap.Compliant || len(resNearCap.Tasks) != 0 {
+		t.Fatalf("expected file within 15%% VBR margin to remain compliant, got compliant=%v tasks=%+v", resNearCap.Compliant, resNearCap.Tasks)
+	}
+}

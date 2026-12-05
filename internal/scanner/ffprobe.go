@@ -32,6 +32,7 @@ type ProbeStream struct {
 	CodecName      string            `json:"codec_name"`
 	CodecType      string            `json:"codec_type"`
 	CodecTagString string            `json:"codec_tag_string"`
+	BitRate        string            `json:"bit_rate"`
 	Width          int               `json:"width"`
 	Height         int               `json:"height"`
 	PixFmt         string            `json:"pix_fmt"`
@@ -89,6 +90,23 @@ func (p *ProbeResult) DurationSeconds() float64 {
 	}
 	v, _ := strconv.ParseFloat(p.Format.Duration, 64)
 	return v
+}
+
+// BitrateKbps returns the stream's bitrate in kbps, falling back to MKV BPS tags and container bitrate.
+func (s *ProbeStream) BitrateKbps(formatBitRate string) int {
+	if s == nil {
+		return 0
+	}
+	for _, raw := range []string{s.BitRate, s.Tags["BPS"], s.Tags["bps"], formatBitRate} {
+		raw = strings.TrimSpace(raw)
+		if raw == "" {
+			continue
+		}
+		if bps, err := strconv.ParseInt(raw, 10, 64); err == nil && bps > 0 {
+			return int(bps / 1000)
+		}
+	}
+	return 0
 }
 
 // VideoStreams returns all video streams in index order.
