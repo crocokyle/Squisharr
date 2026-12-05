@@ -990,23 +990,8 @@ func TestClaimRemoteJobDeliveryBackpressure(t *testing.T) {
 	sched := New(store, nil, cfg, compiler.CPUProvider{}, "ffmpeg", "ffprobe")
 	sched.SetIntelligentQueuing(false)
 
-	// When PendingDeliveries >= max(2, IO*2), GPU/CPU claims are paused so Waiting for I/O does not pile up.
+	// When PendingDeliveries >= 1, GPU/CPU claims are paused so Waiting for I/O does not pile up.
 	blockedResp, err := sched.ClaimRemoteJob(context.Background(), &nodegrpc.ClaimJobRequest{
-		NodeID:            "KYLES-PC",
-		HasNVENC:          true,
-		ActiveWorkers:     nodegrpc.NodeWorkers{GPU: 0, CPU: 0, IO: 0},
-		MaxWorkers:        &nodegrpc.NodeWorkers{GPU: 1, CPU: 2, IO: 1},
-		PendingDeliveries: 2,
-	})
-	if err != nil {
-		t.Fatalf("ClaimRemoteJob (backpressure): %v", err)
-	}
-	if blockedResp.HasJob {
-		t.Fatalf("expected GPU/CPU claims to pause when PendingDeliveries=2, got %+v", blockedResp)
-	}
-
-	// Once PendingDeliveries drops below the cap, claiming resumes.
-	okResp, err := sched.ClaimRemoteJob(context.Background(), &nodegrpc.ClaimJobRequest{
 		NodeID:            "KYLES-PC",
 		HasNVENC:          true,
 		ActiveWorkers:     nodegrpc.NodeWorkers{GPU: 0, CPU: 0, IO: 0},
@@ -1014,10 +999,25 @@ func TestClaimRemoteJobDeliveryBackpressure(t *testing.T) {
 		PendingDeliveries: 1,
 	})
 	if err != nil {
+		t.Fatalf("ClaimRemoteJob (backpressure): %v", err)
+	}
+	if blockedResp.HasJob {
+		t.Fatalf("expected GPU/CPU claims to pause when PendingDeliveries=1, got %+v", blockedResp)
+	}
+
+	// Once PendingDeliveries drops to 0, claiming resumes.
+	okResp, err := sched.ClaimRemoteJob(context.Background(), &nodegrpc.ClaimJobRequest{
+		NodeID:            "KYLES-PC",
+		HasNVENC:          true,
+		ActiveWorkers:     nodegrpc.NodeWorkers{GPU: 0, CPU: 0, IO: 0},
+		MaxWorkers:        &nodegrpc.NodeWorkers{GPU: 1, CPU: 2, IO: 1},
+		PendingDeliveries: 0,
+	})
+	if err != nil {
 		t.Fatalf("ClaimRemoteJob (drained): %v", err)
 	}
 	if !okResp.HasJob || okResp.JobID != "bp-gpu-job" {
-		t.Fatalf("expected job to be claimed once PendingDeliveries=1, got %+v", okResp)
+		t.Fatalf("expected job to be claimed once PendingDeliveries=0, got %+v", okResp)
 	}
 }
 

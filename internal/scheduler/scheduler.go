@@ -1013,12 +1013,8 @@ func (p *slotPool) tryAcquire(jobID string, slotType db.WorkerType, limits Worke
 	if p.inFlight[jobID] {
 		return false
 	}
-	ioCap := limits.IO
-	if ioCap < 1 {
-		ioCap = 1
-	}
-	// Backpressure: pause new GPU/CPU dispatches if too many finished outputs await delivery.
-	if slotType != db.WorkerIO && p.pendingDeliveries >= max(2, ioCap*2) {
+	// Backpressure: pause new GPU/CPU dispatches while a finished output is already awaiting/in delivery.
+	if slotType != db.WorkerIO && p.pendingDeliveries >= 1 {
 		return false
 	}
 	limit := limits.IO
@@ -1047,6 +1043,11 @@ func (p *slotPool) handoffToIO(ctx context.Context, jobID string, fromSlot db.Wo
 
 	select {
 	case p.deliverySem <- struct{}{}:
+		p.mu.Lock()
+		if p.pendingDeliveries > 0 {
+			p.pendingDeliveries--
+		}
+		p.mu.Unlock()
 		return "", true
 	case <-ctx.Done():
 		p.mu.Lock()
@@ -1068,9 +1069,6 @@ func (p *slotPool) release(jobID string, heldSlot db.WorkerType, wasDelivery boo
 	p.mu.Lock()
 	if heldSlot != "" && p.activeCounts[heldSlot] > 0 {
 		p.activeCounts[heldSlot]--
-	}
-	if wasDelivery && p.pendingDeliveries > 0 {
-		p.pendingDeliveries--
 	}
 	delete(p.inFlight, jobID)
 	p.mu.Unlock()
@@ -1545,15 +1543,9 @@ func (s *Scheduler) ClaimRemoteJob(_ context.Context, req *nodegrpc.ClaimJobRequ
 		if slot == db.WorkerGPU && !req.HasNVENC {
 			return false
 		}
-		if slot != db.WorkerIO {
-			ioCap := 1
-			if req.MaxWorkers != nil && req.MaxWorkers.IO > 1 {
-				ioCap = req.MaxWorkers.IO
-			}
-			// Backpressure: pause new GPU/CPU claims if too many finished outputs await delivery.
-			if req.PendingDeliveries >= max(2, ioCap*2) {
-				return false
-			}
+		// Backpressure: pause new GPU/CPU claims while a finished output is already awaiting/in delivery.
+		if slot != db.WorkerIO && req.PendingDeliveries >= 1 {
+			return false
 		}
 		if effectiveLimits != nil {
 			switch slot {

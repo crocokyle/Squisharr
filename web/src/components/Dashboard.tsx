@@ -397,13 +397,29 @@ export function Dashboard({ mode = 'live', refreshKey = 0, onStats, onNodesChang
       )}
 
       <div className={mode === 'live' ? 'grid gap-4 lg:grid-cols-2' : ''}>
-        <div className="rounded-xl border border-neutral-800/80 bg-neutral-950 p-5">
-          <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+        <div className="flex h-full flex-col rounded-xl border border-neutral-800/80 bg-neutral-950 p-5">
+          <div className="mb-4 flex flex-wrap items-start justify-between gap-3">
             <div>
               <h2 className="text-base font-semibold text-white">Job History</h2>
               <p className="text-xs text-neutral-400">Completed files, failures, and storage space saved over time</p>
             </div>
-            <div className="flex items-center gap-3">
+            <div className="flex flex-wrap items-center gap-3">
+              <div className="flex flex-wrap items-center gap-2.5 text-[11px]" aria-label="Job history legend">
+                <span className="inline-flex items-center gap-1 text-neutral-300">
+                  <span className="h-2 w-2 rounded-full bg-sky-400" />
+                  Transcodes
+                </span>
+                <span className="inline-flex items-center gap-1 text-neutral-300">
+                  <span className="h-2 w-2 rounded-full bg-rose-500" />
+                  Failures
+                </span>
+                {showSavedGB && (
+                  <span className="inline-flex items-center gap-1 text-neutral-300">
+                    <span className="h-2 w-2 rounded-full bg-emerald-400" />
+                    Saved (GB)
+                  </span>
+                )}
+              </div>
               <label htmlFor={`overlay-saved-${mode}`} className="flex items-center gap-2 text-xs text-neutral-300">
                 <input
                   id={`overlay-saved-${mode}`}
@@ -415,37 +431,21 @@ export function Dashboard({ mode = 'live', refreshKey = 0, onStats, onNodesChang
                 />
                 Overlay Space Saved (GB)
               </label>
-              <div className="inline-flex rounded-lg border border-neutral-800 bg-black p-0.5 text-xs">
-                {(['minute', '10m', 'hourly', 'daily', 'weekly'] as const).map((g) => (
-                  <button
-                    key={g}
-                    onClick={() => {
-                      setGranularity(g);
-                      api.updateSettings({ job_history_granularity: g }).catch(() => {});
-                    }}
-                    className={`rounded-md px-2.5 py-1 ${g === '10m' ? '' : 'capitalize'} ${
-                      granularity === g ? 'bg-sky-500/20 text-sky-300' : 'text-slate-400 hover:text-slate-200'
-                    }`}
-                  >
-                    {g}
-                  </button>
-                ))}
-              </div>
             </div>
           </div>
 
-          <div className="relative h-64 w-full">
+          <div className="relative min-h-[16rem] w-full flex-1">
             {(stats?.throughput?.length ?? 0) === 0 ? (
-              <div className="flex h-full w-full items-center justify-center rounded-lg border border-dashed border-neutral-800/80 text-xs text-neutral-500">
+              <div className="flex h-full min-h-[16rem] w-full items-center justify-center rounded-lg border border-dashed border-neutral-800/80 text-xs text-neutral-500">
                 No completed transcodes yet
               </div>
             ) : (
               <ResponsiveContainer width="100%" height="100%">
-                <LineChart data={stats?.throughput ?? []}>
+                <LineChart data={stats?.throughput ?? []} margin={{ top: 8, right: 8, bottom: 4, left: 0 }}>
                   <CartesianGrid strokeDasharray="3 3" stroke="#171717" />
                   <XAxis dataKey="bucket" stroke="#737373" fontSize={12} />
-                  <YAxis yAxisId="left" stroke="#38bdf8" fontSize={12} allowDecimals={false} />
-                  {showSavedGB && <YAxis yAxisId="right" orientation="right" stroke="#34d399" fontSize={12} />}
+                  <YAxis yAxisId="left" stroke="#38bdf8" fontSize={12} allowDecimals={false} width={36} />
+                  {showSavedGB && <YAxis yAxisId="right" orientation="right" stroke="#34d399" fontSize={12} width={44} />}
                   <Tooltip
                     contentStyle={{ backgroundColor: '#000000', borderColor: '#262626', fontSize: '12px' }}
                   />
@@ -481,6 +481,25 @@ export function Dashboard({ mode = 'live', refreshKey = 0, onStats, onNodesChang
                 </LineChart>
               </ResponsiveContainer>
             )}
+          </div>
+
+          <div className="mt-3 flex justify-center">
+            <div className="inline-flex rounded-lg border border-neutral-800 bg-black p-0.5 text-xs">
+              {(['minute', '10m', 'hourly', 'daily', 'weekly'] as const).map((g) => (
+                <button
+                  key={g}
+                  onClick={() => {
+                    setGranularity(g);
+                    api.updateSettings({ job_history_granularity: g }).catch(() => {});
+                  }}
+                  className={`rounded-md px-2.5 py-1 ${g === '10m' ? '' : 'capitalize'} ${
+                    granularity === g ? 'bg-sky-500/20 text-sky-300' : 'text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  {g}
+                </button>
+              ))}
+            </div>
           </div>
         </div>
 

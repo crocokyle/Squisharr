@@ -241,8 +241,7 @@ func main() {
 				aIO := activeByType["io"]
 				pendingDel := pendingDeliveries
 				isUpdating := updating
-				maxPending := max(2, max(1, wCopy.IO)*2)
-				hasSlot := !isUpdating && (aIO < wCopy.IO || (pendingDel < maxPending && (aGPU < wCopy.GPU || aCPU < wCopy.CPU)))
+				hasSlot := !isUpdating && (aIO < wCopy.IO || (pendingDel < 1 && (aGPU < wCopy.GPU || aCPU < wCopy.CPU)))
 				activeMu.Unlock()
 				if !hasSlot {
 					break
@@ -325,8 +324,12 @@ func main() {
 						case deliverySem <- struct{}{}:
 							slotMu.Lock()
 							heldDelivery = true
+							inDeliveryQueue = false
 							slotMu.Unlock()
 							activeMu.Lock()
+							if pendingDeliveries > 0 {
+								pendingDeliveries--
+							}
 							activeJobIDs[job.JobID] = "delivery"
 							activeMu.Unlock()
 						case <-jCtx.Done():
