@@ -269,57 +269,63 @@ export function Dashboard({ mode = 'live', refreshKey = 0, onStats, onNodesChang
                   </div>
                 </div>
 
-                <div className="flex flex-wrap items-center gap-3">
-
-                  {([
-                    { key: 'gpu', label: 'GPU', icon: Zap, color: 'text-emerald-400' },
-                    { key: 'cpu', label: 'CPU', icon: Cpu, color: 'text-amber-400' },
-                    { key: 'io', label: 'I/O', icon: HardDrive, color: 'text-sky-400' },
-                  ] as const).map(({ key, label, icon: Icon, color }) => {
-                    const hasGPU = node.capabilities ? node.capabilities.includes('gpu') : node.has_nvenc;
-                    const disabled = key === 'gpu' && !hasGPU;
-                    const isAuto = node.effective_auto_workers ?? (node.auto_workers !== false);
-                    const effVal = node.effective_workers?.[key];
-                    const maxVal = disabled ? 0 : (node.workers?.[key] ?? 0);
-                    const stepperTitle = disabled
-                      ? 'No compatible GPU detected on this node'
-                      : isAuto
-                        ? `Max ${label} workers (Auto scaling${effVal !== undefined ? `: target ${effVal}/${maxVal}` : ''})`
-                        : `Static ${label} workers`;
-                    return (
-                      <div
-                        key={key}
-                        title={stepperTitle}
-                        className={`flex items-center gap-1.5 rounded-lg border border-neutral-800 bg-black px-2.5 py-1 ${
-                          disabled ? 'opacity-40 cursor-not-allowed' : ''
-                        }`}
-                      >
-                        <Icon className={`h-3.5 w-3.5 ${color}`} />
-                        <span className="text-[11px] font-medium text-neutral-400 mr-1">{label}</span>
-                        <button
-                          type="button"
-                          disabled={disabled}
-                          onClick={() => adjustNodeWorker(node, key, -1)}
-                          aria-label={`Decrease ${node.node_id} ${label}`}
-                          className="rounded p-0.5 text-neutral-400 hover:bg-neutral-900 hover:text-white disabled:pointer-events-none"
-                        >
-                          <Minus className="h-3 w-3" />
-                        </button>
-                        <span className="w-5 text-center font-mono text-xs font-semibold text-white">
-                          {disabled ? 0 : (node.workers?.[key] ?? 0)}
-                        </span>
-                        <button
-                          type="button"
-                          disabled={disabled}
-                          onClick={() => adjustNodeWorker(node, key, 1)}
-                          aria-label={`Increase ${node.node_id} ${label}`}
-                          className="rounded p-0.5 text-neutral-400 hover:bg-neutral-900 hover:text-white disabled:pointer-events-none"
-                        >
-                          <Plus className="h-3 w-3" />
-                        </button>
-                      </div>
-                    );
-                  })}
+                <div className="flex flex-wrap items-end gap-3">
+                  <div className="flex flex-col gap-1">
+                    <span className="text-[10px] font-medium uppercase tracking-wider text-neutral-500">
+                      {(node.effective_auto_workers ?? (node.auto_workers !== false)) ? 'Max Workers' : 'Workers'}
+                    </span>
+                    <div className="flex flex-wrap items-center gap-3">
+                      {([
+                        { key: 'gpu', label: 'GPU', icon: Zap, color: 'text-emerald-400' },
+                        { key: 'cpu', label: 'CPU', icon: Cpu, color: 'text-amber-400' },
+                        { key: 'io', label: 'I/O', icon: HardDrive, color: 'text-sky-400' },
+                      ] as const).map(({ key, label, icon: Icon, color }) => {
+                        const hasGPU = node.capabilities ? node.capabilities.includes('gpu') : node.has_nvenc;
+                        const disabled = key === 'gpu' && !hasGPU;
+                        const isAuto = node.effective_auto_workers ?? (node.auto_workers !== false);
+                        const effVal = node.effective_workers?.[key];
+                        const maxVal = disabled ? 0 : (node.workers?.[key] ?? 0);
+                        const stepperTitle = disabled
+                          ? 'No compatible GPU detected on this node'
+                          : isAuto
+                            ? `Max ${label} workers (Auto scaling${effVal !== undefined ? `: target ${effVal}/${maxVal}` : ''})`
+                            : `Static ${label} workers`;
+                        return (
+                          <div
+                            key={key}
+                            title={stepperTitle}
+                            className={`flex items-center gap-1.5 rounded-lg border border-neutral-800 bg-black px-2.5 py-1 ${
+                              disabled ? 'opacity-40 cursor-not-allowed' : ''
+                            }`}
+                          >
+                            <Icon className={`h-3.5 w-3.5 ${color}`} />
+                            <span className="text-[11px] font-medium text-neutral-400 mr-1">{label}</span>
+                            <button
+                              type="button"
+                              disabled={disabled}
+                              onClick={() => adjustNodeWorker(node, key, -1)}
+                              aria-label={`Decrease ${node.node_id} ${label}`}
+                              className="rounded p-0.5 text-neutral-400 hover:bg-neutral-900 hover:text-white disabled:pointer-events-none"
+                            >
+                              <Minus className="h-3 w-3" />
+                            </button>
+                            <span className="w-5 text-center font-mono text-xs font-semibold text-white">
+                              {disabled ? 0 : (node.workers?.[key] ?? 0)}
+                            </span>
+                            <button
+                              type="button"
+                              disabled={disabled}
+                              onClick={() => adjustNodeWorker(node, key, 1)}
+                              aria-label={`Increase ${node.node_id} ${label}`}
+                              className="rounded p-0.5 text-neutral-400 hover:bg-neutral-900 hover:text-white disabled:pointer-events-none"
+                            >
+                              <Plus className="h-3 w-3" />
+                            </button>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
 
                   <RunPauseControl compact paused={node.paused} onSetPaused={(p) => setNodePaused(node, p)} />
                   <button
