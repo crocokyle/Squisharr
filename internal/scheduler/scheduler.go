@@ -594,6 +594,7 @@ func (s *Scheduler) ExecuteJob(ctx context.Context, job *db.Job, mf db.MediaFile
 func (s *Scheduler) executeJob(ctx context.Context, job *db.Job, mf db.MediaFile, lib db.Library, spec profile.TargetProfileSpec, compiled compiler.CompiledCommand, onTranscodeDone func()) error {
 	start := time.Now().UTC()
 	log.Printf("Starting job %s (worker=%s, file=%s)", job.ID, job.WorkerType, mf.Path)
+	job.NodeID = "local"
 	job.Status = db.JobStatusRunning
 	job.StartedAt = &start
 	_ = s.store.MarkJobStartedWithWorker(job.ID, start, job.WorkerType)

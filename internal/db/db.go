@@ -735,19 +735,19 @@ func (d *DB) HasActiveJobForFile(fileID int64) (bool, error) {
 	return count > 0, err
 }
 
-// MarkJobStarted marks a job as 'running' in SQLite so /api/jobs/active displays it immediately.
+// MarkJobStarted marks a job as 'running' on the local node in SQLite so /api/jobs/active displays it immediately.
 func (d *DB) MarkJobStarted(jobID string, startedAt time.Time) error {
 	_, err := d.sql.Exec(
-		`UPDATE jobs SET status = ?, started_at = ? WHERE id = ?`,
+		`UPDATE jobs SET status = ?, started_at = ?, node_id = 'local' WHERE id = ?`,
 		string(JobStatusRunning), startedAt, jobID,
 	)
 	return err
 }
 
-// MarkJobStartedWithWorker marks a job as 'running' and updates its active worker_type (e.g. on overflow backfill).
+// MarkJobStartedWithWorker marks a job as 'running' on the local node and updates its active worker_type (e.g. on overflow backfill).
 func (d *DB) MarkJobStartedWithWorker(jobID string, startedAt time.Time, workerType WorkerType) error {
 	_, err := d.sql.Exec(
-		`UPDATE jobs SET status = ?, started_at = ?, worker_type = ? WHERE id = ?`,
+		`UPDATE jobs SET status = ?, started_at = ?, node_id = 'local', worker_type = ? WHERE id = ?`,
 		string(JobStatusRunning), startedAt, string(workerType), jobID,
 	)
 	return err
@@ -1161,7 +1161,7 @@ func (d *DB) RequeueJob(jobID string, newJobID string) (isTest bool, err error) 
 		FileID:            fileID,
 		LibraryID:         libID,
 		IsTest:            isTestInt != 0,
-		NodeID:            nodeID,
+		NodeID:            "local",
 		WorkerType:        nativeWT,
 		ProfileVersion:    profVer,
 		TaskDiffJSON:      taskDiff,
@@ -1236,10 +1236,6 @@ func (d *DB) RequeueAllFailed(isTest bool, newID func() string) ([]string, error
 			}
 		}
 		nid := newID()
-		nodeID := f.nodeID
-		if nodeID == "" {
-			nodeID = "local"
-		}
 		nativeWT := WorkerType(f.workerType)
 		if strings.Contains(f.taskDiff, `"video_transcode"`) {
 			nativeWT = WorkerGPU
@@ -1251,7 +1247,7 @@ func (d *DB) RequeueAllFailed(isTest bool, newID func() string) ([]string, error
 				original_size_bytes, output_size_bytes, verification_json, log_path, log_size_bytes,
 				queued_at, started_at, finished_at, duration_ms
 			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			nid, f.fileID, f.libID, f.isTestInt, nodeID, string(nativeWT), f.profVer,
+			nid, f.fileID, f.libID, f.isTestInt, "local", string(nativeWT), f.profVer,
 			f.taskDiff, f.cmd, string(JobStatusQueued), nil, "",
 			f.origSize, nil, "", "", 0,
 			now, nil, nil, 0,

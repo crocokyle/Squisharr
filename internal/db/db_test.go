@@ -825,3 +825,37 @@ func TestThroughputStatsRetainsRequeuedFailures(t *testing.T) {
 		t.Fatalf("expected historical failure to remain in throughput graph (FailedCount=1), got %+v", pts)
 	}
 }
+
+func TestRequeueAndLocalStartResetRemoteNodeID(t *testing.T) {
+	store, err := Open(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer store.Close()
+
+	prof, _ := store.CreateProfile("P", `{}`)
+	lib, _ := store.CreateLibrary("Lib", []string{"/media/tv"}, prof.ID, true, false)
+	mf := &MediaFile{LibraryID: lib.ID, Path: "/media/tv/ep1.mkv", SizeBytes: 1000, MtimeNS: 1, Status: FileStatusFailed}
+	_ = store.UpsertMediaFile(mf)
+
+	now := time.Now().UTC()
+	_ = store.CreateJob(&Job{
+		ID: "remote-fail", FileID: mf.ID, LibraryID: lib.ID, NodeID: "Anuhea",
+		WorkerType: WorkerGPU, ProfileVersion: 1, Status: JobStatusFailed, OriginalSizeBytes: 1000,
+		QueuedAt: now, FinishedAt: &now,
+	})
+
+	if _, err := store.RequeueJob("remote-fail", "requeued-local"); err != nil {
+		t.Fatalf("RequeueJob: %v", err)
+	}
+	if err := store.MarkJobStartedWithWorker("requeued-local", now, WorkerCPU); err != nil {
+		t.Fatalf("MarkJobStartedWithWorker: %v", err)
+	}
+	running, err := store.ListEnrichedJobsByStatus(JobStatusRunning, false, 10)
+	if err != nil || len(running) != 1 {
+		t.Fatalf("expected 1 running job, got %+v err=%v", running, err)
+	}
+	if running[0].NodeID != "local" {
+		t.Fatalf("expected local-started requeued job to have node_id='local', got %q", running[0].NodeID)
+	}
+}
