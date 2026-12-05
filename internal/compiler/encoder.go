@@ -117,6 +117,33 @@ func wantsNVENC10Bit(task profile.Task, spec profile.TargetProfileSpec) bool {
 	return task.PreserveHDR10
 }
 
+func resolutionQualityValue(height int, q profile.QualityPreset) int {
+	if height <= 0 {
+		height = 1080
+	}
+	base := 26
+	switch {
+	case height <= 360:
+		base = 35
+	case height <= 480:
+		base = 33
+	case height <= 720:
+		base = 30
+	case height <= 1080:
+		base = 29
+	case height <= 1440:
+		base = 27
+	}
+	switch q {
+	case profile.QualityHighQuality:
+		return base
+	case profile.QualitySmaller:
+		return base + 2
+	default:
+		return base + 1
+	}
+}
+
 func (NVENCProvider) BuildEncodeArgs(task profile.Task, spec profile.TargetProfileSpec, gpuPipeline bool) []string {
 	enc := "hevc_nvenc"
 	switch strings.ToLower(task.TargetCodec) {
@@ -126,14 +153,12 @@ func (NVENCProvider) BuildEncodeArgs(task profile.Task, spec profile.TargetProfi
 		enc = "av1_nvenc"
 	}
 
-	cq := 24
+	cq := resolutionQualityValue(task.TargetHeight, spec.Video.QualityPreset)
 	preset := "p5"
 	switch spec.Video.QualityPreset {
 	case profile.QualitySmaller:
-		cq = 28
 		preset = "p6"
 	case profile.QualityHighQuality:
-		cq = 20
 		preset = "p7"
 	}
 	if spec.Video.Advanced.CQ != nil {
@@ -186,14 +211,8 @@ func (CPUProvider) BuildEncodeArgs(task profile.Task, spec profile.TargetProfile
 		enc = "libsvtav1"
 	}
 
-	crf := 23
+	crf := resolutionQualityValue(task.TargetHeight, spec.Video.QualityPreset)
 	preset := "medium"
-	switch spec.Video.QualityPreset {
-	case profile.QualitySmaller:
-		crf = 27
-	case profile.QualityHighQuality:
-		crf = 19
-	}
 	if spec.Video.Advanced.CQ != nil {
 		crf = *spec.Video.Advanced.CQ
 	}

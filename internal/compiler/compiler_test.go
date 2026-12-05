@@ -186,3 +186,38 @@ func TestCompilePerStreamAudioDownmixAndAC3CapAndDVBSubtitle(t *testing.T) {
 		t.Fatalf("expected dvb_subtitle 0:3 dropped and subrip 0:4 kept: %v", cmd.Args)
 	}
 }
+
+func TestResolutionScaledCQAndCRF(t *testing.T) {
+	cases := []struct {
+		height  int
+		quality profile.QualityPreset
+		want    string
+	}{
+		{360, profile.QualityHighQuality, "35"},
+		{480, profile.QualityBalanced, "34"},
+		{720, profile.QualitySmaller, "32"},
+		{1080, profile.QualityBalanced, "30"},
+		{1440, profile.QualityHighQuality, "27"},
+		{2160, profile.QualityBalanced, "27"},
+	}
+	for _, tc := range cases {
+		spec := profile.TargetProfileSpec{
+			Container: profile.ContainerSpec{Mode: profile.ModeAnyOf, Target: "mkv"},
+			Video:     profile.VideoSpec{Mode: profile.ModeAnyOf, Codecs: []string{"hevc"}, QualityPreset: tc.quality},
+		}
+		probe := &scanner.ProbeResult{
+			Streams: []scanner.ProbeStream{{Index: 0, CodecType: "video", CodecName: "h264", Height: tc.height, PixFmt: "yuv420p"}},
+		}
+		diff := profile.Evaluate(spec, probe, "/media/video.mkv")
+
+		gpuCmd := Compile(diff, spec, probe, NVENCProvider{}, "/media/video.mkv", "/cache/out.mkv")
+		if !strings.Contains(strings.Join(gpuCmd.Args, " "), "-cq "+tc.want) {
+			t.Fatalf("height=%d quality=%s: expected -cq %s in %v", tc.height, tc.quality, tc.want, gpuCmd.Args)
+		}
+
+		cpuCmd := Compile(diff, spec, probe, CPUProvider{}, "/media/video.mkv", "/cache/out.mkv")
+		if !strings.Contains(strings.Join(cpuCmd.Args, " "), "-crf "+tc.want) {
+			t.Fatalf("height=%d quality=%s: expected -crf %s in %v", tc.height, tc.quality, tc.want, cpuCmd.Args)
+		}
+	}
+}

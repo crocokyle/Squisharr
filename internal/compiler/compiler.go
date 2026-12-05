@@ -122,7 +122,17 @@ func Compile(
 		if len(filters) > 0 {
 			args = append(args, "-vf", strings.Join(filters, ","))
 		}
-		args = append(args, provider.BuildEncodeArgs(*videoTask, spec, gpuPipe)...)
+		taskForEnc := *videoTask
+		if taskForEnc.TargetHeight <= 0 {
+			if probe != nil && len(probe.VideoStreams()) > 0 && probe.VideoStreams()[0].Height > 0 {
+				taskForEnc.TargetHeight = probe.VideoStreams()[0].Height
+			} else if spec.Resolution.Operator != profile.ResIgnore && spec.Resolution.Height > 0 {
+				taskForEnc.TargetHeight = spec.Resolution.Height
+			} else {
+				taskForEnc.TargetHeight = 1080
+			}
+		}
+		args = append(args, provider.BuildEncodeArgs(taskForEnc, spec, gpuPipe)...)
 		if (ext == "mp4" || ext == "m4v") && strings.EqualFold(videoTask.TargetCodec, "hevc") {
 			args = append(args, "-tag:v", "hvc1")
 		}
