@@ -96,8 +96,9 @@ type ClaimJobRequest struct {
 	GPUPercent       float64      `json:"gpu_percent,omitempty"`
 	EncoderPercent   float64      `json:"encoder_percent,omitempty"`
 	DecoderPercent   float64      `json:"decoder_percent,omitempty"`
-	IOWaitPercent    float64      `json:"iowait_percent,omitempty"`
-	OtherNVENCOnline bool         `json:"other_nvenc_online,omitempty"`
+	IOWaitPercent     float64      `json:"iowait_percent,omitempty"`
+	OtherNVENCOnline  bool         `json:"other_nvenc_online,omitempty"`
+	PendingDeliveries int          `json:"pending_deliveries,omitempty"`
 }
 
 // ClaimJobResponse returns a claimed job and FFmpeg arguments with {{INPUT}}/{{OUTPUT}} placeholders.

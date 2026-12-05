@@ -1546,6 +1546,16 @@ func (s *Scheduler) ClaimRemoteJob(_ context.Context, req *nodegrpc.ClaimJobRequ
 		if slot == db.WorkerGPU && !req.HasNVENC {
 			return false
 		}
+		if slot != db.WorkerIO {
+			ioCap := 1
+			if req.MaxWorkers != nil && req.MaxWorkers.IO > 1 {
+				ioCap = req.MaxWorkers.IO
+			}
+			// Backpressure: pause new GPU/CPU claims if too many finished outputs await delivery.
+			if req.PendingDeliveries >= max(2, ioCap*2) {
+				return false
+			}
+		}
 		if effectiveLimits != nil {
 			switch slot {
 			case db.WorkerGPU:

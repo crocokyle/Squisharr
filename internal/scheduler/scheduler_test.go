@@ -950,3 +950,73 @@ func TestClaimRemoteJobReconcilesStaleWorkerIOToGPU(t *testing.T) {
 		t.Fatalf("expected hevc_nvenc in compiled command, got %s", gpuResp.FFmpegCommand)
 	}
 }
+
+func TestClaimRemoteJobDeliveryBackpressure(t *testing.T) {
+	cfg := config.Config{
+		ConfigDir: t.TempDir(),
+		CacheDir:  t.TempDir(),
+	}
+	store, err := db.Open(filepath.Join(cfg.ConfigDir, "test.db"))
+	if err != nil {
+		t.Fatalf("db.Open: %v", err)
+	}
+	defer store.Close()
+
+	prof, _ := store.CreateProfile("HEVC", `{"video":{"mode":"any_of","codecs":["hevc"]}}`)
+	lib, _ := store.CreateLibrary("TV", []string{t.TempDir()}, prof.ID, true, false)
+
+	mf := &db.MediaFile{
+		LibraryID:   lib.ID,
+		Path:        "/media/ep1.mkv",
+		SizeBytes:   2048,
+		MtimeNS:     1,
+		FFprobeJSON: `{"format":{"format_name":"matroska,webm","duration":"60.0"},"streams":[{"index":0,"codec_type":"video","codec_name":"h264","width":1920,"height":1080}]}`,
+		Status:      db.FileStatusQueued,
+	}
+	_ = store.UpsertMediaFile(mf)
+	_ = store.CreateJob(&db.Job{
+		ID:                "bp-gpu-job",
+		FileID:            mf.ID,
+		LibraryID:         lib.ID,
+		NodeID:            "local",
+		WorkerType:        db.WorkerGPU,
+		ProfileVersion:    prof.Version,
+		TaskDiffJSON:      `[{"type":"video_transcode","target_codec":"hevc"}]`,
+		Status:            db.JobStatusQueued,
+		OriginalSizeBytes: mf.SizeBytes,
+		QueuedAt:          time.Now().UTC(),
+	})
+
+	sched := New(store, nil, cfg, compiler.CPUProvider{}, "ffmpeg", "ffprobe")
+	sched.SetIntelligentQueuing(false)
+
+	// When PendingDeliveries >= max(2, IO*2), GPU/CPU claims are paused so Waiting for I/O does not pile up.
+	blockedResp, err := sched.ClaimRemoteJob(context.Background(), &nodegrpc.ClaimJobRequest{
+		NodeID:            "KYLES-PC",
+		HasNVENC:          true,
+		ActiveWorkers:     nodegrpc.NodeWorkers{GPU: 0, CPU: 0, IO: 0},
+		MaxWorkers:        &nodegrpc.NodeWorkers{GPU: 1, CPU: 2, IO: 1},
+		PendingDeliveries: 2,
+	})
+	if err != nil {
+		t.Fatalf("ClaimRemoteJob (backpressure): %v", err)
+	}
+	if blockedResp.HasJob {
+		t.Fatalf("expected GPU/CPU claims to pause when PendingDeliveries=2, got %+v", blockedResp)
+	}
+
+	// Once PendingDeliveries drops below the cap, claiming resumes.
+	okResp, err := sched.ClaimRemoteJob(context.Background(), &nodegrpc.ClaimJobRequest{
+		NodeID:            "KYLES-PC",
+		HasNVENC:          true,
+		ActiveWorkers:     nodegrpc.NodeWorkers{GPU: 0, CPU: 0, IO: 0},
+		MaxWorkers:        &nodegrpc.NodeWorkers{GPU: 1, CPU: 2, IO: 1},
+		PendingDeliveries: 1,
+	})
+	if err != nil {
+		t.Fatalf("ClaimRemoteJob (drained): %v", err)
+	}
+	if !okResp.HasJob || okResp.JobID != "bp-gpu-job" {
+		t.Fatalf("expected job to be claimed once PendingDeliveries=1, got %+v", okResp)
+	}
+}

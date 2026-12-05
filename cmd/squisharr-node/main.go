@@ -148,6 +148,7 @@ func main() {
 	// 1 dedicated reserved delivery I/O worker per node (uncounted in configured workers.IO)
 	// so finished GPU/CPU transcodes never starve behind queued I/O jobs.
 	deliverySem := make(chan struct{}, 1)
+	pendingDeliveries := 0
 
 	go runBrowseStreamLoop(ctx, conn, nodeID)
 
@@ -238,17 +239,20 @@ func main() {
 				aGPU := activeByType["gpu"]
 				aCPU := activeByType["cpu"]
 				aIO := activeByType["io"]
+				pendingDel := pendingDeliveries
 				isUpdating := updating
-				hasSlot := !isUpdating && (aGPU < wCopy.GPU || aCPU < wCopy.CPU || aIO < wCopy.IO)
+				maxPending := max(2, max(1, wCopy.IO)*2)
+				hasSlot := !isUpdating && (aIO < wCopy.IO || (pendingDel < maxPending && (aGPU < wCopy.GPU || aCPU < wCopy.CPU)))
 				activeMu.Unlock()
 				if !hasSlot {
 					break
 				}
 				var claimResp nodegrpc.ClaimJobResponse
 				if err := conn.Invoke(ctx, "/"+nodegrpc.ServiceName+"/ClaimJob", &nodegrpc.ClaimJobRequest{
-					NodeID:        nodeID,
-					HasNVENC:      hasNVENC,
-					ActiveWorkers: nodegrpc.NodeWorkers{GPU: aGPU, CPU: aCPU, IO: aIO},
+					NodeID:            nodeID,
+					HasNVENC:          hasNVENC,
+					ActiveWorkers:     nodegrpc.NodeWorkers{GPU: aGPU, CPU: aCPU, IO: aIO},
+					PendingDeliveries: pendingDel,
 				}, &claimResp); err != nil || !claimResp.HasJob {
 					break
 				}
@@ -268,11 +272,13 @@ func main() {
 					var slotMu sync.Mutex
 					heldType := workerType
 					heldDelivery := false
+					inDeliveryQueue := false
 					defer func() {
 						jCancel()
 						slotMu.Lock()
 						ht := heldType
 						hd := heldDelivery
+						idq := inDeliveryQueue
 						slotMu.Unlock()
 						if hd {
 							select {
@@ -286,6 +292,9 @@ func main() {
 						if ht != "" && activeByType[ht] > 0 {
 							activeByType[ht]--
 						}
+						if idq && pendingDeliveries > 0 {
+							pendingDeliveries--
+						}
 						activeMu.Unlock()
 					}()
 					onTranscodeDone := func() {
@@ -298,9 +307,11 @@ func main() {
 						if activeByType[workerType] > 0 {
 							activeByType[workerType]--
 						}
+						pendingDeliveries++
 						activeMu.Unlock()
 						slotMu.Lock()
 						heldType = ""
+						inDeliveryQueue = true
 						slotMu.Unlock()
 
 						var progResp nodegrpc.JobProgressResponse
