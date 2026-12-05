@@ -372,7 +372,7 @@ func (s *Scheduler) SetQueueSort(sortKey string) {
 	s.queueSort = sortKey
 }
 
-// NodeHeadroom captures live hardware utilization percentages on a node.
+// NodeHeadroom captures live hardware utilization percentages and empirical burn rates on a node.
 type NodeHeadroom struct {
 	CPUPercent     float64
 	EncoderPercent float64
@@ -380,6 +380,9 @@ type NodeHeadroom struct {
 	GPUPercent     float64
 	IOWaitPercent  float64
 	HasNVENC       bool
+	GPUBurnRate    float64 // Sum of realtime speed multipliers (x) for active GPU jobs
+	CPUBurnRate    float64 // Sum of realtime speed multipliers (x) for active CPU jobs
+	IOBurnRate     float64 // Active I/O job burn rate
 }
 
 type nodeAutoScaleState struct {
@@ -387,6 +390,9 @@ type nodeAutoScaleState struct {
 	target        WorkerCounts
 	lastScaleUp   [3]time.Time
 	lastScaleDown [3]time.Time
+	burnEMA       [3]map[int]float64
+	learnedCap    [3]int
+	learnedAt     [3]time.Time
 }
 
 const (
@@ -396,6 +402,8 @@ const (
 
 	autoScaleUpCooldown   = 12 * time.Second
 	autoScaleDownCooldown = 6 * time.Second
+	burnReprobeTTL        = 60 * time.Second
+	burnMinGainRatio      = 1.08 // Require >=8% marginal burn-rate gain to justify +1 worker
 )
 
 func clampWorkerTarget(val, capVal int) int {
@@ -473,6 +481,7 @@ func (s *Scheduler) AssessAutoLimits(
 		for i := range st.lastScaleUp {
 			st.lastScaleUp[i] = now
 			st.lastScaleDown[i] = now
+			st.burnEMA[i] = make(map[int]float64)
 		}
 		st.initialized = true
 	}
@@ -480,11 +489,61 @@ func (s *Scheduler) AssessAutoLimits(
 	st.target.CPU = clampWorkerTarget(st.target.CPU, cap.CPU)
 	st.target.IO = clampWorkerTarget(st.target.IO, cap.IO)
 
+	updateBurnEMA := func(idx, activeVal int, burnVal float64) float64 {
+		if activeVal <= 0 || burnVal <= 0 {
+			return 0
+		}
+		if st.burnEMA[idx] == nil {
+			st.burnEMA[idx] = make(map[int]float64)
+		}
+		prev, ok := st.burnEMA[idx][activeVal]
+		if !ok || prev <= 0 {
+			st.burnEMA[idx][activeVal] = burnVal
+		} else {
+			st.burnEMA[idx][activeVal] = 0.35*burnVal + 0.65*prev
+		}
+		return st.burnEMA[idx][activeVal]
+	}
+
+	// Cross-pool interference: check before updating GPU EMA so CPU contention doesn't
+	// poison the learned solo GPU baseline.
+	cpuHurtsGPU := false
+	if active.GPU > 0 && active.CPU > 0 && hr.GPUBurnRate > 0 {
+		if baseGPU := st.burnEMA[poolIdxGPU][active.GPU]; baseGPU > 0 && hr.GPUBurnRate < baseGPU*0.85 {
+			cpuHurtsGPU = true
+		}
+	}
+
+	var gpuEMA float64
+	if !cpuHurtsGPU {
+		gpuEMA = updateBurnEMA(poolIdxGPU, active.GPU, hr.GPUBurnRate)
+	} else {
+		gpuEMA = st.burnEMA[poolIdxGPU][active.GPU]
+	}
+	cpuEMA := updateBurnEMA(poolIdxCPU, active.CPU, hr.CPUBurnRate)
+	ioEMA := updateBurnEMA(poolIdxIO, active.IO, hr.IOBurnRate)
+
 	ioStressed := hr.IOWaitPercent >= 25 || bn.HasIOBound
 
-	adjustPool := func(cur, capVal, activeVal int, stressed, canGrow bool, idx int) int {
+	adjustPool := func(cur, capVal, activeVal int, curEMA float64, stressed, canGrow bool, idx int) int {
 		if capVal <= 0 {
 			return 0
+		}
+		// Knee detection: if adding worker activeVal produced <8% marginal burn-rate gain over (activeVal - 1),
+		// lock the empirical sweet spot at (activeVal - 1) for burnReprobeTTL.
+		if activeVal >= 2 && curEMA > 0 {
+			if prevEMA := st.burnEMA[idx][activeVal-1]; prevEMA > 0 && curEMA < prevEMA*burnMinGainRatio {
+				st.learnedCap[idx] = activeVal - 1
+				st.learnedAt[idx] = now
+				if cur > activeVal-1 && now.Sub(st.lastScaleDown[idx]) >= autoScaleDownCooldown {
+					st.lastScaleDown[idx] = now
+					return activeVal - 1
+				}
+			}
+		}
+		effectiveCap := capVal
+		if st.learnedCap[idx] > 0 && now.Sub(st.learnedAt[idx]) < burnReprobeTTL && st.learnedCap[idx] < effectiveCap {
+			effectiveCap = st.learnedCap[idx]
 		}
 		if stressed {
 			if cur > 1 && now.Sub(st.lastScaleDown[idx]) >= autoScaleDownCooldown {
@@ -493,7 +552,7 @@ func (s *Scheduler) AssessAutoLimits(
 			}
 			return cur
 		}
-		if activeVal >= cur && cur < capVal && canGrow && now.Sub(st.lastScaleUp[idx]) >= autoScaleUpCooldown {
+		if activeVal >= cur && cur < effectiveCap && canGrow && now.Sub(st.lastScaleUp[idx]) >= autoScaleUpCooldown {
 			st.lastScaleUp[idx] = now
 			return cur + 1
 		}
@@ -502,14 +561,14 @@ func (s *Scheduler) AssessAutoLimits(
 
 	gpuStressed := hr.EncoderPercent >= 85 || hr.GPUPercent >= 90 || hr.DecoderPercent >= 85 || bn.HasGPUBound || ioStressed
 	gpuCanGrow := hr.EncoderPercent < 70 && hr.GPUPercent < 80 && hr.DecoderPercent < 75 && hr.CPUPercent < 85 && hr.IOWaitPercent < 20 && !bn.HasCPUBound
-	st.target.GPU = adjustPool(st.target.GPU, cap.GPU, active.GPU, gpuStressed, gpuCanGrow, poolIdxGPU)
+	st.target.GPU = adjustPool(st.target.GPU, cap.GPU, active.GPU, gpuEMA, gpuStressed, gpuCanGrow, poolIdxGPU)
 
-	cpuStressed := hr.CPUPercent >= 85 || bn.HasCPUBound || ioStressed
-	cpuCanGrow := hr.CPUPercent < 70 && hr.IOWaitPercent < 20
-	st.target.CPU = adjustPool(st.target.CPU, cap.CPU, active.CPU, cpuStressed, cpuCanGrow, poolIdxCPU)
+	cpuStressed := hr.CPUPercent >= 85 || bn.HasCPUBound || ioStressed || cpuHurtsGPU
+	cpuCanGrow := hr.CPUPercent < 70 && hr.IOWaitPercent < 20 && !cpuHurtsGPU
+	st.target.CPU = adjustPool(st.target.CPU, cap.CPU, active.CPU, cpuEMA, cpuStressed, cpuCanGrow, poolIdxCPU)
 
 	ioCanGrow := hr.IOWaitPercent < 15 && hr.CPUPercent < 85
-	st.target.IO = adjustPool(st.target.IO, cap.IO, active.IO, ioStressed, ioCanGrow, poolIdxIO)
+	st.target.IO = adjustPool(st.target.IO, cap.IO, active.IO, ioEMA, ioStressed, ioCanGrow, poolIdxIO)
 
 	return st.target
 }
@@ -1053,7 +1112,7 @@ func (s *Scheduler) Start(ctx context.Context) {
 			if effectiveAuto {
 				bnCtx = s.buildBottleneckContext("local")
 				if smart {
-					queued = prioritizeQueuedJobs(queued, bnCtx)
+					queued = prioritizeQueuedJobsForNode(queued, bnCtx, "local", hasNVENC, false)
 				}
 				cpuPct, ioWaitPct := s.cpuSampler.SampleBreakdown()
 				gpu := metrics.SampleGPU()
@@ -1064,6 +1123,9 @@ func (s *Scheduler) Start(ctx context.Context) {
 					GPUPercent:     gpu.GPU,
 					IOWaitPercent:  ioWaitPct,
 					HasNVENC:       hasNVENC,
+					GPUBurnRate:    bnCtx.GPUBurnRate,
+					CPUBurnRate:    bnCtx.CPUBurnRate,
+					IOBurnRate:     bnCtx.IOBurnRate,
 				}
 				pool.mu.Lock()
 				activeCounts := WorkerCounts{
@@ -1183,12 +1245,28 @@ func PickOverflowSlot(jobType db.WorkerType, sched profile.SchedulingSpec, hasNa
 	return "", false, false
 }
 
-// BottleneckContext summarizes active transcode bottlenecks on a node for queue prioritization.
+// BottleneckContext summarizes active transcode bottlenecks and empirical burn rates on a node.
 type BottleneckContext struct {
 	HasIOBound           bool
 	HasCPUBound          bool
 	HasGPUBound          bool
 	IOContendedLibraries map[int64]bool
+	GPUBurnRate          float64
+	CPUBurnRate          float64
+	IOBurnRate           float64
+}
+
+func parseSpeedMultiplier(speed string, fps float64) float64 {
+	s := strings.TrimSpace(strings.TrimSuffix(strings.ToLower(speed), "x"))
+	if s != "" {
+		if v, err := strconv.ParseFloat(s, 64); err == nil && v > 0 {
+			return v
+		}
+	}
+	if fps > 0 {
+		return fps / 24.0
+	}
+	return 0
 }
 
 func (s *Scheduler) buildBottleneckContext(nodeID string) BottleneckContext {
@@ -1213,6 +1291,19 @@ func (s *Scheduler) buildBottleneckContext(nodeID string) BottleneckContext {
 		info, ok := snap[rj.ID]
 		if !ok {
 			continue
+		}
+		spd := parseSpeedMultiplier(info.Speed, info.FPS)
+		switch rj.WorkerType {
+		case db.WorkerGPU:
+			ctx.GPUBurnRate += spd
+		case db.WorkerCPU:
+			ctx.CPUBurnRate += spd
+		case db.WorkerIO:
+			if spd > 0 {
+				ctx.IOBurnRate += spd
+			} else {
+				ctx.IOBurnRate += 1.0
+			}
 		}
 		switch info.Bottleneck {
 		case "io":
@@ -1270,17 +1361,27 @@ func prioritizeQueuedJobs(queued []db.Job, ctx BottleneckContext) []db.Job {
 	return out
 }
 
-func prioritizeQueuedJobsForNode(queued []db.Job, ctx BottleneckContext, hasNVENC bool, otherNVENCOnline bool) []db.Job {
+func prioritizeQueuedJobsForNode(queued []db.Job, ctx BottleneckContext, nodeID string, hasNVENC bool, otherNVENCOnline bool) []db.Job {
 	out := make([]db.Job, len(queued))
 	copy(out, queued)
 	sort.SliceStable(out, func(i, j int) bool {
-		return scoreQueuedJobForNode(out[i], ctx, hasNVENC, otherNVENCOnline) > scoreQueuedJobForNode(out[j], ctx, hasNVENC, otherNVENCOnline)
+		return scoreQueuedJobForNode(out[i], ctx, nodeID, hasNVENC, otherNVENCOnline) > scoreQueuedJobForNode(out[j], ctx, nodeID, hasNVENC, otherNVENCOnline)
 	})
 	return out
 }
 
-func scoreQueuedJobForNode(j db.Job, ctx BottleneckContext, hasNVENC bool, otherNVENCOnline bool) int {
+func scoreQueuedJobForNode(j db.Job, ctx BottleneckContext, nodeID string, hasNVENC bool, otherNVENCOnline bool) int {
 	score := scoreQueuedJob(j, ctx)
+	if j.WorkerType == db.WorkerIO {
+		// I/O remux/subtitle jobs run fastest with zero network copy on the local host.
+		if nodeID == "" || nodeID == "local" {
+			if !ctx.HasIOBound {
+				score += 12
+			}
+		} else {
+			score -= 8
+		}
+	}
 	if hasNVENC && j.WorkerType == db.WorkerGPU {
 		score += 12
 	} else if !hasNVENC && otherNVENCOnline && j.WorkerType == db.WorkerGPU {
@@ -1414,7 +1515,7 @@ func (s *Scheduler) ClaimRemoteJob(_ context.Context, req *nodegrpc.ClaimJobRequ
 		bnCtx = s.buildBottleneckContext(req.NodeID)
 		otherNVENC := req.OtherNVENCOnline || (!s.IsPaused() && s.encoder != nil && s.encoder.Name() == "nvenc" && s.GetWorkerCounts().GPU > 0)
 		if smart {
-			queued = prioritizeQueuedJobsForNode(queued, bnCtx, req.HasNVENC, otherNVENC)
+			queued = prioritizeQueuedJobsForNode(queued, bnCtx, req.NodeID, req.HasNVENC, otherNVENC)
 		}
 		if req.MaxWorkers != nil {
 			cap := WorkerCounts{GPU: req.MaxWorkers.GPU, CPU: req.MaxWorkers.CPU, IO: req.MaxWorkers.IO}
@@ -1426,6 +1527,9 @@ func (s *Scheduler) ClaimRemoteJob(_ context.Context, req *nodegrpc.ClaimJobRequ
 				DecoderPercent: req.DecoderPercent,
 				IOWaitPercent:  req.IOWaitPercent,
 				HasNVENC:       req.HasNVENC,
+				GPUBurnRate:    bnCtx.GPUBurnRate,
+				CPUBurnRate:    bnCtx.CPUBurnRate,
+				IOBurnRate:     bnCtx.IOBurnRate,
 			}
 			eff := s.AssessAutoLimits(req.NodeID, cap, active, remoteHR, bnCtx, req.HasNVENC, time.Now())
 			effectiveLimits = &eff

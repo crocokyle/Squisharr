@@ -825,3 +825,43 @@ func TestClaimRemoteJobRespectsAutoLimitsAndStaticMode(t *testing.T) {
 		t.Fatalf("expected auto overflow to idle CPU slot, got %+v", respOverflow)
 	}
 }
+
+func TestAssessAutoLimitsBurnRateKneeAndCrossPoolInterference(t *testing.T) {
+	sched := New(nil, nil, config.Config{}, compiler.NVENCProvider{}, "ffmpeg", "ffprobe")
+	caps := WorkerCounts{GPU: 3, CPU: 2, IO: 2}
+	t0 := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
+
+	// Initial sample at 1 GPU (10x burn rate) & 1 CPU (2x burn rate).
+	_ = sched.AssessAutoLimits("anuhea", caps, WorkerCounts{GPU: 1, CPU: 1, IO: 1}, NodeHeadroom{
+		CPUPercent: 20, EncoderPercent: 30, GPUPercent: 30, HasNVENC: true, GPUBurnRate: 10.0, CPUBurnRate: 2.0,
+	}, BottleneckContext{}, true, t0)
+
+	// After 15s, scale up to 2 GPU & 2 CPU.
+	got := sched.AssessAutoLimits("anuhea", caps, WorkerCounts{GPU: 1, CPU: 1, IO: 1}, NodeHeadroom{
+		CPUPercent: 20, EncoderPercent: 30, GPUPercent: 30, HasNVENC: true, GPUBurnRate: 10.0, CPUBurnRate: 2.0,
+	}, BottleneckContext{}, true, t0.Add(15*time.Second))
+	if got.GPU != 2 {
+		t.Fatalf("expected scale up to GPU=2, got %+v", got)
+	}
+
+	// At GPU=2, total GPU burn rate is 10.2x (< 10.8x = 1.08 * 10.0x): diminishing returns knee!
+	// Even with low sensor utilization, knee detection must lock learnedCap=1 and step GPU back to 1.
+	gotKnee := sched.AssessAutoLimits("anuhea", caps, WorkerCounts{GPU: 2, CPU: 1, IO: 1}, NodeHeadroom{
+		CPUPercent: 20, EncoderPercent: 40, GPUPercent: 40, HasNVENC: true, GPUBurnRate: 10.2, CPUBurnRate: 2.0,
+	}, BottleneckContext{}, true, t0.Add(25*time.Second))
+	if gotKnee.GPU != 1 {
+		t.Fatalf("expected knee detection to step GPU back to 1 when 2nd worker adds <8%% burn rate, got %+v", gotKnee)
+	}
+
+	// Cross-pool interference: if active CPU drops GPU=1 burn rate below 85% of solo EMA (10.0 -> 7.5),
+	// CPU must back off even if CPU% sensor looks low.
+	_ = sched.AssessAutoLimits("anuhea", caps, WorkerCounts{GPU: 1, CPU: 2, IO: 1}, NodeHeadroom{
+		CPUPercent: 45, EncoderPercent: 40, GPUPercent: 40, HasNVENC: true, GPUBurnRate: 7.5, CPUBurnRate: 2.5,
+	}, BottleneckContext{}, true, t0.Add(35*time.Second))
+	gotInterf := sched.AssessAutoLimits("anuhea", caps, WorkerCounts{GPU: 1, CPU: 2, IO: 1}, NodeHeadroom{
+		CPUPercent: 45, EncoderPercent: 40, GPUPercent: 40, HasNVENC: true, GPUBurnRate: 7.5, CPUBurnRate: 2.5,
+	}, BottleneckContext{}, true, t0.Add(42*time.Second))
+	if gotInterf.CPU != 1 {
+		t.Fatalf("expected CPU to back off to 1 when hurting GPU burn rate, got %+v", gotInterf)
+	}
+}
