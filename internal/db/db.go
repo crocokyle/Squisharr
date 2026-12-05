@@ -540,6 +540,17 @@ func (d *DB) FindMediaFileByContentHash(libraryID int64, contentHash string) (*M
 	return scanMediaFileRow(row)
 }
 
+// GetMediaFile returns a single MediaFile by primary-key ID.
+func (d *DB) GetMediaFile(id int64) (*MediaFile, error) {
+	row := d.sql.QueryRow(
+		`SELECT id, library_id, path, size_bytes, mtime_ns, content_hash, ffprobe_json, status,
+			ignored_profile_version, ignored_size_bytes, ignored_mtime_ns,
+			last_checked_at, created_at, updated_at
+		FROM media_files WHERE id = ?`, id,
+	)
+	return scanMediaFileRow(row)
+}
+
 // ListMediaFilesByLibrary returns all MediaFiles belonging to a library.
 func (d *DB) ListMediaFilesByLibrary(libraryID int64) ([]MediaFile, error) {
 	return d.listMediaFilesQuery(

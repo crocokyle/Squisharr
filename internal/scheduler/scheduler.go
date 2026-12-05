@@ -1432,19 +1432,9 @@ func (s *Scheduler) resolveJobContext(job *db.Job) (*db.Library, *db.MediaFile, 
 	if err != nil {
 		return nil, nil, profile.TargetProfileSpec{}, scanner.ProbeResult{}, profile.DiffResult{}, err
 	}
-	files, err := s.store.ListMediaFilesByLibrary(lib.ID)
+	mf, err := s.store.GetMediaFile(job.FileID)
 	if err != nil {
-		return nil, nil, profile.TargetProfileSpec{}, scanner.ProbeResult{}, profile.DiffResult{}, err
-	}
-	var mf *db.MediaFile
-	for i := range files {
-		if files[i].ID == job.FileID {
-			mf = &files[i]
-			break
-		}
-	}
-	if mf == nil {
-		return nil, nil, profile.TargetProfileSpec{}, scanner.ProbeResult{}, profile.DiffResult{}, fmt.Errorf("media file %d not found", job.FileID)
+		return nil, nil, profile.TargetProfileSpec{}, scanner.ProbeResult{}, profile.DiffResult{}, fmt.Errorf("media file %d not found: %w", job.FileID, err)
 	}
 	var probe scanner.ProbeResult
 	_ = json.Unmarshal([]byte(mf.FFprobeJSON), &probe)
