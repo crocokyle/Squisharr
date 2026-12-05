@@ -1157,14 +1157,14 @@ test.describe('Squisharr Web UI', () => {
     await page.goto('/settings/developer');
     await expect(page.getByRole('heading', { name: 'Unique Library Signatures' })).toBeVisible();
     await expect(page.getByRole('heading', { name: 'Export All Failure Logs' })).toBeVisible();
-    await expect(page.getByRole('button', { name: 'Copy JSON' })).toBeDisabled();
+    await expect(page.getByRole('button', { name: 'Capture Server Profile (.txt)' })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Copy JSON' })).toHaveCount(0);
     await expect(page.getByRole('button', { name: 'Export Signatures (.json)' })).toBeDisabled();
 
     await page.getByRole('button', { name: 'Generate Signatures' }).click();
     await expect(page.getByRole('progressbar', { name: 'Signature generation progress' })).toBeVisible();
     await expect(page.getByText(/Ready:\s*3 unique signature\(s\) across 12 probed media file\(s\)/)).toBeVisible();
 
-    await expect(page.getByRole('button', { name: 'Copy JSON' })).toBeEnabled();
     await page.getByRole('button', { name: 'Export Signatures (.json)' }).click();
 
     await page.getByRole('button', { name: 'Export Failure Logs (.txt)' }).click();
