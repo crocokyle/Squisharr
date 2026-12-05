@@ -762,6 +762,12 @@ func (d *DB) MarkJobStartedForNode(jobID, nodeID string, startedAt time.Time, wo
 	return err
 }
 
+// UpdateJobWorkerType updates a queued job's worker_type when re-evaluated against a modified profile.
+func (d *DB) UpdateJobWorkerType(jobID string, workerType WorkerType) error {
+	_, err := d.sql.Exec(`UPDATE jobs SET worker_type = ? WHERE id = ?`, string(workerType), jobID)
+	return err
+}
+
 // UpdateJobExecutionDetails updates a running job's live original size, task diff, and compiled FFmpeg command
 // so the UI and history always reflect what actually ran (even after profile edits or file replacements).
 func (d *DB) UpdateJobExecutionDetails(jobID string, originalSizeBytes int64, taskDiffJSON, ffmpegCommand string) error {

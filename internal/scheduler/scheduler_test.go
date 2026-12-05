@@ -865,3 +865,88 @@ func TestAssessAutoLimitsBurnRateKneeAndCrossPoolInterference(t *testing.T) {
 		t.Fatalf("expected CPU to back off to 1 when hurting GPU burn rate, got %+v", gotInterf)
 	}
 }
+
+func TestClaimRemoteJobReconcilesStaleWorkerIOToGPU(t *testing.T) {
+	cfg := config.Config{
+		ConfigDir: t.TempDir(),
+		CacheDir:  t.TempDir(),
+	}
+	store, err := db.Open(filepath.Join(cfg.ConfigDir, "test.db"))
+	if err != nil {
+		t.Fatalf("db.Open: %v", err)
+	}
+	defer store.Close()
+
+	// Profile now requires HEVC + 1080p video transcoding (WorkerGPU),
+	// even though the queued job still carries a stale WorkerIO worker_type.
+	profJSON := `{"container":{"mode":"any_of","target":"mkv"},"video":{"mode":"any_of","codecs":["hevc"],"max_height":1080,"quality_preset":"balanced"}}`
+	prof, _ := store.CreateProfile("HEVC 1080p", profJSON)
+	lib, _ := store.CreateLibrary("TV", []string{t.TempDir()}, prof.ID, true, false)
+
+	probeJSON := `{"format":{"format_name":"matroska,webm","duration":"60.0"},"streams":[{"index":0,"codec_type":"video","codec_name":"h264","width":3840,"height":2160}]}`
+	mf := &db.MediaFile{
+		LibraryID:   lib.ID,
+		Path:        "/media/show.mkv",
+		SizeBytes:   4096,
+		MtimeNS:     1,
+		FFprobeJSON: probeJSON,
+		Status:      db.FileStatusQueued,
+	}
+	_ = store.UpsertMediaFile(mf)
+	_ = store.CreateJob(&db.Job{
+		ID:                "stale-io-job",
+		FileID:            mf.ID,
+		LibraryID:         lib.ID,
+		NodeID:            "local",
+		WorkerType:        db.WorkerIO,
+		ProfileVersion:    prof.Version,
+		TaskDiffJSON:      `[{"type":"subtitle_language"}]`,
+		Status:            db.JobStatusQueued,
+		OriginalSizeBytes: mf.SizeBytes,
+		QueuedAt:          time.Now().UTC(),
+	})
+
+	sched := New(store, nil, cfg, compiler.CPUProvider{}, "ffmpeg", "ffprobe")
+	sched.SetIntelligentQueuing(false)
+
+	// Node has an IO slot free, but GPU is full and CPU overflow is disabled:
+	// ClaimRemoteJob must NOT claim a video_transcode job as IO or compile libx265 under an IO slot.
+	noResp, err := sched.ClaimRemoteJob(context.Background(), &nodegrpc.ClaimJobRequest{
+		NodeID:         "KYLES-PC",
+		HasNVENC:       true,
+		AllowCPUForGPU: false,
+		ActiveWorkers:  nodegrpc.NodeWorkers{GPU: 1, CPU: 0, IO: 0},
+		MaxWorkers:     &nodegrpc.NodeWorkers{GPU: 1, CPU: 1, IO: 1},
+	})
+	if err != nil {
+		t.Fatalf("ClaimRemoteJob (GPU full): %v", err)
+	}
+	if noResp.HasJob {
+		t.Fatalf("expected stale WorkerIO job needing video_transcode NOT to be claimed as IO, got %+v", noResp)
+	}
+	queuedJobs, err := store.ListJobsByStatus(db.JobStatusQueued, 10)
+	if err != nil || len(queuedJobs) != 1 {
+		t.Fatalf("ListJobsByStatus: %v (len=%d)", err, len(queuedJobs))
+	}
+	if queuedJobs[0].WorkerType != db.WorkerGPU {
+		t.Fatalf("expected DB worker_type to be reconciled to gpu, got %s", queuedJobs[0].WorkerType)
+	}
+
+	// Once a GPU slot is free, ClaimRemoteJob claims it as GPU with hevc_nvenc.
+	gpuResp, err := sched.ClaimRemoteJob(context.Background(), &nodegrpc.ClaimJobRequest{
+		NodeID:         "KYLES-PC",
+		HasNVENC:       true,
+		AllowCPUForGPU: false,
+		ActiveWorkers:  nodegrpc.NodeWorkers{GPU: 0, CPU: 0, IO: 0},
+		MaxWorkers:     &nodegrpc.NodeWorkers{GPU: 1, CPU: 1, IO: 1},
+	})
+	if err != nil {
+		t.Fatalf("ClaimRemoteJob (GPU free): %v", err)
+	}
+	if !gpuResp.HasJob || gpuResp.WorkerType != string(db.WorkerGPU) {
+		t.Fatalf("expected job to be claimed as gpu, got %+v", gpuResp)
+	}
+	if !strings.Contains(gpuResp.FFmpegCommand, "hevc_nvenc") {
+		t.Fatalf("expected hevc_nvenc in compiled command, got %s", gpuResp.FFmpegCommand)
+	}
+}

@@ -1461,6 +1461,12 @@ func (s *Scheduler) dispatchJobWithHandoff(ctx context.Context, job *db.Job, for
 	if err != nil || !lib.Enabled {
 		return
 	}
+	if strings.TrimSpace(mf.FFprobeJSON) != "" && diff.WorkerType != "" && diff.WorkerType != job.WorkerType {
+		if !forceCPU || (diff.WorkerType != db.WorkerGPU && diff.WorkerType != db.WorkerCPU) {
+			_ = s.store.UpdateJobWorkerType(job.ID, diff.WorkerType)
+			return
+		}
+	}
 	cacheDir := strings.TrimSpace(lib.CacheDir)
 	if cacheDir == "" {
 		cacheDir = s.GetCacheDir()
@@ -1565,12 +1571,32 @@ func (s *Scheduler) ClaimRemoteJob(_ context.Context, req *nodegrpc.ClaimJobRequ
 		return false
 	}
 
-	claimWithSlot := func(job db.Job, slot db.WorkerType, forceCPU bool) (*nodegrpc.ClaimJobResponse, bool) {
+	claimWithSlot := func(job *db.Job, slot db.WorkerType, forceCPU bool) (*nodegrpc.ClaimJobResponse, bool) {
 		if !slotAvailable(slot) {
 			return nil, false
 		}
-		lib, mf, spec, probe, diff, err := s.resolveJobContext(&job)
+		lib, mf, spec, probe, diff, err := s.resolveJobContext(job)
 		if err != nil || !lib.Enabled {
+			return nil, false
+		}
+		actualType := job.WorkerType
+		if strings.TrimSpace(mf.FFprobeJSON) != "" && diff.WorkerType != "" {
+			actualType = diff.WorkerType
+		}
+		if actualType != job.WorkerType {
+			job.WorkerType = actualType
+			_ = s.store.UpdateJobWorkerType(job.ID, actualType)
+		}
+		if !forceCPU {
+			// Native dispatch must use the live evaluated worker type, never a stale queued worker_type
+			// (e.g. a job queued as WorkerIO before the profile was updated to require video transcoding).
+			if slot != actualType {
+				slot = actualType
+				if !slotAvailable(slot) {
+					return nil, false
+				}
+			}
+		} else if actualType != db.WorkerGPU && actualType != db.WorkerCPU {
 			return nil, false
 		}
 		var enc compiler.EncoderProvider = compiler.CPUProvider{}
@@ -1606,8 +1632,9 @@ func (s *Scheduler) ClaimRemoteJob(_ context.Context, req *nodegrpc.ClaimJobRequ
 
 	hasNativeQueued := map[db.WorkerType]bool{}
 	for i := range queued {
+		resp, claimed := claimWithSlot(&queued[i], queued[i].WorkerType, false)
 		hasNativeQueued[queued[i].WorkerType] = true
-		if resp, ok := claimWithSlot(queued[i], queued[i].WorkerType, false); ok {
+		if claimed {
 			return resp, nil
 		}
 	}
@@ -1627,7 +1654,7 @@ func (s *Scheduler) ClaimRemoteJob(_ context.Context, req *nodegrpc.ClaimJobRequ
 			}
 		}
 		if slot, forceCPU, ok := PickOverflowSlot(queued[i].WorkerType, schedSpec, hasNativeQueued[db.WorkerCPU], hasNativeQueued[db.WorkerGPU]); ok && (!effectiveAuto || allowOverflowForBottleneck(slot, bnCtx)) {
-			if resp, claimed := claimWithSlot(queued[i], slot, forceCPU); claimed {
+			if resp, claimed := claimWithSlot(&queued[i], slot, forceCPU); claimed {
 				return resp, nil
 			}
 		}
