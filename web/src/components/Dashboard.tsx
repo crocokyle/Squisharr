@@ -389,7 +389,7 @@ export function Dashboard({ mode = 'live', refreshKey = 0, onStats, onNodesChang
         <div className="rounded-xl border border-neutral-800/80 bg-neutral-950 p-5">
           <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
             <div>
-              <h2 className="text-base font-semibold text-white">Transcode Throughput</h2>
+              <h2 className="text-base font-semibold text-white">Job History</h2>
               <p className="text-xs text-neutral-400">Completed files, failures, and storage space saved over time</p>
             </div>
             <div className="flex items-center gap-3">

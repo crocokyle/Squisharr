@@ -20,7 +20,7 @@ test.describe('Squisharr Web UI', () => {
     await expect(page.getByText('Library Drive Space')).toBeVisible();
     await expect(page.getByRole('progressbar', { name: /free drive space/ })).toBeVisible();
     await expect(page.getByRole('heading', { name: 'Active Jobs' })).toBeVisible();
-    await expect(page.getByText('Transcode Throughput')).toBeVisible();
+    await expect(page.getByText('Job History')).toBeVisible();
     await expect(page.getByRole('button', { name: 'minute' })).toHaveClass(/bg-sky-500\/20/);
 
     await page.getByRole('link', { name: 'Settings' }).click();
