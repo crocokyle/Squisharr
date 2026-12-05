@@ -788,3 +788,40 @@ func TestRemoteNodeAutoWorkersPersistence(t *testing.T) {
 		t.Fatalf("expected AutoWorkers=false to persist across reconnect, got %+v err=%v", nodes, err)
 	}
 }
+
+func TestThroughputStatsRetainsRequeuedFailures(t *testing.T) {
+	store, err := Open(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer store.Close()
+
+	prof, _ := store.CreateProfile("P", `{}`)
+	lib, _ := store.CreateLibrary("Lib", []string{"/media/tv"}, prof.ID, true, false)
+	mf := &MediaFile{LibraryID: lib.ID, Path: "/media/tv/ep1.mkv", SizeBytes: 1000, MtimeNS: 1, Status: FileStatusFailed}
+	_ = store.UpsertMediaFile(mf)
+
+	now := time.Now().UTC()
+	_ = store.CreateJob(&Job{
+		ID: "fail-1", FileID: mf.ID, LibraryID: lib.ID, WorkerType: WorkerGPU,
+		ProfileVersion: 1, Status: JobStatusFailed, OriginalSizeBytes: 1000,
+		QueuedAt: now, FinishedAt: &now,
+	})
+
+	if _, err := store.RequeueJob("fail-1", "requeued-1"); err != nil {
+		t.Fatalf("RequeueJob: %v", err)
+	}
+
+	// Failure list should be empty, while throughput stats still count the historical failure.
+	failed, _ := store.ListJobsByStatus(JobStatusFailed, 10)
+	if len(failed) != 0 {
+		t.Fatalf("expected 0 active failures after requeue, got %d", len(failed))
+	}
+	pts, err := store.GetThroughputStats("minute", false, 0)
+	if err != nil {
+		t.Fatalf("GetThroughputStats: %v", err)
+	}
+	if len(pts) != 1 || pts[0].FailedCount != 1 {
+		t.Fatalf("expected historical failure to remain in throughput graph (FailedCount=1), got %+v", pts)
+	}
+}

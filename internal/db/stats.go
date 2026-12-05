@@ -149,10 +149,10 @@ func (d *DB) GetThroughputStats(granularity string, isTest bool, tzOffsetMinutes
 	rows, err := d.sql.Query(
 		`SELECT COALESCE(strftime(?, datetime(substr(finished_at, 1, 19), ?)), substr(finished_at, 1, 10)) AS bucket,
 			COALESCE(SUM(CASE WHEN status = 'success' THEN 1 ELSE 0 END), 0) AS cnt,
-			COALESCE(SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END), 0) AS failed_cnt,
+			COALESCE(SUM(CASE WHEN status IN ('failed', 'skipped') THEN 1 ELSE 0 END), 0) AS failed_cnt,
 			COALESCE(SUM(CASE WHEN status = 'success' THEN (original_size_bytes - COALESCE(output_size_bytes, original_size_bytes)) ELSE 0 END), 0) AS saved
 		 FROM jobs
-		 WHERE status IN ('success', 'failed') AND is_test = ? AND finished_at IS NOT NULL
+		 WHERE status IN ('success', 'failed', 'skipped') AND is_test = ? AND finished_at IS NOT NULL
 		 GROUP BY bucket
 		 ORDER BY bucket DESC
 		 LIMIT 60`, fmtStr, offsetExpr, boolToInt(isTest),
