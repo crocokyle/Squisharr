@@ -908,8 +908,10 @@ export function JobTable({ tab, mode = 'live', refreshKey = 0, nodeFilter = 'all
               <li><span className="font-medium text-sky-300">Copy to cache:</span> Copying the source file into local cache before encoding.</li>
               <li><span className="font-medium text-sky-300">Sending to node:</span> Streaming the source file to a remote worker node.</li>
               <li><span className="font-medium text-emerald-300">Transcoding / Running:</span> FFmpeg is actively encoding the media.</li>
+              <li><span className="font-medium text-sky-300">Waiting for I/O:</span> Encode finished; queued behind this node&apos;s delivery I/O worker to upload, verify, and move to library.</li>
               <li><span className="font-medium text-sky-300">Sending to server:</span> Remote node is uploading the finished encode back to the server.</li>
-              <li><span className="font-medium text-sky-300">Verifying output:</span> Checking streams, duration, and size guardrails with FFprobe.</li>
+              <li><span className="font-medium text-sky-300">Health check (output):</span> Running a thorough FFmpeg decode check on the finished output.</li>
+              <li><span className="font-medium text-sky-300">Verifying output (ffprobe):</span> Checking streams, duration, and size guardrails with FFprobe.</li>
               <li><span className="font-medium text-sky-300">Move to library:</span> Delivering the verified file to your library and replacing the original.</li>
             </ul>
           )}
