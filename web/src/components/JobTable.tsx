@@ -1,11 +1,15 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
-import { RotateCcw, EyeOff, History, XCircle, Cpu, Zap, HardDrive, Trash2, ArrowUp, ArrowDown, ArrowUpDown, HelpCircle } from 'lucide-react';
+import { RotateCcw, EyeOff, History, XCircle, Cpu, Zap, HardDrive, Trash2, ArrowUp, ArrowDown, ArrowUpDown, ArrowUpToLine, HelpCircle } from 'lucide-react';
 import { api, EnrichedJob, formatBytes, formatDurationSec } from '../api';
 
 interface TableProps {
-  tab: 'queue' | 'active' | 'success' | 'failures';
+  tab: 'queue' | 'active' | 'success' | 'failures' | 'complete';
   mode?: 'live' | 'test';
   refreshKey?: number;
+  searchQuery?: string;
+  selectedIds?: string[];
+  onToggleSelect?: (id: string) => void;
+  onToggleSelectAll?: (ids: string[]) => void;
   nodeFilter?: string;
   nodeLabels?: Record<string, string>;
   queueSort?: string;
@@ -167,7 +171,7 @@ function queueSortToHeaderSort(qs?: string): { key: SortKey; dir: 'asc' | 'desc'
   }
 }
 
-export function JobTable({ tab, mode = 'live', refreshKey = 0, nodeFilter = 'all', nodeLabels = {}, queueSort, onQueueSortFromHeader, onOpenHistory }: TableProps) {
+export function JobTable({ tab, mode = 'live', refreshKey = 0, searchQuery = '', selectedIds, onToggleSelect, onToggleSelectAll, nodeFilter = 'all', nodeLabels = {}, queueSort, onQueueSortFromHeader, onOpenHistory }: TableProps) {
   const [jobs, setJobs] = useState<EnrichedJob[]>([]);
   const [loading, setLoading] = useState(true);
   const [pageIndex, setPageIndex] = useState(0);
@@ -258,6 +262,9 @@ export function JobTable({ tab, mode = 'live', refreshKey = 0, nodeFilter = 'all
     const copy = [...filteredJobs];
     const dir = sortDir === 'asc' ? 1 : -1;
     copy.sort((a, b) => {
+      if (tab === 'queue' && (a.priority ?? 0) !== (b.priority ?? 0)) {
+        return (b.priority ?? 0) - (a.priority ?? 0);
+      }
       switch (sortKey) {
         case 'file':
           return dir * a.file_path.localeCompare(b.file_path);
@@ -357,7 +364,7 @@ export function JobTable({ tab, mode = 'live', refreshKey = 0, nodeFilter = 'all
   const load = (showSpinner = false) => {
     const seq = ++fetchSeqRef.current;
     if (showSpinner) setLoading(true);
-    api.jobsByTab(tab, mode)
+    api.jobsByTab(tab, mode, searchQuery)
       .then((data) => {
         if (seq === fetchSeqRef.current) setJobs(data);
       })
@@ -368,7 +375,7 @@ export function JobTable({ tab, mode = 'live', refreshKey = 0, nodeFilter = 'all
   };
 
   useEffect(() => {
-    const key = `${tab}:${mode}`;
+    const key = `${tab}:${mode}:${searchQuery}`;
     const tabChanged = prevTabModeRef.current !== key;
     prevTabModeRef.current = key;
     if (tabChanged) {
@@ -389,7 +396,7 @@ export function JobTable({ tab, mode = 'live', refreshKey = 0, nodeFilter = 'all
       load(false);
     }, 2000);
     return () => clearInterval(timer);
-  }, [tab, mode, refreshKey]);
+  }, [tab, mode, refreshKey, searchQuery]);
 
   useEffect(() => {
     if (tab !== 'queue') return;
@@ -422,6 +429,13 @@ export function JobTable({ tab, mode = 'live', refreshKey = 0, nodeFilter = 'all
     fetchSeqRef.current++;
     setJobs((prev) => prev.filter((j) => j.id !== id));
     await api.ignoreJob(id);
+    load(false);
+  };
+
+  const handleBump = async (e: React.MouseEvent, id: string, reset = false) => {
+    e.stopPropagation();
+    fetchSeqRef.current++;
+    await api.prioritizeJobs([id], reset);
     load(false);
   };
 
@@ -565,6 +579,17 @@ export function JobTable({ tab, mode = 'live', refreshKey = 0, nodeFilter = 'all
       <table className={`w-full text-left text-sm ${hasCustomWidths ? 'table-fixed' : ''}`}>
         <thead className="border-b border-neutral-800/80 bg-black text-xs uppercase text-neutral-400">
           <tr ref={headerRowRef}>
+            {tab === 'queue' && onToggleSelectAll && (
+              <th className="w-9 px-3 py-3">
+                <input
+                  type="checkbox"
+                  aria-label="Select all visible queued jobs"
+                  checked={pagedJobs.length > 0 && pagedJobs.every((j) => selectedIds?.includes(j.id))}
+                  onChange={() => onToggleSelectAll(pagedJobs.map((j) => j.id))}
+                  className="h-3.5 w-3.5 rounded border-neutral-700 bg-black accent-sky-500"
+                />
+              </th>
+            )}
             {renderSortHeader('file', 'File')}
             {tab === 'queue' && renderSortHeader('library', 'Library')}
             {tab !== 'active' && renderSortHeader('codec', 'Codec')}
@@ -578,7 +603,7 @@ export function JobTable({ tab, mode = 'live', refreshKey = 0, nodeFilter = 'all
             {renderSortHeader('original', tab === 'success' ? 'Original' : 'Size')}
             {tab === 'success' && renderSortHeader('output', 'After')}
             {tab === 'success' && renderSortHeader('ratio', 'Ratio')}
-            {(tab === 'success' || tab === 'failures') && renderSortHeader('time', 'Time')}
+            {(tab === 'success' || tab === 'failures' || tab === 'complete') && renderSortHeader('time', 'Time')}
             <th
               data-col-key={`${tab}:actions`}
               style={colWidths[`${tab}:actions`] ? { width: `${colWidths[`${tab}:actions`]}px` } : undefined}
@@ -657,6 +682,17 @@ export function JobTable({ tab, mode = 'live', refreshKey = 0, nodeFilter = 'all
                 onClick={() => onOpenHistory(job.file_id, job.file_path)}
                 className={`cursor-pointer transition-colors ${workerRowClass}`}
               >
+              {tab === 'queue' && onToggleSelect && (
+                <td className="w-9 px-3 py-3" onClick={(e) => e.stopPropagation()}>
+                  <input
+                    type="checkbox"
+                    aria-label={`Select ${job.file_path}`}
+                    checked={Boolean(selectedIds?.includes(job.id))}
+                    onChange={() => onToggleSelect(job.id)}
+                    className="h-3.5 w-3.5 rounded border-neutral-700 bg-black accent-sky-500"
+                  />
+                </td>
+              )}
               <td className={`${hasCustomWidths ? 'overflow-hidden' : 'max-w-xs'} px-4 ${tab === 'active' ? 'py-1.5' : 'py-3'} font-medium text-neutral-200`} title={job.file_path}>
                 <div className="flex items-center gap-2 min-w-0">
                   {tab === 'queue' && job.worker_type === 'gpu' && (
@@ -687,6 +723,16 @@ export function JobTable({ tab, mode = 'live', refreshKey = 0, nodeFilter = 'all
                   <span className="truncate">
                     {job.file_path.split(/[\\/]/).pop() || job.file_path}
                   </span>
+                  {tab === 'queue' && (job.priority ?? 0) > 0 && (
+                    <button
+                      type="button"
+                      onClick={(e) => handleBump(e, job.id, true)}
+                      title="Prioritized (click to reset priority)"
+                      className="shrink-0 rounded border border-sky-500/40 bg-sky-500/15 px-1.5 py-0.5 text-[10px] font-medium text-sky-300 hover:bg-sky-500/25"
+                    >
+                      Priority
+                    </button>
+                  )}
                 </div>
               </td>
               {tab === 'queue' && (
@@ -724,7 +770,13 @@ export function JobTable({ tab, mode = 'live', refreshKey = 0, nodeFilter = 'all
                     );
                   })}
                   {getWorkerCriteriaBadges(job).length === 0 && (
-                    <span className="text-neutral-500">—</span>
+                    job.id.startsWith('file-') ? (
+                      <span className="inline-block rounded-md border border-emerald-500/30 bg-emerald-500/10 px-1.5 py-0.5 font-sans text-[11px] font-medium text-emerald-300">
+                        Compliant
+                      </span>
+                    ) : (
+                      <span className="text-neutral-500">—</span>
+                    )
                   )}
                 </div>
               </td>
@@ -786,13 +838,23 @@ export function JobTable({ tab, mode = 'live', refreshKey = 0, nodeFilter = 'all
                     : '—'}
                 </td>
               )}
-              {(tab === 'success' || tab === 'failures') && (
+              {(tab === 'success' || tab === 'failures' || tab === 'complete') && (
                 <td className="whitespace-nowrap px-4 py-3 text-xs text-neutral-400">
                   {new Date(job.finished_at || job.queued_at).toLocaleString()}
                 </td>
               )}
               <td className={`px-4 ${tab === 'active' ? 'py-1.5' : 'py-3'} text-right`}>
                 <div className="inline-flex items-center gap-2">
+                  {tab === 'queue' && (
+                    <button
+                      onClick={(e) => handleBump(e, job.id, false)}
+                      title="Bump to top of queue"
+                      aria-label="Bump to top of queue"
+                      className="inline-flex items-center rounded-md bg-sky-500/15 p-1.5 text-sky-300 hover:bg-sky-500/25"
+                    >
+                      <ArrowUpToLine className="h-3.5 w-3.5" />
+                    </button>
+                  )}
                   {tab === 'failures' && (
                     <>
                       <button

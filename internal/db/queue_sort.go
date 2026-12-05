@@ -263,11 +263,11 @@ func (d *DB) ListEnabledQueuedJobsSorted(limit int, sortKey string) ([]Job, erro
 		`SELECT j.id, j.file_id, j.library_id, j.is_test, j.node_id, j.worker_type, j.profile_version,
 			j.task_diff_json, j.ffmpeg_command, j.status, j.exit_code, j.error_summary,
 			j.original_size_bytes, j.output_size_bytes, j.verification_json, j.log_path, j.log_size_bytes,
-			j.queued_at, j.started_at, j.finished_at, j.duration_ms
+			j.queued_at, j.started_at, j.finished_at, j.duration_ms, j.priority
 		FROM jobs j
 		JOIN libraries l ON l.id = j.library_id
 		WHERE j.status = ? AND j.is_test = 0 AND l.enabled = 1
-		ORDER BY j.queued_at DESC, j.rowid DESC`,
+		ORDER BY j.priority DESC, j.queued_at DESC, j.rowid DESC`,
 		string(JobStatusQueued),
 	)
 	if err != nil {
@@ -295,6 +295,9 @@ func (d *DB) ListEnabledQueuedJobsSorted(limit int, sortKey string) ([]Job, erro
 		return nil, err
 	}
 	sort.SliceStable(jobs, func(i, j int) bool {
+		if jobs[i].Priority != jobs[j].Priority {
+			return jobs[i].Priority > jobs[j].Priority
+		}
 		return compareQueueSortItems(items[jobs[i].FileID], items[jobs[j].FileID], sortKey) < 0
 	})
 	if len(jobs) > limit {
@@ -305,13 +308,18 @@ func (d *DB) ListEnabledQueuedJobsSorted(limit int, sortKey string) ([]Job, erro
 
 // ListEnrichedQueuedJobsSorted returns queued EnrichedJobs ordered by sortKey before applying limit.
 func (d *DB) ListEnrichedQueuedJobsSorted(isTest bool, limit int, sortKey string) ([]EnrichedJob, error) {
+	return d.ListEnrichedQueuedJobsSortedFiltered(isTest, limit, sortKey, "")
+}
+
+// ListEnrichedQueuedJobsSortedFiltered returns queued EnrichedJobs filtered by search and ordered by priority then sortKey.
+func (d *DB) ListEnrichedQueuedJobsSortedFiltered(isTest bool, limit int, sortKey, search string) ([]EnrichedJob, error) {
 	if sortKey == "" || sortKey == QueueSortNone {
-		return d.ListEnrichedJobsByStatus(JobStatusQueued, isTest, limit)
+		return d.ListEnrichedJobsByStatusFiltered(JobStatusQueued, isTest, limit, search)
 	}
 	if limit <= 0 {
 		limit = 200
 	}
-	jobs, err := d.ListEnrichedJobsByStatus(JobStatusQueued, isTest, 100000)
+	jobs, err := d.ListEnrichedJobsByStatusFiltered(JobStatusQueued, isTest, 100000, search)
 	if err != nil || len(jobs) <= 1 {
 		return jobs, err
 	}
@@ -328,6 +336,9 @@ func (d *DB) ListEnrichedQueuedJobsSorted(isTest bool, limit int, sortKey string
 		return nil, err
 	}
 	sort.SliceStable(jobs, func(i, j int) bool {
+		if jobs[i].Priority != jobs[j].Priority {
+			return jobs[i].Priority > jobs[j].Priority
+		}
 		return compareQueueSortItems(items[jobs[i].FileID], items[jobs[j].FileID], sortKey) < 0
 	})
 	if len(jobs) > limit {

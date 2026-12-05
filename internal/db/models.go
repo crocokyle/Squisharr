@@ -101,4 +101,5 @@ type Job struct {
 	StartedAt         *time.Time `json:"started_at,omitempty"`
 	FinishedAt        *time.Time `json:"finished_at,omitempty"`
 	DurationMS        int64      `json:"duration_ms"`
+	Priority          int64      `json:"priority"`
 }

@@ -48,6 +48,7 @@ export interface EnrichedJob extends Job {
   video_codec?: string;
   resolution?: string;
   library_name?: string;
+  priority?: number;
 }
 
 export interface Library {
@@ -90,6 +91,7 @@ export interface JobStatusCounts {
   active: number;
   success: number;
   failures: number;
+  complete?: number;
 }
 
 export interface LibraryProgressItem {
@@ -173,8 +175,16 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ sort }),
     }),
-  jobsByTab: (tab: 'queue' | 'active' | 'success' | 'failures', mode: 'live' | 'test' = 'live') =>
-    req<EnrichedJob[]>(mode === 'test' ? `/api/test-mode/jobs/${tab}` : `/api/jobs/${tab}`),
+  jobsByTab: (tab: 'queue' | 'active' | 'success' | 'failures' | 'complete', mode: 'live' | 'test' = 'live', q?: string) => {
+    const base = mode === 'test' ? `/api/test-mode/jobs/${tab}` : `/api/jobs/${tab}`;
+    const trimmed = q?.trim();
+    return req<EnrichedJob[]>(trimmed ? `${base}?q=${encodeURIComponent(trimmed)}` : base);
+  },
+  prioritizeJobs: (jobIds: string[], reset = false) =>
+    req<{ status: string; count: number }>('/api/jobs/prioritize', {
+      method: 'POST',
+      body: JSON.stringify({ job_ids: jobIds, reset }),
+    }),
   requeueJob: (id: string) => req(`/api/jobs/${id}/requeue`, { method: 'POST' }),
   requeueAll: (is_test: boolean) =>
     req<{ status: string; count: number }>('/api/jobs/requeue-all', {

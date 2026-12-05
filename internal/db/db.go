@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -122,7 +123,8 @@ CREATE TABLE IF NOT EXISTS jobs (
 	queued_at DATETIME NOT NULL,
 	started_at DATETIME,
 	finished_at DATETIME,
-	duration_ms INTEGER NOT NULL DEFAULT 0
+	duration_ms INTEGER NOT NULL DEFAULT 0,
+	priority INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE INDEX IF NOT EXISTS idx_jobs_file_queued ON jobs(file_id, queued_at DESC);
@@ -164,6 +166,7 @@ CREATE TABLE IF NOT EXISTS remote_nodes (
 	}
 	// Idempotent column migration for existing databases.
 	_, _ = d.sql.Exec(`ALTER TABLE jobs ADD COLUMN is_test INTEGER NOT NULL DEFAULT 0;`)
+	_, _ = d.sql.Exec(`ALTER TABLE jobs ADD COLUMN priority INTEGER NOT NULL DEFAULT 0;`)
 	_, _ = d.sql.Exec(`ALTER TABLE libraries ADD COLUMN output_dir TEXT NOT NULL DEFAULT '';`)
 	_, _ = d.sql.Exec(`ALTER TABLE libraries ADD COLUMN cache_dir TEXT NOT NULL DEFAULT '';`)
 	_, _ = d.sql.Exec(`ALTER TABLE media_files ADD COLUMN content_hash TEXT NOT NULL DEFAULT '';`)
@@ -716,12 +719,12 @@ func (d *DB) CreateJob(j *Job) error {
 			id, file_id, library_id, is_test, node_id, worker_type, profile_version,
 			task_diff_json, ffmpeg_command, status, exit_code, error_summary,
 			original_size_bytes, output_size_bytes, verification_json, log_path, log_size_bytes,
-			queued_at, started_at, finished_at, duration_ms
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			queued_at, started_at, finished_at, duration_ms, priority
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		j.ID, j.FileID, j.LibraryID, boolToInt(j.IsTest), j.NodeID, string(j.WorkerType), j.ProfileVersion,
 		j.TaskDiffJSON, j.FFmpegCommand, string(j.Status), j.ExitCode, j.ErrorSummary,
 		j.OriginalSizeBytes, j.OutputSizeBytes, j.VerificationJSON, j.LogPath, j.LogSizeBytes,
-		j.QueuedAt, j.StartedAt, j.FinishedAt, j.DurationMS,
+		j.QueuedAt, j.StartedAt, j.FinishedAt, j.DurationMS, j.Priority,
 	)
 	return err
 }
@@ -810,7 +813,7 @@ func (d *DB) ListJobsForFile(fileID int64) ([]Job, error) {
 		`SELECT id, file_id, library_id, is_test, node_id, worker_type, profile_version,
 			task_diff_json, ffmpeg_command, status, exit_code, error_summary,
 			original_size_bytes, output_size_bytes, verification_json, log_path, log_size_bytes,
-			queued_at, started_at, finished_at, duration_ms
+			queued_at, started_at, finished_at, duration_ms, priority
 		FROM jobs WHERE file_id = ? ORDER BY queued_at DESC, rowid DESC`,
 		fileID,
 	)
@@ -827,7 +830,7 @@ func (d *DB) ListJobsForFileByMode(fileID int64, isTest bool) ([]Job, error) {
 		`SELECT id, file_id, library_id, is_test, node_id, worker_type, profile_version,
 			task_diff_json, ffmpeg_command, status, exit_code, error_summary,
 			original_size_bytes, output_size_bytes, verification_json, log_path, log_size_bytes,
-			queued_at, started_at, finished_at, duration_ms
+			queued_at, started_at, finished_at, duration_ms, priority
 		FROM jobs WHERE file_id = ? AND is_test = ? ORDER BY queued_at DESC, rowid DESC`,
 		fileID, boolToInt(isTest),
 	)
@@ -847,7 +850,7 @@ func (d *DB) ListJobsByStatus(status JobStatus, limit int) ([]Job, error) {
 		`SELECT id, file_id, library_id, is_test, node_id, worker_type, profile_version,
 			task_diff_json, ffmpeg_command, status, exit_code, error_summary,
 			original_size_bytes, output_size_bytes, verification_json, log_path, log_size_bytes,
-			queued_at, started_at, finished_at, duration_ms
+			queued_at, started_at, finished_at, duration_ms, priority
 		FROM jobs WHERE status = ? AND is_test = 0 ORDER BY queued_at DESC, rowid DESC LIMIT ?`,
 		string(status), limit,
 	)
@@ -867,11 +870,11 @@ func (d *DB) ListEnabledQueuedJobs(limit int) ([]Job, error) {
 		`SELECT j.id, j.file_id, j.library_id, j.is_test, j.node_id, j.worker_type, j.profile_version,
 			j.task_diff_json, j.ffmpeg_command, j.status, j.exit_code, j.error_summary,
 			j.original_size_bytes, j.output_size_bytes, j.verification_json, j.log_path, j.log_size_bytes,
-			j.queued_at, j.started_at, j.finished_at, j.duration_ms
+			j.queued_at, j.started_at, j.finished_at, j.duration_ms, j.priority
 		FROM jobs j
 		JOIN libraries l ON l.id = j.library_id
 		WHERE j.status = ? AND j.is_test = 0 AND l.enabled = 1
-		ORDER BY j.queued_at DESC, j.rowid DESC LIMIT ?`,
+		ORDER BY j.priority DESC, j.queued_at DESC, j.rowid DESC LIMIT ?`,
 		string(JobStatusQueued), limit,
 	)
 	if err != nil {
@@ -1074,25 +1077,40 @@ type EnrichedJob struct {
 // ListEnrichedJobsByStatus returns jobs with file paths for Queue, Active, Success, and Failures UI lists,
 // isolated by isTest so Test Mode jobs never mix with production jobs.
 func (d *DB) ListEnrichedJobsByStatus(status JobStatus, isTest bool, limit int) ([]EnrichedJob, error) {
+	return d.ListEnrichedJobsByStatusFiltered(status, isTest, limit, "")
+}
+
+// ListEnrichedJobsByStatusFiltered returns jobs filtered by optional case-insensitive file path substring.
+func (d *DB) ListEnrichedJobsByStatusFiltered(status JobStatus, isTest bool, limit int, search string) ([]EnrichedJob, error) {
 	if limit <= 0 {
 		limit = 200
 	}
 	filterClause := `WHERE j.status = ? AND j.is_test = ?`
+	args := []any{string(status), boolToInt(isTest)}
 	if !isTest && status == JobStatusQueued {
 		filterClause += ` AND l.enabled = 1`
 	}
+	if q := strings.TrimSpace(search); q != "" {
+		filterClause += ` AND LOWER(m.path) LIKE LOWER(?)`
+		args = append(args, "%"+q+"%")
+	}
+	orderClause := `ORDER BY COALESCE(j.finished_at, j.queued_at) DESC, j.rowid DESC`
+	if status == JobStatusQueued {
+		orderClause = `ORDER BY j.priority DESC, COALESCE(j.finished_at, j.queued_at) DESC, j.rowid DESC`
+	}
+	args = append(args, limit)
 	rows, err := d.sql.Query(
 		`SELECT j.id, j.file_id, j.library_id, j.is_test, j.node_id, j.worker_type, j.profile_version,
 			j.task_diff_json, j.ffmpeg_command, j.status, j.exit_code, j.error_summary,
 			j.original_size_bytes, j.output_size_bytes, j.verification_json, j.log_path, j.log_size_bytes,
-			j.queued_at, j.started_at, j.finished_at, j.duration_ms, m.path, m.ffprobe_json, COALESCE(l.name, '')
+			j.queued_at, j.started_at, j.finished_at, j.duration_ms, j.priority, m.path, m.ffprobe_json, COALESCE(l.name, '')
 		FROM jobs j
 		JOIN media_files m ON m.id = j.file_id
 		LEFT JOIN libraries l ON l.id = j.library_id
 		`+filterClause+`
-		ORDER BY COALESCE(j.finished_at, j.queued_at) DESC, j.rowid DESC
+		`+orderClause+`
 		LIMIT ?`,
-		string(status), boolToInt(isTest), limit,
+		args...,
 	)
 	if err != nil {
 		return nil, err
@@ -1111,7 +1129,7 @@ func (d *DB) ListEnrichedJobsByStatus(status JobStatus, isTest bool, limit int) 
 			&ej.ID, &ej.FileID, &ej.LibraryID, &isTestInt, &ej.NodeID, &workerType, &ej.ProfileVersion,
 			&ej.TaskDiffJSON, &ej.FFmpegCommand, &st, &exitCode, &ej.ErrorSummary,
 			&ej.OriginalSizeBytes, &outSize, &ej.VerificationJSON, &ej.LogPath, &ej.LogSizeBytes,
-			&ej.QueuedAt, &startedAt, &finishedAt, &ej.DurationMS, &ej.FilePath, &ffprobeJSON, &ej.LibraryName,
+			&ej.QueuedAt, &startedAt, &finishedAt, &ej.DurationMS, &ej.Priority, &ej.FilePath, &ffprobeJSON, &ej.LibraryName,
 		); err != nil {
 			return nil, err
 		}
@@ -1137,30 +1155,167 @@ func (d *DB) ListEnrichedJobsByStatus(status JobStatus, isTest bool, limit int) 
 		if ej.Status == JobStatusFailed {
 			ej.FailureStatus = FriendlyFailureStatus(ej.ErrorSummary, ej.ExitCode)
 		}
-		if ffprobeJSON != "" {
-			var probe struct {
-				Streams []struct {
-					CodecType string `json:"codec_type"`
-					CodecName string `json:"codec_name"`
-					Width     int    `json:"width"`
-					Height    int    `json:"height"`
-				} `json:"streams"`
-			}
-			if json.Unmarshal([]byte(ffprobeJSON), &probe) == nil {
-				for _, s := range probe.Streams {
-					if s.CodecType == "video" {
-						ej.VideoCodec = s.CodecName
-						if s.Width > 0 && s.Height > 0 {
-							ej.Resolution = fmt.Sprintf("%dx%d", s.Width, s.Height)
-						}
-						break
-					}
-				}
-			}
-		}
+		populateEnrichedVideoMeta(&ej, ffprobeJSON)
 		out = append(out, ej)
 	}
 	return out, rows.Err()
+}
+
+// ListCompleteEntries returns successful jobs plus already-compliant library files (for live mode),
+// filtered by optional case-insensitive file path substring.
+func (d *DB) ListCompleteEntries(isTest bool, limit int, search string) ([]EnrichedJob, error) {
+	if limit <= 0 {
+		limit = 200
+	}
+	out, err := d.ListEnrichedJobsByStatusFiltered(JobStatusSuccess, isTest, limit, search)
+	if err != nil || isTest {
+		return out, err
+	}
+
+	where := `WHERE m.status IN (?, ?) AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.file_id = m.id AND j.status = ? AND j.is_test = 0)`
+	args := []any{string(FileStatusCompliant), string(FileStatusSuccess), string(JobStatusSuccess)}
+	if q := strings.TrimSpace(search); q != "" {
+		where += ` AND LOWER(m.path) LIKE LOWER(?)`
+		args = append(args, "%"+q+"%")
+	}
+	args = append(args, limit)
+
+	rows, err := d.sql.Query(
+		`SELECT m.id, m.library_id, m.path, m.size_bytes, m.ffprobe_json, m.ignored_profile_version,
+			m.last_checked_at, m.updated_at, COALESCE(l.name, '')
+		FROM media_files m
+		LEFT JOIN libraries l ON l.id = m.library_id
+		`+where+`
+		ORDER BY COALESCE(m.last_checked_at, m.updated_at) DESC, m.id DESC
+		LIMIT ?`,
+		args...,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var fileID, libID, sizeBytes int64
+		var profVer int
+		var path, ffprobeJSON, libName string
+		var lastChecked sql.NullTime
+		var updatedAt time.Time
+		if err := rows.Scan(&fileID, &libID, &path, &sizeBytes, &ffprobeJSON, &profVer, &lastChecked, &updatedAt, &libName); err != nil {
+			return nil, err
+		}
+		ts := updatedAt
+		if lastChecked.Valid {
+			ts = lastChecked.Time
+		}
+		outSize := sizeBytes
+		ej := EnrichedJob{
+			Job: Job{
+				ID:                fmt.Sprintf("file-%d", fileID),
+				FileID:            fileID,
+				LibraryID:         libID,
+				NodeID:            "local",
+				WorkerType:        WorkerIO,
+				ProfileVersion:    profVer,
+				TaskDiffJSON:      "[]",
+				Status:            JobStatusSuccess,
+				OriginalSizeBytes: sizeBytes,
+				OutputSizeBytes:   &outSize,
+				QueuedAt:          ts,
+				FinishedAt:        &ts,
+			},
+			FilePath:    path,
+			LibraryName: libName,
+		}
+		populateEnrichedVideoMeta(&ej, ffprobeJSON)
+		out = append(out, ej)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		ti := out[i].QueuedAt
+		if out[i].FinishedAt != nil {
+			ti = *out[i].FinishedAt
+		}
+		tj := out[j].QueuedAt
+		if out[j].FinishedAt != nil {
+			tj = *out[j].FinishedAt
+		}
+		return ti.After(tj)
+	})
+	if len(out) > limit {
+		out = out[:limit]
+	}
+	return out, nil
+}
+
+func populateEnrichedVideoMeta(ej *EnrichedJob, ffprobeJSON string) {
+	if ffprobeJSON == "" {
+		return
+	}
+	var probe struct {
+		Streams []struct {
+			CodecType string `json:"codec_type"`
+			CodecName string `json:"codec_name"`
+			Width     int    `json:"width"`
+			Height    int    `json:"height"`
+		} `json:"streams"`
+	}
+	if json.Unmarshal([]byte(ffprobeJSON), &probe) == nil {
+		for _, s := range probe.Streams {
+			if s.CodecType == "video" {
+				ej.VideoCodec = s.CodecName
+				if s.Width > 0 && s.Height > 0 {
+					ej.Resolution = fmt.Sprintf("%dx%d", s.Width, s.Height)
+				}
+				break
+			}
+		}
+	}
+}
+
+// BumpJobsPriority raises the priority of the given queued jobs above all existing queued jobs,
+// preserving the caller's selection order (first ID gets highest priority).
+func (d *DB) BumpJobsPriority(jobIDs []string) error {
+	if len(jobIDs) == 0 {
+		return nil
+	}
+	tx, err := d.sql.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var maxP int64
+	if err := tx.QueryRow(`SELECT COALESCE(MAX(priority), 0) FROM jobs WHERE status = ?`, string(JobStatusQueued)).Scan(&maxP); err != nil {
+		return err
+	}
+	for i, id := range jobIDs {
+		p := maxP + int64(len(jobIDs)-i)
+		if _, err := tx.Exec(`UPDATE jobs SET priority = ? WHERE id = ? AND status = ?`, p, id, string(JobStatusQueued)); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+// ResetJobsPriority clears the priority of the given queued jobs back to 0.
+func (d *DB) ResetJobsPriority(jobIDs []string) error {
+	if len(jobIDs) == 0 {
+		return nil
+	}
+	tx, err := d.sql.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	for _, id := range jobIDs {
+		if _, err := tx.Exec(`UPDATE jobs SET priority = 0 WHERE id = ? AND status = ?`, id, string(JobStatusQueued)); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 // FriendlyFailureStatus maps raw error summaries/exit codes to a concise user-friendly Status column value.
@@ -1338,12 +1493,12 @@ func (d *DB) RequeueAllFailed(isTest bool, newID func() string) ([]string, error
 				id, file_id, library_id, is_test, node_id, worker_type, profile_version,
 				task_diff_json, ffmpeg_command, status, exit_code, error_summary,
 				original_size_bytes, output_size_bytes, verification_json, log_path, log_size_bytes,
-				queued_at, started_at, finished_at, duration_ms
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+				queued_at, started_at, finished_at, duration_ms, priority
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			nid, f.fileID, f.libID, f.isTestInt, "local", string(nativeWT), f.profVer,
 			f.taskDiff, f.cmd, string(JobStatusQueued), nil, "",
 			f.origSize, nil, "", "", 0,
-			now, nil, nil, 0,
+			now, nil, nil, 0, 0,
 		); err != nil {
 			return nil, err
 		}
@@ -1528,7 +1683,7 @@ func scanJobs(rows *sql.Rows) ([]Job, error) {
 			&j.ID, &j.FileID, &j.LibraryID, &isTestInt, &j.NodeID, &workerType, &j.ProfileVersion,
 			&j.TaskDiffJSON, &j.FFmpegCommand, &status, &exitCode, &j.ErrorSummary,
 			&j.OriginalSizeBytes, &outSize, &j.VerificationJSON, &j.LogPath, &j.LogSizeBytes,
-			&j.QueuedAt, &startedAt, &finishedAt, &j.DurationMS,
+			&j.QueuedAt, &startedAt, &finishedAt, &j.DurationMS, &j.Priority,
 		); err != nil {
 			return nil, err
 		}

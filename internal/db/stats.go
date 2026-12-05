@@ -23,6 +23,7 @@ func (d *DB) GetJobStatusCounts(isTest bool) (map[string]int, error) {
 		"active":   0,
 		"success":  0,
 		"failures": 0,
+		"complete": 0,
 	}
 	rows, err := d.sql.Query(
 		`SELECT j.status, COUNT(*)
@@ -53,7 +54,25 @@ func (d *DB) GetJobStatusCounts(isTest bool) (map[string]int, error) {
 			counts["failures"] = cnt
 		}
 	}
-	return counts, rows.Err()
+	if err := rows.Err(); err != nil {
+		return counts, err
+	}
+	counts["complete"] = counts["success"]
+	if !isTest {
+		var compliantOnly int
+		if err := d.sql.QueryRow(
+			`SELECT COUNT(*)
+			 FROM media_files m
+			 WHERE m.status IN (?, ?)
+			   AND NOT EXISTS (
+			     SELECT 1 FROM jobs j WHERE j.file_id = m.id AND j.status = ? AND j.is_test = 0
+			   )`,
+			string(FileStatusCompliant), string(FileStatusSuccess), string(JobStatusSuccess),
+		).Scan(&compliantOnly); err == nil {
+			counts["complete"] += compliantOnly
+		}
+	}
+	return counts, nil
 }
 
 // GetTotalSpaceSaved returns the net total bytes saved across completed jobs for the given mode

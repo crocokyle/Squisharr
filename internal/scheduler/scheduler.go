@@ -1356,6 +1356,9 @@ func prioritizeQueuedJobs(queued []db.Job, ctx BottleneckContext) []db.Job {
 	out := make([]db.Job, len(queued))
 	copy(out, queued)
 	sort.SliceStable(out, func(i, j int) bool {
+		if out[i].Priority != out[j].Priority {
+			return out[i].Priority > out[j].Priority
+		}
 		return scoreQueuedJob(out[i], ctx) > scoreQueuedJob(out[j], ctx)
 	})
 	return out
@@ -1365,6 +1368,9 @@ func prioritizeQueuedJobsForNode(queued []db.Job, ctx BottleneckContext, nodeID 
 	out := make([]db.Job, len(queued))
 	copy(out, queued)
 	sort.SliceStable(out, func(i, j int) bool {
+		if out[i].Priority != out[j].Priority {
+			return out[i].Priority > out[j].Priority
+		}
 		return scoreQueuedJobForNode(out[i], ctx, nodeID, hasNVENC, otherNVENCOnline) > scoreQueuedJobForNode(out[j], ctx, nodeID, hasNVENC, otherNVENCOnline)
 	})
 	return out
@@ -1404,6 +1410,9 @@ func (s *Scheduler) PrioritizeEnrichedJobs(queued []db.EnrichedJob) []db.Enriche
 	out := make([]db.EnrichedJob, len(queued))
 	copy(out, queued)
 	sort.SliceStable(out, func(i, j int) bool {
+		if out[i].Priority != out[j].Priority {
+			return out[i].Priority > out[j].Priority
+		}
 		return scoreQueuedJob(out[i].Job, ctx) > scoreQueuedJob(out[j].Job, ctx)
 	})
 	return out

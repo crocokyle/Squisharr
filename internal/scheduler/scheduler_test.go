@@ -1020,3 +1020,18 @@ func TestClaimRemoteJobDeliveryBackpressure(t *testing.T) {
 		t.Fatalf("expected job to be claimed once PendingDeliveries=1, got %+v", okResp)
 	}
 }
+
+func TestPrioritizeQueuedJobsRespectsManualPriorityOverBottleneckScoring(t *testing.T) {
+	bn := BottleneckContext{
+		HasIOBound:           true,
+		IOContendedLibraries: map[int64]bool{1: true},
+	}
+	jobs := []db.Job{
+		{ID: "normal-uncontended", LibraryID: 2, WorkerType: db.WorkerGPU, Priority: 0},
+		{ID: "bumped-contended", LibraryID: 1, WorkerType: db.WorkerIO, Priority: 5},
+	}
+	ordered := prioritizeQueuedJobsForNode(jobs, bn, "local", true, false)
+	if ordered[0].ID != "bumped-contended" {
+		t.Fatalf("expected manually prioritized job first even under bottleneck scoring, got %s", ordered[0].ID)
+	}
+}

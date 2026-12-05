@@ -901,3 +901,71 @@ func TestPerFileLogRetentionQueries(t *testing.T) {
 		t.Fatalf("expected 5 logs / 500 bytes, got cnt=%d bytes=%d err=%v", cnt, bytes, err)
 	}
 }
+
+func TestBumpJobsPrioritySearchAndCompleteEntries(t *testing.T) {
+	store, err := Open(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer store.Close()
+
+	prof, _ := store.CreateProfile("P", `{}`)
+	lib, _ := store.CreateLibrary("Movies", []string{"/media/movies"}, prof.ID, true, false)
+
+	now := time.Now().UTC()
+	mf1 := &MediaFile{LibraryID: lib.ID, Path: "/media/movies/Alpha.mkv", SizeBytes: 1000, MtimeNS: 1, Status: FileStatusQueued}
+	mf2 := &MediaFile{LibraryID: lib.ID, Path: "/media/movies/Predator (1987).mkv", SizeBytes: 5000, MtimeNS: 2, Status: FileStatusQueued}
+	mf3 := &MediaFile{LibraryID: lib.ID, Path: "/media/movies/Alien.mkv", SizeBytes: 3000, MtimeNS: 3, Status: FileStatusQueued}
+	mfDoneJob := &MediaFile{LibraryID: lib.ID, Path: "/media/movies/DoneByJob.mkv", SizeBytes: 2000, MtimeNS: 4, Status: FileStatusSuccess}
+	mfCompliant := &MediaFile{LibraryID: lib.ID, Path: "/media/movies/AlreadyCompliant.mkv", SizeBytes: 2500, MtimeNS: 5, Status: FileStatusCompliant}
+	for _, mf := range []*MediaFile{mf1, mf2, mf3, mfDoneJob, mfCompliant} {
+		if err := store.UpsertMediaFile(mf); err != nil {
+			t.Fatalf("UpsertMediaFile: %v", err)
+		}
+	}
+
+	_ = store.CreateJob(&Job{ID: "q1", FileID: mf1.ID, LibraryID: lib.ID, WorkerType: WorkerGPU, ProfileVersion: 1, Status: JobStatusQueued, OriginalSizeBytes: 1000, QueuedAt: now})
+	_ = store.CreateJob(&Job{ID: "q2", FileID: mf2.ID, LibraryID: lib.ID, WorkerType: WorkerGPU, ProfileVersion: 1, Status: JobStatusQueued, OriginalSizeBytes: 5000, QueuedAt: now.Add(time.Second)})
+	_ = store.CreateJob(&Job{ID: "q3", FileID: mf3.ID, LibraryID: lib.ID, WorkerType: WorkerGPU, ProfileVersion: 1, Status: JobStatusQueued, OriginalSizeBytes: 3000, QueuedAt: now.Add(2 * time.Second)})
+	doneTS := now.Add(3 * time.Second)
+	_ = store.CreateJob(&Job{ID: "s1", FileID: mfDoneJob.ID, LibraryID: lib.ID, WorkerType: WorkerGPU, ProfileVersion: 1, Status: JobStatusSuccess, OriginalSizeBytes: 2000, QueuedAt: now, FinishedAt: &doneTS})
+
+	// Bump q2 then q1 in order: q2 must be first, q1 second, q3 third.
+	if err := store.BumpJobsPriority([]string{"q2", "q1"}); err != nil {
+		t.Fatalf("BumpJobsPriority: %v", err)
+	}
+	queued, err := store.ListEnabledQueuedJobsSorted(10, QueueSortSizeAsc)
+	if err != nil || len(queued) != 3 {
+		t.Fatalf("ListEnabledQueuedJobsSorted: %v (len=%d)", err, len(queued))
+	}
+	if queued[0].ID != "q2" || queued[1].ID != "q1" || queued[2].ID != "q3" {
+		t.Fatalf("expected [q2 q1 q3] after bump, got [%s %s %s]", queued[0].ID, queued[1].ID, queued[2].ID)
+	}
+
+	// Reset q2 priority -> q1 becomes first.
+	if err := store.ResetJobsPriority([]string{"q2"}); err != nil {
+		t.Fatalf("ResetJobsPriority: %v", err)
+	}
+	enrichedQ, err := store.ListEnrichedJobsByStatusFiltered(JobStatusQueued, false, 10, "predator")
+	if err != nil || len(enrichedQ) != 1 || enrichedQ[0].ID != "q2" {
+		t.Fatalf("expected search 'predator' to return q2, got %+v err=%v", enrichedQ, err)
+	}
+
+	// Complete entries include both s1 and AlreadyCompliant (without duplicating DoneByJob).
+	completeAll, err := store.ListCompleteEntries(false, 20, "")
+	if err != nil || len(completeAll) != 2 {
+		t.Fatalf("expected 2 complete entries (s1 + AlreadyCompliant), got %d err=%v", len(completeAll), err)
+	}
+	completeFiltered, err := store.ListCompleteEntries(false, 20, "compliant")
+	if err != nil || len(completeFiltered) != 1 || completeFiltered[0].FileID != mfCompliant.ID {
+		t.Fatalf("expected search 'compliant' to return AlreadyCompliant, got %+v err=%v", completeFiltered, err)
+	}
+
+	counts, err := store.GetJobStatusCounts(false)
+	if err != nil {
+		t.Fatalf("GetJobStatusCounts: %v", err)
+	}
+	if counts["success"] != 1 || counts["complete"] != 2 {
+		t.Fatalf("expected success=1 complete=2, got %+v", counts)
+	}
+}

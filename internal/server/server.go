@@ -313,6 +313,8 @@ func (s *Server) Handler() http.Handler {
 	api.HandleFunc("GET /api/jobs/active", s.handleJobsByStatus(db.JobStatusRunning, false))
 	api.HandleFunc("GET /api/jobs/success", s.handleJobsByStatus(db.JobStatusSuccess, false))
 	api.HandleFunc("GET /api/jobs/failures", s.handleJobsByStatus(db.JobStatusFailed, false))
+	api.HandleFunc("GET /api/jobs/complete", s.handleCompleteEntries(false))
+	api.HandleFunc("POST /api/jobs/prioritize", s.handlePrioritizeJobs)
 	api.HandleFunc("POST /api/jobs/{id}/retry", s.handleRequeueJob)
 	api.HandleFunc("POST /api/jobs/{id}/requeue", s.handleRequeueJob)
 	api.HandleFunc("POST /api/jobs/requeue-all", s.handleRequeueAll)
@@ -345,6 +347,7 @@ func (s *Server) Handler() http.Handler {
 	api.HandleFunc("GET /api/test-mode/jobs/active", s.handleJobsByStatus(db.JobStatusRunning, true))
 	api.HandleFunc("GET /api/test-mode/jobs/success", s.handleJobsByStatus(db.JobStatusSuccess, true))
 	api.HandleFunc("GET /api/test-mode/jobs/failures", s.handleJobsByStatus(db.JobStatusFailed, true))
+	api.HandleFunc("GET /api/test-mode/jobs/complete", s.handleCompleteEntries(true))
 	api.HandleFunc("GET /api/nodes", s.handleListNodes)
 	api.HandleFunc("GET /api/nodes/utilization", s.handleNodesUtilization)
 	api.HandleFunc("PUT /api/nodes/{id}/workers", s.handleSetNodeWorkers)
@@ -1095,12 +1098,13 @@ func (s *Server) handleDashboardStatsForMode(isTest bool) http.HandlerFunc {
 
 func (s *Server) handleJobsByStatus(status db.JobStatus, isTest bool) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		q := strings.TrimSpace(r.URL.Query().Get("q"))
 		var jobs []db.EnrichedJob
 		var err error
 		if status == db.JobStatusQueued && s.sched != nil && !s.sched.GetIntelligentQueuing() {
-			jobs, err = s.store.ListEnrichedQueuedJobsSorted(isTest, 200, s.sched.GetQueueSort())
+			jobs, err = s.store.ListEnrichedQueuedJobsSortedFiltered(isTest, 200, s.sched.GetQueueSort(), q)
 		} else {
-			jobs, err = s.store.ListEnrichedJobsByStatus(status, isTest, 200)
+			jobs, err = s.store.ListEnrichedJobsByStatusFiltered(status, isTest, 200, q)
 			if err == nil && status == db.JobStatusQueued && s.sched != nil && s.sched.GetIntelligentQueuing() {
 				jobs = s.sched.PrioritizeEnrichedJobs(jobs)
 			}
@@ -1126,6 +1130,47 @@ func (s *Server) handleJobsByStatus(status db.JobStatus, isTest bool) http.Handl
 		}
 		writeJSON(w, http.StatusOK, jobs)
 	}
+}
+
+func (s *Server) handleCompleteEntries(isTest bool) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		q := strings.TrimSpace(r.URL.Query().Get("q"))
+		jobs, err := s.store.ListCompleteEntries(isTest, 200, q)
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			return
+		}
+		if jobs == nil {
+			jobs = []db.EnrichedJob{}
+		}
+		writeJSON(w, http.StatusOK, jobs)
+	}
+}
+
+func (s *Server) handlePrioritizeJobs(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		JobIDs []string `json:"job_ids"`
+		Reset  bool     `json:"reset"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	if len(req.JobIDs) == 0 {
+		writeJSON(w, http.StatusOK, map[string]any{"status": "ok", "count": 0})
+		return
+	}
+	var err error
+	if req.Reset {
+		err = s.store.ResetJobsPriority(req.JobIDs)
+	} else {
+		err = s.store.BumpJobsPriority(req.JobIDs)
+	}
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"status": "ok", "count": len(req.JobIDs)})
 }
 
 func (s *Server) handleRequeueJob(w http.ResponseWriter, r *http.Request) {

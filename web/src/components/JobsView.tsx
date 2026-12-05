@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { RotateCcw, EyeOff, HelpCircle } from 'lucide-react';
+import { RotateCcw, EyeOff, HelpCircle, ArrowUpToLine, Search, X } from 'lucide-react';
 import { api, JobStatusCounts, RemoteNode } from '../api';
 import { JobTable } from './JobTable';
 
@@ -20,7 +20,38 @@ export function ActiveJobsCard({
     const loadNodes = () => api.listNodes().then(setNodes).catch(() => {});
     loadNodes();
     const t = setInterval(loadNodes, 5000);
-    return () => {
+    const handleBumpSelected = async () => {
+    if (selectedQueueIds.length === 0 || bumpingSelected) return;
+    setBumpingSelected(true);
+    try {
+      await api.prioritizeJobs(selectedQueueIds, false);
+      setSelectedQueueIds([]);
+      setLocalRefresh((k) => k + 1);
+    } finally {
+      setBumpingSelected(false);
+    }
+  };
+
+  const handleToggleQueueSelect = (id: string) => {
+    setSelectedQueueIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+  };
+
+  const handleToggleQueueSelectAll = (ids: string[]) => {
+    setSelectedQueueIds((prev) => {
+      const allSelected = ids.length > 0 && ids.every((id) => prev.includes(id));
+      if (allSelected) {
+        const idSet = new Set(ids);
+        return prev.filter((id) => !idSet.has(id));
+      }
+      const next = [...prev];
+      for (const id of ids) {
+        if (!next.includes(id)) next.push(id);
+      }
+      return next;
+    });
+  };
+
+  return () => {
       clearInterval(t);
     };
   }, [mode]);
@@ -43,6 +74,37 @@ export function ActiveJobsCard({
     }
     return map;
   }, [nodes]);
+
+  const handleBumpSelected = async () => {
+    if (selectedQueueIds.length === 0 || bumpingSelected) return;
+    setBumpingSelected(true);
+    try {
+      await api.prioritizeJobs(selectedQueueIds, false);
+      setSelectedQueueIds([]);
+      setLocalRefresh((k) => k + 1);
+    } finally {
+      setBumpingSelected(false);
+    }
+  };
+
+  const handleToggleQueueSelect = (id: string) => {
+    setSelectedQueueIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+  };
+
+  const handleToggleQueueSelectAll = (ids: string[]) => {
+    setSelectedQueueIds((prev) => {
+      const allSelected = ids.length > 0 && ids.every((id) => prev.includes(id));
+      if (allSelected) {
+        const idSet = new Set(ids);
+        return prev.filter((id) => !idSet.has(id));
+      }
+      const next = [...prev];
+      for (const id of ids) {
+        if (!next.includes(id)) next.push(id);
+      }
+      return next;
+    });
+  };
 
   return (
     <div className="rounded-xl border border-neutral-800/80 bg-neutral-950">
@@ -97,8 +159,12 @@ export function JobTabsCard({
   counts?: JobStatusCounts;
   onOpenHistory: (fileId: number, filePath: string) => void;
 }) {
-  const [subTab, setSubTab] = useState<'queue' | 'success' | 'failures'>('queue');
+  const [subTab, setSubTab] = useState<'queue' | 'success' | 'failures' | 'complete'>('queue');
   const [localRefresh, setLocalRefresh] = useState(0);
+  const [searchInput, setSearchInput] = useState('');
+  const [debouncedSearch, setDebouncedSearch] = useState('');
+  const [selectedQueueIds, setSelectedQueueIds] = useState<string[]>([]);
+  const [bumpingSelected, setBumpingSelected] = useState(false);
   const [intelligentQueuing, setIntelligentQueuing] = useState(true);
   const [togglingIQ, setTogglingIQ] = useState(false);
   const [iqTooltipHover, setIqTooltipHover] = useState(false);
@@ -109,6 +175,17 @@ export function JobTabsCard({
   const [bulkAction, setBulkAction] = useState<'' | 'requeue' | 'ignore'>('');
 
   useEffect(() => {
+    const t = setTimeout(() => setDebouncedSearch(searchInput), 180);
+    return () => clearTimeout(t);
+  }, [searchInput]);
+
+  useEffect(() => {
+    if (subTab !== 'queue' && selectedQueueIds.length > 0) {
+      setSelectedQueueIds([]);
+    }
+  }, [subTab, selectedQueueIds.length]);
+
+  useEffect(() => {
     if (!iqTooltipPinned) return;
     const onDocClick = (e: MouseEvent) => {
       if (iqTooltipRef.current && !iqTooltipRef.current.contains(e.target as Node)) {
@@ -116,7 +193,38 @@ export function JobTabsCard({
       }
     };
     document.addEventListener('mousedown', onDocClick);
-    return () => document.removeEventListener('mousedown', onDocClick);
+    const handleBumpSelected = async () => {
+    if (selectedQueueIds.length === 0 || bumpingSelected) return;
+    setBumpingSelected(true);
+    try {
+      await api.prioritizeJobs(selectedQueueIds, false);
+      setSelectedQueueIds([]);
+      setLocalRefresh((k) => k + 1);
+    } finally {
+      setBumpingSelected(false);
+    }
+  };
+
+  const handleToggleQueueSelect = (id: string) => {
+    setSelectedQueueIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+  };
+
+  const handleToggleQueueSelectAll = (ids: string[]) => {
+    setSelectedQueueIds((prev) => {
+      const allSelected = ids.length > 0 && ids.every((id) => prev.includes(id));
+      if (allSelected) {
+        const idSet = new Set(ids);
+        return prev.filter((id) => !idSet.has(id));
+      }
+      const next = [...prev];
+      for (const id of ids) {
+        if (!next.includes(id)) next.push(id);
+      }
+      return next;
+    });
+  };
+
+  return () => document.removeEventListener('mousedown', onDocClick);
   }, [iqTooltipPinned]);
 
   useEffect(() => {
@@ -145,7 +253,38 @@ export function JobTabsCard({
       setLocalRefresh((k) => k + 1);
     };
     window.addEventListener('squisharr:workers-changed', onWorkersChanged);
-    return () => window.removeEventListener('squisharr:workers-changed', onWorkersChanged);
+    const handleBumpSelected = async () => {
+    if (selectedQueueIds.length === 0 || bumpingSelected) return;
+    setBumpingSelected(true);
+    try {
+      await api.prioritizeJobs(selectedQueueIds, false);
+      setSelectedQueueIds([]);
+      setLocalRefresh((k) => k + 1);
+    } finally {
+      setBumpingSelected(false);
+    }
+  };
+
+  const handleToggleQueueSelect = (id: string) => {
+    setSelectedQueueIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+  };
+
+  const handleToggleQueueSelectAll = (ids: string[]) => {
+    setSelectedQueueIds((prev) => {
+      const allSelected = ids.length > 0 && ids.every((id) => prev.includes(id));
+      if (allSelected) {
+        const idSet = new Set(ids);
+        return prev.filter((id) => !idSet.has(id));
+      }
+      const next = [...prev];
+      for (const id of ids) {
+        if (!next.includes(id)) next.push(id);
+      }
+      return next;
+    });
+  };
+
+  return () => window.removeEventListener('squisharr:workers-changed', onWorkersChanged);
   }, [mode, refreshKey]);
 
   const handleQueueSortChange = async (next: string) => {
@@ -210,6 +349,37 @@ export function JobTabsCard({
     } finally {
       setBulkAction('');
     }
+  };
+
+  const handleBumpSelected = async () => {
+    if (selectedQueueIds.length === 0 || bumpingSelected) return;
+    setBumpingSelected(true);
+    try {
+      await api.prioritizeJobs(selectedQueueIds, false);
+      setSelectedQueueIds([]);
+      setLocalRefresh((k) => k + 1);
+    } finally {
+      setBumpingSelected(false);
+    }
+  };
+
+  const handleToggleQueueSelect = (id: string) => {
+    setSelectedQueueIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+  };
+
+  const handleToggleQueueSelectAll = (ids: string[]) => {
+    setSelectedQueueIds((prev) => {
+      const allSelected = ids.length > 0 && ids.every((id) => prev.includes(id));
+      if (allSelected) {
+        const idSet = new Set(ids);
+        return prev.filter((id) => !idSet.has(id));
+      }
+      const next = [...prev];
+      for (const id of ids) {
+        if (!next.includes(id)) next.push(id);
+      }
+      return next;
+    });
   };
 
   return (
@@ -323,6 +493,7 @@ export function JobTabsCard({
             { id: 'queue', label: mode === 'test' ? 'Test Queue' : 'Queue', count: counts?.queue },
             { id: 'success', label: mode === 'test' ? 'Test Success' : 'Success', count: counts?.success },
             { id: 'failures', label: mode === 'test' ? 'Test Failures' : 'Failures', count: counts?.failures },
+            { id: 'complete', label: mode === 'test' ? 'Test Complete' : 'Complete', count: counts?.complete },
           ] as const).map(({ id, label, count }) => (
             <button
               key={id}
@@ -339,7 +510,7 @@ export function JobTabsCard({
                   count > 0
                     ? id === 'queue'
                       ? 'bg-sky-500/20 text-sky-300'
-                      : id === 'success'
+                      : id === 'success' || id === 'complete'
                         ? 'bg-emerald-500/20 text-emerald-300'
                         : 'bg-rose-500/20 text-rose-300'
                     : 'bg-neutral-800 text-neutral-400'
@@ -351,12 +522,56 @@ export function JobTabsCard({
           ))}
           </div>
         </div>
-        <div className="flex items-center justify-end gap-3">
+        <div className="flex flex-wrap items-center justify-end gap-2.5">
+          <div className="relative">
+            <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-neutral-500" />
+            <input
+              type="text"
+              value={searchInput}
+              onChange={(e) => setSearchInput(e.target.value)}
+              placeholder="Search files..."
+              aria-label="Search files"
+              className="w-44 rounded-lg border border-neutral-800 bg-black py-1.5 pl-8 pr-7 text-xs text-neutral-200 placeholder-neutral-500 focus:border-sky-500 focus:outline-none sm:w-52"
+            />
+            {searchInput && (
+              <button
+                type="button"
+                onClick={() => setSearchInput('')}
+                aria-label="Clear search"
+                className="absolute right-2 top-1/2 -translate-y-1/2 text-neutral-500 hover:text-neutral-200"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            )}
+          </div>
+          {subTab === 'queue' && selectedQueueIds.length > 0 && (
+            <>
+              <button
+                onClick={handleBumpSelected}
+                disabled={bumpingSelected}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-sky-500/20 px-3 py-1.5 text-xs font-medium text-sky-300 hover:bg-sky-500/30 disabled:opacity-50"
+              >
+                <ArrowUpToLine className="h-3.5 w-3.5" />
+                {bumpingSelected ? 'Bumping...' : `Bump Selected (${selectedQueueIds.length})`}
+              </button>
+              <button
+                onClick={() => setSelectedQueueIds([])}
+                className="rounded-lg border border-neutral-800 px-2.5 py-1.5 text-xs text-neutral-400 hover:text-neutral-200"
+              >
+                Clear
+              </button>
+            </>
+          )}
           {subTab === 'success' && (
             <span className="text-xs text-neutral-500">
               {mode === 'test'
                 ? 'Written to custom test output directory (originals untouched)'
                 : 'Replaced in-place automatically (no staging area)'}
+            </span>
+          )}
+          {subTab === 'complete' && (
+            <span className="text-xs text-neutral-500">
+              {mode === 'test' ? 'Completed test jobs' : 'Successful jobs & compliant library files'}
             </span>
           )}
           {subTab === 'failures' && (
@@ -383,6 +598,10 @@ export function JobTabsCard({
         tab={subTab}
         mode={mode}
         refreshKey={refreshKey + localRefresh}
+        searchQuery={debouncedSearch}
+        selectedIds={subTab === 'queue' ? selectedQueueIds : undefined}
+        onToggleSelect={subTab === 'queue' ? handleToggleQueueSelect : undefined}
+        onToggleSelectAll={subTab === 'queue' ? handleToggleQueueSelectAll : undefined}
         queueSort={queueSort}
         onQueueSortFromHeader={mode === 'live' ? handleQueueSortFromHeader : undefined}
         onOpenHistory={onOpenHistory}
