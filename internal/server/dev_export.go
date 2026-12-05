@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	httpprof "net/http/pprof"
 	"os"
 	"path/filepath"
 	"sort"
@@ -325,4 +326,16 @@ func (s *Server) handleExportFailureLogs(w http.ResponseWriter, r *http.Request)
 	}
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write([]byte(sb.String()))
+}
+
+func (s *Server) handleDevPprofProfile(w http.ResponseWriter, r *http.Request) {
+	httpprof.Profile(w, r)
+}
+
+func (s *Server) handleDevPprofHeap(w http.ResponseWriter, r *http.Request) {
+	httpprof.Handler("heap").ServeHTTP(w, r)
+}
+
+func (s *Server) handleDevPprofGoroutine(w http.ResponseWriter, r *http.Request) {
+	httpprof.Handler("goroutine").ServeHTTP(w, r)
 }
