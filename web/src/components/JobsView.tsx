@@ -20,38 +20,7 @@ export function ActiveJobsCard({
     const loadNodes = () => api.listNodes().then(setNodes).catch(() => {});
     loadNodes();
     const t = setInterval(loadNodes, 5000);
-    const handleBumpSelected = async () => {
-    if (selectedQueueIds.length === 0 || bumpingSelected) return;
-    setBumpingSelected(true);
-    try {
-      await api.prioritizeJobs(selectedQueueIds, false);
-      setSelectedQueueIds([]);
-      setLocalRefresh((k) => k + 1);
-    } finally {
-      setBumpingSelected(false);
-    }
-  };
-
-  const handleToggleQueueSelect = (id: string) => {
-    setSelectedQueueIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
-  };
-
-  const handleToggleQueueSelectAll = (ids: string[]) => {
-    setSelectedQueueIds((prev) => {
-      const allSelected = ids.length > 0 && ids.every((id) => prev.includes(id));
-      if (allSelected) {
-        const idSet = new Set(ids);
-        return prev.filter((id) => !idSet.has(id));
-      }
-      const next = [...prev];
-      for (const id of ids) {
-        if (!next.includes(id)) next.push(id);
-      }
-      return next;
-    });
-  };
-
-  return () => {
+    return () => {
       clearInterval(t);
     };
   }, [mode]);
@@ -253,38 +222,7 @@ export function JobTabsCard({
       setLocalRefresh((k) => k + 1);
     };
     window.addEventListener('squisharr:workers-changed', onWorkersChanged);
-    const handleBumpSelected = async () => {
-    if (selectedQueueIds.length === 0 || bumpingSelected) return;
-    setBumpingSelected(true);
-    try {
-      await api.prioritizeJobs(selectedQueueIds, false);
-      setSelectedQueueIds([]);
-      setLocalRefresh((k) => k + 1);
-    } finally {
-      setBumpingSelected(false);
-    }
-  };
-
-  const handleToggleQueueSelect = (id: string) => {
-    setSelectedQueueIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
-  };
-
-  const handleToggleQueueSelectAll = (ids: string[]) => {
-    setSelectedQueueIds((prev) => {
-      const allSelected = ids.length > 0 && ids.every((id) => prev.includes(id));
-      if (allSelected) {
-        const idSet = new Set(ids);
-        return prev.filter((id) => !idSet.has(id));
-      }
-      const next = [...prev];
-      for (const id of ids) {
-        if (!next.includes(id)) next.push(id);
-      }
-      return next;
-    });
-  };
-
-  return () => window.removeEventListener('squisharr:workers-changed', onWorkersChanged);
+    return () => window.removeEventListener('squisharr:workers-changed', onWorkersChanged);
   }, [mode, refreshKey]);
 
   const handleQueueSortChange = async (next: string) => {

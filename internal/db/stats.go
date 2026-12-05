@@ -264,7 +264,8 @@ func (d *DB) GetQueueETAWithNodesAndRunning(isTest bool, nodes []NodeWorkerCapac
 	}
 
 	histRows, err := d.sql.Query(
-		`SELECT j.node_id, j.worker_type, j.task_diff_json, j.original_size_bytes, j.duration_ms, COALESCE(m.ffprobe_json, '')
+		`SELECT j.node_id, j.worker_type, j.task_diff_json, j.original_size_bytes, j.duration_ms,
+			CASE WHEN json_valid(m.ffprobe_json) THEN COALESCE(CAST(json_extract(m.ffprobe_json, '$.format.duration') AS REAL), 0.0) ELSE 0.0 END
 		 FROM jobs j
 		 LEFT JOIN media_files m ON m.id = j.file_id
 		 WHERE j.status = 'success' AND j.is_test = ? AND j.duration_ms > 0
@@ -274,9 +275,10 @@ func (d *DB) GetQueueETAWithNodesAndRunning(isTest bool, nodes []NodeWorkerCapac
 	)
 	if err == nil {
 		for histRows.Next() {
-			var nodeID, wtStr, taskDiff, ffprobeJSON string
+			var nodeID, wtStr, taskDiff string
 			var origSize, durMS int64
-			if err := histRows.Scan(&nodeID, &wtStr, &taskDiff, &origSize, &durMS, &ffprobeJSON); err != nil {
+			var mediaDur float64
+			if err := histRows.Scan(&nodeID, &wtStr, &taskDiff, &origSize, &durMS, &mediaDur); err != nil {
 				continue
 			}
 			if nodeID == "" {
@@ -290,10 +292,8 @@ func (d *DB) GetQueueETAWithNodesAndRunning(isTest bool, nodes []NodeWorkerCapac
 			}
 			bps := float64(origSize) / durSec
 			var spd float64
-			if isVideo {
-				if mediaDur := parseProbeDurationSec(ffprobeJSON); mediaDur > 0 {
-					spd = mediaDur / durSec
-				}
+			if isVideo && mediaDur > 0 {
+				spd = mediaDur / durSec
 			}
 			addSample(nodeAcc, speedKey{nodeID: nodeID, workerType: wt, isVideo: isVideo}, bps, spd)
 			addSample(globalAcc, speedKey{workerType: wt, isVideo: isVideo}, bps, spd)
@@ -430,7 +430,8 @@ func (d *DB) GetQueueETAWithNodesAndRunning(isTest bool, nodes []NodeWorkerCapac
 	bucketBytes := map[WorkerType]int64{}
 
 	qRows, err := d.sql.Query(
-		`SELECT j.worker_type, j.task_diff_json, j.original_size_bytes, COALESCE(m.ffprobe_json, '')
+		`SELECT j.worker_type, j.task_diff_json, j.original_size_bytes,
+			CASE WHEN json_valid(m.ffprobe_json) THEN COALESCE(CAST(json_extract(m.ffprobe_json, '$.format.duration') AS REAL), 0.0) ELSE 0.0 END
 		 FROM jobs j
 		 LEFT JOIN libraries l ON l.id = j.library_id
 		 LEFT JOIN media_files m ON m.id = j.file_id
@@ -440,9 +441,10 @@ func (d *DB) GetQueueETAWithNodesAndRunning(isTest bool, nodes []NodeWorkerCapac
 	)
 	if err == nil {
 		for qRows.Next() {
-			var wtStr, taskDiff, ffprobeJSON string
+			var wtStr, taskDiff string
 			var origSize int64
-			if err := qRows.Scan(&wtStr, &taskDiff, &origSize, &ffprobeJSON); err != nil {
+			var mediaDur float64
+			if err := qRows.Scan(&wtStr, &taskDiff, &origSize, &mediaDur); err != nil {
 				continue
 			}
 			wt := WorkerType(wtStr)
@@ -450,9 +452,8 @@ func (d *DB) GetQueueETAWithNodesAndRunning(isTest bool, nodes []NodeWorkerCapac
 			bucketBytes[wt] += origSize
 
 			isVideo := strings.Contains(taskDiff, `"video_transcode"`)
-			mediaDur := 0.0
-			if isVideo {
-				mediaDur = parseProbeDurationSec(ffprobeJSON)
+			if !isVideo {
+				mediaDur = 0
 			}
 
 			var bestSlot *simSlot
