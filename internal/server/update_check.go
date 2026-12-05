@@ -103,36 +103,67 @@ func fetchLatestPublishedVersion(ctx context.Context, baseURL, repo string) (str
 		return "", fmt.Errorf("ghcr token status=%d err=%v", resp.StatusCode, err)
 	}
 
-	tagsURL := fmt.Sprintf("%s/v2/%s/tags/list", baseURL, repo)
-	treq, err := http.NewRequestWithContext(ctx, http.MethodGet, tagsURL, nil)
-	if err != nil {
-		return "", err
-	}
-	treq.Header.Set("Authorization", "Bearer "+tokResp.Token)
-	tresp, err := client.Do(treq)
-	if err != nil {
-		return "", err
-	}
-	var tagsResp struct {
-		Tags []string `json:"tags"`
-	}
-	err = json.NewDecoder(tresp.Body).Decode(&tagsResp)
-	_ = tresp.Body.Close()
-	if err != nil || tresp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("ghcr tags status=%d err=%v", tresp.StatusCode, err)
-	}
-
+	tagsURL := fmt.Sprintf("%s/v2/%s/tags/list?n=1000", baseURL, repo)
 	best := ""
-	for _, tag := range tagsResp.Tags {
-		norm := strings.TrimPrefix(strings.TrimSpace(tag), "v")
-		if _, ok := parseSemver(norm); !ok {
-			continue
+	for page := 0; page < 20 && tagsURL != ""; page++ {
+		treq, err := http.NewRequestWithContext(ctx, http.MethodGet, tagsURL, nil)
+		if err != nil {
+			return "", err
 		}
-		if best == "" || compareSemver(norm, best) > 0 {
-			best = norm
+		treq.Header.Set("Authorization", "Bearer "+tokResp.Token)
+		tresp, err := client.Do(treq)
+		if err != nil {
+			return "", err
+		}
+		var tagsResp struct {
+			Tags []string `json:"tags"`
+		}
+		decErr := json.NewDecoder(tresp.Body).Decode(&tagsResp)
+		linkHeader := tresp.Header.Get("Link")
+		_ = tresp.Body.Close()
+		if decErr != nil || tresp.StatusCode != http.StatusOK {
+			return "", fmt.Errorf("ghcr tags status=%d err=%v", tresp.StatusCode, decErr)
+		}
+
+		for _, tag := range tagsResp.Tags {
+			norm := strings.TrimPrefix(strings.TrimSpace(tag), "v")
+			if _, ok := parseSemver(norm); !ok {
+				continue
+			}
+			if best == "" || compareSemver(norm, best) > 0 {
+				best = norm
+			}
+		}
+
+		nextPath := parseNextLinkHeader(linkHeader)
+		if nextPath == "" {
+			break
+		}
+		if strings.HasPrefix(nextPath, "http://") || strings.HasPrefix(nextPath, "https://") {
+			tagsURL = nextPath
+		} else {
+			if !strings.HasPrefix(nextPath, "/") {
+				nextPath = "/" + nextPath
+			}
+			tagsURL = baseURL + nextPath
 		}
 	}
 	return best, nil
+}
+
+func parseNextLinkHeader(header string) string {
+	for _, part := range strings.Split(header, ",") {
+		part = strings.TrimSpace(part)
+		if !strings.Contains(part, `rel="next"`) && !strings.Contains(part, "rel=next") {
+			continue
+		}
+		start := strings.IndexByte(part, '<')
+		end := strings.IndexByte(part, '>')
+		if start >= 0 && end > start+1 {
+			return strings.TrimSpace(part[start+1 : end])
+		}
+	}
+	return ""
 }
 
 func parseSemver(v string) ([3]int, bool) {

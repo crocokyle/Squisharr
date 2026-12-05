@@ -1342,3 +1342,28 @@ func TestLoggingSettingsDefaultAndPrune(t *testing.T) {
 		t.Fatalf("expected newest log file to remain on disk, stat err=%v", err)
 	}
 }
+
+func TestFetchLatestPublishedVersionFollowsPagination(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/token", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, map[string]string{"token": "tok-1"})
+	})
+	mux.HandleFunc("/v2/crocokyle/squisharr/tags/list", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("last") == "0.4.45" {
+			writeJSON(w, http.StatusOK, map[string]any{"tags": []string{"0.4.46", "0.4.52", "sha-abc"}})
+			return
+		}
+		w.Header().Set("Link", `</v2/crocokyle/squisharr/tags/list?last=0.4.45&n=0>; rel="next"`)
+		writeJSON(w, http.StatusOK, map[string]any{"tags": []string{"latest", "0.4.44", "0.4.45"}})
+	})
+	ts := httptest.NewServer(mux)
+	defer ts.Close()
+
+	got, err := fetchLatestPublishedVersion(context.Background(), ts.URL, "crocokyle/squisharr")
+	if err != nil {
+		t.Fatalf("fetchLatestPublishedVersion: %v", err)
+	}
+	if got != "0.4.52" {
+		t.Fatalf("expected 0.4.52 from page 2, got %q", got)
+	}
+}
