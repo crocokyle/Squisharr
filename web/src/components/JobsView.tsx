@@ -44,37 +44,6 @@ export function ActiveJobsCard({
     return map;
   }, [nodes]);
 
-  const handleBumpSelected = async () => {
-    if (selectedQueueIds.length === 0 || bumpingSelected) return;
-    setBumpingSelected(true);
-    try {
-      await api.prioritizeJobs(selectedQueueIds, false);
-      setSelectedQueueIds([]);
-      setLocalRefresh((k) => k + 1);
-    } finally {
-      setBumpingSelected(false);
-    }
-  };
-
-  const handleToggleQueueSelect = (id: string) => {
-    setSelectedQueueIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
-  };
-
-  const handleToggleQueueSelectAll = (ids: string[]) => {
-    setSelectedQueueIds((prev) => {
-      const allSelected = ids.length > 0 && ids.every((id) => prev.includes(id));
-      if (allSelected) {
-        const idSet = new Set(ids);
-        return prev.filter((id) => !idSet.has(id));
-      }
-      const next = [...prev];
-      for (const id of ids) {
-        if (!next.includes(id)) next.push(id);
-      }
-      return next;
-    });
-  };
-
   return (
     <div className="rounded-xl border border-neutral-800/80 bg-neutral-950">
       <div className="grid grid-cols-1 items-center gap-3 border-b border-neutral-800/80 px-5 py-3.5 sm:grid-cols-3">
