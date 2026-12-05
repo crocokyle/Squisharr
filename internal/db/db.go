@@ -1169,27 +1169,90 @@ func (d *DB) RequeueJob(jobID string, newJobID string) (isTest bool, err error) 
 	return isTestInt != 0, nil
 }
 
-// RequeueAllFailed requeues all failed jobs for the given mode (isTest) and returns the new job IDs.
+// RequeueAllFailed requeues all failed jobs for the given mode (isTest) in a single transaction
+// and returns the new job IDs.
 func (d *DB) RequeueAllFailed(isTest bool, newID func() string) ([]string, error) {
-	rows, err := d.sql.Query(`SELECT id FROM jobs WHERE status = ? AND is_test = ?`, string(JobStatusFailed), boolToInt(isTest))
+	rows, err := d.sql.Query(
+		`SELECT id, file_id, library_id, is_test, node_id, worker_type, profile_version, task_diff_json, ffmpeg_command, original_size_bytes
+		 FROM jobs WHERE status = ? AND is_test = ?`,
+		string(JobStatusFailed), boolToInt(isTest),
+	)
 	if err != nil {
 		return nil, err
 	}
-	var failedIDs []string
+	type failedRow struct {
+		id, nodeID, workerType, taskDiff, cmd string
+		fileID, libID, origSize               int64
+		isTestInt, profVer                    int
+	}
+	var failed []failedRow
 	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err == nil {
-			failedIDs = append(failedIDs, id)
+		var r failedRow
+		if err := rows.Scan(&r.id, &r.fileID, &r.libID, &r.isTestInt, &r.nodeID, &r.workerType, &r.profVer, &r.taskDiff, &r.cmd, &r.origSize); err != nil {
+			_ = rows.Close()
+			return nil, err
 		}
+		failed = append(failed, r)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return nil, err
 	}
 	_ = rows.Close()
+	if len(failed) == 0 {
+		return nil, nil
+	}
 
-	var created []string
-	for _, fid := range failedIDs {
+	tx, err := d.sql.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	now := time.Now().UTC()
+	created := make([]string, 0, len(failed))
+	for _, f := range failed {
 		nid := newID()
-		if _, err := d.RequeueJob(fid, nid); err == nil {
-			created = append(created, nid)
+		nodeID := f.nodeID
+		if nodeID == "" {
+			nodeID = "local"
 		}
+		nativeWT := WorkerType(f.workerType)
+		if strings.Contains(f.taskDiff, `"video_transcode"`) {
+			nativeWT = WorkerGPU
+		}
+		if _, err := tx.Exec(
+			`INSERT INTO jobs (
+				id, file_id, library_id, is_test, node_id, worker_type, profile_version,
+				task_diff_json, ffmpeg_command, status, exit_code, error_summary,
+				original_size_bytes, output_size_bytes, verification_json, log_path, log_size_bytes,
+				queued_at, started_at, finished_at, duration_ms
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			nid, f.fileID, f.libID, f.isTestInt, nodeID, string(nativeWT), f.profVer,
+			f.taskDiff, f.cmd, string(JobStatusQueued), nil, "",
+			f.origSize, nil, "", "", 0,
+			now, nil, nil, 0,
+		); err != nil {
+			return nil, err
+		}
+		if f.isTestInt == 0 {
+			if _, err := tx.Exec(
+				`UPDATE media_files SET status = ?, updated_at = ? WHERE id = ?`,
+				string(FileStatusQueued), now, f.fileID,
+			); err != nil {
+				return nil, err
+			}
+		}
+		created = append(created, nid)
+	}
+	if _, err := tx.Exec(
+		`UPDATE jobs SET status = ? WHERE status = ? AND is_test = ?`,
+		string(JobStatusSkipped), string(JobStatusFailed), boolToInt(isTest),
+	); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
 	}
 	return created, nil
 }

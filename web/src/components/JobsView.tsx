@@ -106,6 +106,7 @@ export function JobTabsCard({
   const iqTooltipRef = useRef<HTMLDivElement>(null);
   const [queueSort, setQueueSort] = useState('none');
   const [savingSort, setSavingSort] = useState(false);
+  const [bulkAction, setBulkAction] = useState<'' | 'requeue' | 'ignore'>('');
 
   useEffect(() => {
     if (!iqTooltipPinned) return;
@@ -190,13 +191,25 @@ export function JobTabsCard({
   };
 
   const handleRequeueAll = async () => {
-    await api.requeueAll(mode === 'test');
-    setLocalRefresh((k) => k + 1);
+    if (bulkAction) return;
+    setBulkAction('requeue');
+    try {
+      await api.requeueAll(mode === 'test');
+      setLocalRefresh((k) => k + 1);
+    } finally {
+      setBulkAction('');
+    }
   };
 
   const handleIgnoreAll = async () => {
-    await api.ignoreAll(mode === 'test');
-    setLocalRefresh((k) => k + 1);
+    if (bulkAction) return;
+    setBulkAction('ignore');
+    try {
+      await api.ignoreAll(mode === 'test');
+      setLocalRefresh((k) => k + 1);
+    } finally {
+      setBulkAction('');
+    }
   };
 
   return (
@@ -350,15 +363,17 @@ export function JobTabsCard({
             <>
               <button
                 onClick={handleIgnoreAll}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-neutral-700 bg-neutral-900 px-3 py-1.5 text-xs font-medium text-neutral-300 hover:bg-neutral-800 hover:text-white"
+                disabled={bulkAction !== ''}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-neutral-700 bg-neutral-900 px-3 py-1.5 text-xs font-medium text-neutral-300 hover:bg-neutral-800 hover:text-white disabled:opacity-50"
               >
-                <EyeOff className="h-3.5 w-3.5" /> Ignore All
+                <EyeOff className="h-3.5 w-3.5" /> {bulkAction === 'ignore' ? 'Ignoring...' : 'Ignore All'}
               </button>
               <button
                 onClick={handleRequeueAll}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-sky-500/15 px-3 py-1.5 text-xs font-medium text-sky-300 hover:bg-sky-500/25"
+                disabled={bulkAction !== ''}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-sky-500/15 px-3 py-1.5 text-xs font-medium text-sky-300 hover:bg-sky-500/25 disabled:opacity-50"
               >
-                <RotateCcw className="h-3.5 w-3.5" /> Requeue All
+                <RotateCcw className={`h-3.5 w-3.5 ${bulkAction === 'requeue' ? 'animate-spin' : ''}`} /> {bulkAction === 'requeue' ? 'Requeuing...' : 'Requeue All'}
               </button>
             </>
           )}
