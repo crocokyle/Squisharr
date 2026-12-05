@@ -1,15 +1,17 @@
-import { Code2, Download, FolderOpen, Server, Sliders } from 'lucide-react';
+import { Code2, Download, FileText, FolderOpen, Server, Sliders } from 'lucide-react';
 import { SetupWizard } from './SetupWizard';
 import { DownloadsView } from './DownloadsView';
 import { DeveloperView } from './DeveloperView';
+import { LoggingView } from './LoggingView';
 
-export type SettingsSection = 'profiles' | 'libraries' | 'nodes' | 'downloads' | 'developer';
+export type SettingsSection = 'profiles' | 'libraries' | 'nodes' | 'downloads' | 'logging' | 'developer';
 
 const SETTINGS_NAV: { id: SettingsSection; label: string; icon: typeof Sliders }[] = [
   { id: 'profiles', label: 'Profiles', icon: Sliders },
   { id: 'libraries', label: 'Libraries', icon: FolderOpen },
   { id: 'nodes', label: 'Nodes', icon: Server },
   { id: 'downloads', label: 'Node Downloads', icon: Download },
+  { id: 'logging', label: 'Logging', icon: FileText },
   { id: 'developer', label: 'Developer Mode', icon: Code2 },
 ];
 
@@ -49,6 +51,7 @@ export function SettingsView({
       <div className="min-w-0">
         {(section === 'profiles' || section === 'libraries') && <SetupWizard section={section} />}
         {(section === 'nodes' || section === 'downloads') && <DownloadsView section={section} />}
+        {section === 'logging' && <LoggingView />}
         {section === 'developer' && <DeveloperView />}
       </div>
     </div>

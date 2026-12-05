@@ -329,6 +329,8 @@ func (s *Server) Handler() http.Handler {
 	api.HandleFunc("GET /api/dev/library-signatures/status", s.handleLibrarySignaturesStatus)
 	api.HandleFunc("POST /api/dev/library-signatures/generate", s.handleGenerateLibrarySignatures)
 	api.HandleFunc("GET /api/dev/failure-logs", s.handleExportFailureLogs)
+	api.HandleFunc("GET /api/settings/logging", s.handleGetLoggingSettings)
+	api.HandleFunc("PUT /api/settings/logging", s.handleUpdateLoggingSettings)
 	api.HandleFunc("GET /api/test-mode/signatures", s.handleTestModeSignatures)
 	api.HandleFunc("POST /api/test-mode/run", s.handleTestModeRun)
 	api.HandleFunc("POST /api/test-mode/stop", s.handleTestModeStop)
@@ -2487,6 +2489,50 @@ func (s *Server) handleSSE(w http.ResponseWriter, r *http.Request) {
 			sendSnapshot(r.Context())
 		}
 	}
+}
+
+func (s *Server) handleGetLoggingSettings(w http.ResponseWriter, _ *http.Request) {
+	maxPerFile := 3
+	if s.sched != nil {
+		maxPerFile = s.sched.GetMaxLogsPerFile()
+	}
+	count, totalBytes, _ := s.store.GetLogStorageStats()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"max_logs_per_file": maxPerFile,
+		"log_count":         count,
+		"log_total_bytes":   totalBytes,
+	})
+}
+
+func (s *Server) handleUpdateLoggingSettings(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		MaxLogsPerFile int `json:"max_logs_per_file"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json"})
+		return
+	}
+	if req.MaxLogsPerFile < 0 {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "max_logs_per_file must be 0 or greater"})
+		return
+	}
+	pruned := 0
+	if s.sched != nil {
+		s.sched.SetMaxLogsPerFile(req.MaxLogsPerFile)
+		var err error
+		pruned, err = s.sched.PruneAllLogs()
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			return
+		}
+	}
+	count, totalBytes, _ := s.store.GetLogStorageStats()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"max_logs_per_file": req.MaxLogsPerFile,
+		"pruned":            pruned,
+		"log_count":         count,
+		"log_total_bytes":   totalBytes,
+	})
 }
 
 func writeJSON(w http.ResponseWriter, status int, payload any) {

@@ -28,6 +28,7 @@ function settingsSectionFromPath(pathname: string): SettingsSection {
   if (pathname.startsWith('/settings/libraries') || pathname.startsWith('/libraries')) return 'libraries';
   if (pathname.startsWith('/settings/nodes') || pathname.startsWith('/nodes')) return 'nodes';
   if (pathname.startsWith('/settings/downloads') || pathname.startsWith('/downloads')) return 'downloads';
+  if (pathname.startsWith('/settings/logging')) return 'logging';
   if (pathname.startsWith('/settings/developer')) return 'developer';
   return 'profiles';
 }

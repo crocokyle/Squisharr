@@ -295,7 +295,23 @@ export const api = {
       { method: 'POST' },
     ),
   listDownloads: () => req<DownloadsResponse>('/api/downloads'),
+  getLoggingSettings: () => req<LoggingSettings>('/api/settings/logging'),
+  updateLoggingSettings: (payload: { max_logs_per_file: number }) =>
+    req<LoggingSettingsUpdateResponse>('/api/settings/logging', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
 };
+
+export interface LoggingSettings {
+  max_logs_per_file: number;
+  log_count: number;
+  log_total_bytes: number;
+}
+
+export interface LoggingSettingsUpdateResponse extends LoggingSettings {
+  pruned: number;
+}
 
 export interface RemoteNode {
   node_id: string;

@@ -859,3 +859,45 @@ func TestRequeueAndLocalStartResetRemoteNodeID(t *testing.T) {
 		t.Fatalf("expected local-started requeued job to have node_id='local', got %q", running[0].NodeID)
 	}
 }
+
+func TestPerFileLogRetentionQueries(t *testing.T) {
+	store, err := Open(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer store.Close()
+
+	prof, _ := store.CreateProfile("P", `{}`)
+	lib, _ := store.CreateLibrary("Lib", []string{"/media/tv"}, prof.ID, true, false)
+	mf := &MediaFile{LibraryID: lib.ID, Path: "/media/tv/ep1.mkv", SizeBytes: 1000, MtimeNS: 1, Status: FileStatusSuccess}
+	_ = store.UpsertMediaFile(mf)
+
+	base := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
+	for i := 1; i <= 5; i++ {
+		ts := base.Add(time.Duration(i) * time.Minute)
+		_ = store.CreateJob(&Job{
+			ID: fmt.Sprintf("j-%d", i), FileID: mf.ID, LibraryID: lib.ID, WorkerType: WorkerGPU,
+			ProfileVersion: 1, Status: JobStatusSuccess, LogPath: fmt.Sprintf("j-%d.log.gz", i),
+			LogSizeBytes: 100, QueuedAt: ts, FinishedAt: &ts,
+		})
+	}
+
+	// Keep 3 most recent (j-5, j-4, j-3) => j-2 and j-1 should be prunable.
+	prunable, err := store.ListPrunableLogPathsForFile(mf.ID, 3)
+	if err != nil {
+		t.Fatalf("ListPrunableLogPathsForFile: %v", err)
+	}
+	if len(prunable) != 2 || prunable[0] != "j-2.log.gz" || prunable[1] != "j-1.log.gz" {
+		t.Fatalf("expected [j-2.log.gz j-1.log.gz], got %v", prunable)
+	}
+
+	allPrunable, err := store.ListAllPrunableLogPaths(3)
+	if err != nil || len(allPrunable) != 2 {
+		t.Fatalf("ListAllPrunableLogPaths expected 2, got %v err=%v", allPrunable, err)
+	}
+
+	cnt, bytes, err := store.GetLogStorageStats()
+	if err != nil || cnt != 5 || bytes != 500 {
+		t.Fatalf("expected 5 logs / 500 bytes, got cnt=%d bytes=%d err=%v", cnt, bytes, err)
+	}
+}

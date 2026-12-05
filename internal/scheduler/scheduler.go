@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -53,6 +54,7 @@ type Scheduler struct {
 	localAllowGPUForCPU bool
 	intelligentQueuing  bool
 	queueSort           string
+	maxLogsPerFile      int
 	cpuSampler          metrics.CPUSampler
 	autoScaleMu         sync.Mutex
 	autoScale           map[string]*nodeAutoScaleState
@@ -79,6 +81,7 @@ func New(store *db.DB, logStore *logs.Store, cfg config.Config, encoder compiler
 	counts := WorkerCounts{GPU: 1, CPU: 1, IO: 1}
 	paused := true
 	localAutoWorkers := true
+	maxLogsPerFile := 3
 	if store != nil {
 		if g, c, i, err := store.GetWorkerSettings(false); err == nil {
 			counts = WorkerCounts{GPU: g, CPU: c, IO: i}
@@ -88,6 +91,11 @@ func New(store *db.DB, logStore *logs.Store, cfg config.Config, encoder compiler
 		}
 		if v, err := store.GetAppSetting("local_auto_workers"); err == nil && v == "false" {
 			localAutoWorkers = false
+		}
+		if v, err := store.GetAppSetting("log_max_per_file"); err == nil && v != "" {
+			if parsed, pErr := strconv.Atoi(v); pErr == nil && parsed >= 0 {
+				maxLogsPerFile = parsed
+			}
 		}
 	}
 	return &Scheduler{
@@ -101,6 +109,7 @@ func New(store *db.DB, logStore *logs.Store, cfg config.Config, encoder compiler
 		counts:             counts,
 		paused:             paused,
 		localAutoWorkers:   localAutoWorkers,
+		maxLogsPerFile:     maxLogsPerFile,
 		localCacheDir:      cfg.CacheDir,
 		intelligentQueuing: true,
 		autoScale:          make(map[string]*nodeAutoScaleState),
@@ -226,6 +235,71 @@ func (s *Scheduler) SetLocalAutoWorkers(enabled bool) {
 	s.mu.Lock()
 	s.localAutoWorkers = enabled
 	s.mu.Unlock()
+}
+
+// GetMaxLogsPerFile returns the max number of recent job logs retained per media file (0 = unlimited).
+func (s *Scheduler) GetMaxLogsPerFile() int {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.maxLogsPerFile
+}
+
+// SetMaxLogsPerFile updates and persists the per-file job log retention count (0 = unlimited).
+func (s *Scheduler) SetMaxLogsPerFile(n int) {
+	if n < 0 {
+		n = 0
+	}
+	s.mu.Lock()
+	s.maxLogsPerFile = n
+	store := s.store
+	s.mu.Unlock()
+	if store != nil {
+		_ = store.SetAppSetting("log_max_per_file", strconv.Itoa(n))
+	}
+}
+
+// PruneFileLogs removes stored log files for fileID exceeding MaxLogsPerFile and clears their DB log_path.
+func (s *Scheduler) PruneFileLogs(fileID int64) int {
+	keep := s.GetMaxLogsPerFile()
+	if keep <= 0 || s.store == nil {
+		return 0
+	}
+	paths, err := s.store.ListPrunableLogPathsForFile(fileID, keep)
+	if err != nil || len(paths) == 0 {
+		return 0
+	}
+	pruned := 0
+	for _, rel := range paths {
+		if s.logStore != nil {
+			_ = s.logStore.DeleteLog(rel)
+		}
+		if err := s.store.ClearPrunedLogPath(rel); err == nil {
+			pruned++
+		}
+	}
+	return pruned
+}
+
+// PruneAllLogs removes stored log files across all media files exceeding MaxLogsPerFile.
+func (s *Scheduler) PruneAllLogs() (int, error) {
+	keep := s.GetMaxLogsPerFile()
+	if keep <= 0 || s.store == nil {
+		return 0, nil
+	}
+	paths, err := s.store.ListAllPrunableLogPaths(keep)
+	if err != nil {
+		return 0, err
+	}
+	pruned := 0
+	for _, rel := range paths {
+		if s.logStore != nil {
+			_ = s.logStore.DeleteLog(rel)
+		}
+		if err := s.store.ClearPrunedLogPath(rel); err == nil {
+			pruned++
+		}
+	}
+	return pruned, nil
 }
 
 // SetLocalOverflow configures whether the host node allows CPU→GPU and GPU→CPU overflow.
@@ -789,7 +863,13 @@ func (s *Scheduler) executeJob(ctx context.Context, job *db.Job, mf db.MediaFile
 		}
 	}
 
-	return s.store.UpdateJobCompletion(job)
+	if err := s.store.UpdateJobCompletion(job); err != nil {
+		return err
+	}
+	if job.LogPath != "" {
+		s.PruneFileLogs(mf.ID)
+	}
+	return nil
 }
 
 func (s *Scheduler) finalizeTranscode(
@@ -1521,6 +1601,9 @@ func (s *Scheduler) CompleteRemoteJob(ctx context.Context, req *nodegrpc.Complet
 		}
 		_ = s.store.UpdateJobCompletion(&job)
 		_ = s.store.UpdateMediaFileStatus(mf.ID, db.FileStatusFailed, "")
+		if job.LogPath != "" {
+			s.PruneFileLogs(mf.ID)
+		}
 		return &nodegrpc.CompleteJobResponse{OK: true}, nil
 	}
 
@@ -1528,5 +1611,8 @@ func (s *Scheduler) CompleteRemoteJob(ctx context.Context, req *nodegrpc.Complet
 		ctx, &job, *mf, *lib, spec.Guardrail.RequireSmaller, spec.Guardrail.MaxSizeRatio, remoteOut, diff.TargetContainer, stageFn, copyBackFn,
 	)
 	_ = s.store.UpdateJobCompletion(&job)
+	if job.LogPath != "" {
+		s.PruneFileLogs(mf.ID)
+	}
 	return &nodegrpc.CompleteJobResponse{OK: true}, nil
 }

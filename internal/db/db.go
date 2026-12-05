@@ -871,6 +871,72 @@ func (d *DB) ClearPrunedLogPath(relPath string) error {
 	return err
 }
 
+// ListPrunableLogPathsForFile returns log_paths for fileID beyond the keepPerFile most recent logged jobs.
+func (d *DB) ListPrunableLogPathsForFile(fileID int64, keepPerFile int) ([]string, error) {
+	if keepPerFile <= 0 {
+		return nil, nil
+	}
+	rows, err := d.sql.Query(
+		`SELECT log_path FROM jobs
+		 WHERE file_id = ? AND log_path != ''
+		 ORDER BY COALESCE(finished_at, queued_at) DESC, rowid DESC
+		 LIMIT -1 OFFSET ?`,
+		fileID, keepPerFile,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var p string
+		if err := rows.Scan(&p); err != nil {
+			return nil, err
+		}
+		if p != "" {
+			out = append(out, p)
+		}
+	}
+	return out, rows.Err()
+}
+
+// ListAllPrunableLogPaths returns all log_paths across every media_file beyond the keepPerFile most recent logged jobs per file.
+func (d *DB) ListAllPrunableLogPaths(keepPerFile int) ([]string, error) {
+	if keepPerFile <= 0 {
+		return nil, nil
+	}
+	rows, err := d.sql.Query(
+		`SELECT log_path FROM (
+			SELECT log_path,
+				ROW_NUMBER() OVER (PARTITION BY file_id ORDER BY COALESCE(finished_at, queued_at) DESC, rowid DESC) AS rn
+			FROM jobs
+			WHERE log_path != ''
+		) WHERE rn > ?`,
+		keepPerFile,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var p string
+		if err := rows.Scan(&p); err != nil {
+			return nil, err
+		}
+		if p != "" {
+			out = append(out, p)
+		}
+	}
+	return out, rows.Err()
+}
+
+// GetLogStorageStats returns the count of jobs with stored logs and their combined compressed byte size.
+func (d *DB) GetLogStorageStats() (count int, totalBytes int64, err error) {
+	err = d.sql.QueryRow(`SELECT COUNT(*), COALESCE(SUM(log_size_bytes), 0) FROM jobs WHERE log_path != ''`).Scan(&count, &totalBytes)
+	return count, totalBytes, err
+}
+
 // UpdateMediaFileStatus updates a MediaFile's status and optional path (e.g., after container extension change).
 func (d *DB) UpdateMediaFileStatus(fileID int64, status FileStatus, newPath string) error {
 	now := time.Now().UTC()

@@ -1271,3 +1271,74 @@ func TestAutoWorkersEndpointRespectsIntelligentQueuingLock(t *testing.T) {
 		}
 	}
 }
+
+func TestLoggingSettingsDefaultAndPrune(t *testing.T) {
+	t.Setenv("SQUISHARR_DISABLE_UPDATE_CHECK", "1")
+	cfg := config.Config{
+		ConfigDir: t.TempDir(),
+		CacheDir:  t.TempDir(),
+	}
+	store, err := db.Open(filepath.Join(cfg.ConfigDir, "test.db"))
+	if err != nil {
+		t.Fatalf("db.Open: %v", err)
+	}
+	defer store.Close()
+
+	logDir := t.TempDir()
+	logStore, err := logs.NewStore(logDir)
+	if err != nil {
+		t.Fatalf("logs.NewStore: %v", err)
+	}
+	prof, _ := store.CreateProfile("HEVC", `{}`)
+	lib, _ := store.CreateLibrary("TV", []string{t.TempDir()}, prof.ID, true, false)
+	mf := &db.MediaFile{LibraryID: lib.ID, Path: "/media/tv/ep.mkv", SizeBytes: 1000, MtimeNS: 1, Status: db.FileStatusSuccess}
+	_ = store.UpsertMediaFile(mf)
+
+	base := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
+	for i := 1; i <= 5; i++ {
+		id := fmt.Sprintf("log-job-%d", i)
+		rel, sz, _ := logStore.WriteJobLog(id, "sample log")
+		ts := base.Add(time.Duration(i) * time.Minute)
+		_ = store.CreateJob(&db.Job{
+			ID: id, FileID: mf.ID, LibraryID: lib.ID, WorkerType: db.WorkerGPU,
+			ProfileVersion: 1, Status: db.JobStatusSuccess, LogPath: rel, LogSizeBytes: sz,
+			QueuedAt: ts, FinishedAt: &ts,
+		})
+	}
+
+	sched := scheduler.New(store, logStore, cfg, compiler.CPUProvider{}, "ffmpeg", "ffprobe")
+	srv := New(cfg, store, logStore, sched, compiler.CPUProvider{})
+
+	// Default should be 3 per file, with 5 logs currently stored.
+	recGet := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(recGet, httptest.NewRequest(http.MethodGet, "/api/settings/logging", nil))
+	if recGet.Code != http.StatusOK {
+		t.Fatalf("GET /api/settings/logging status=%d: %s", recGet.Code, recGet.Body.String())
+	}
+	var got struct {
+		MaxLogsPerFile int `json:"max_logs_per_file"`
+		LogCount       int `json:"log_count"`
+		Pruned         int `json:"pruned"`
+	}
+	_ = json.Unmarshal(recGet.Body.Bytes(), &got)
+	if got.MaxLogsPerFile != 3 || got.LogCount != 5 {
+		t.Fatalf("expected default max_logs_per_file=3 and log_count=5, got %+v", got)
+	}
+
+	// Updating to 2 should persist and immediately prune the 3 oldest logs.
+	recPut := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(recPut, httptest.NewRequest(http.MethodPut, "/api/settings/logging", strings.NewReader(`{"max_logs_per_file":2}`)))
+	if recPut.Code != http.StatusOK {
+		t.Fatalf("PUT /api/settings/logging status=%d: %s", recPut.Code, recPut.Body.String())
+	}
+	_ = json.Unmarshal(recPut.Body.Bytes(), &got)
+	if got.MaxLogsPerFile != 2 || got.Pruned != 3 || got.LogCount != 2 {
+		t.Fatalf("expected max=2 pruned=3 remaining=2, got %+v", got)
+	}
+	if _, err := os.Stat(filepath.Join(logDir, "log-job-1.log.gz")); !os.IsNotExist(err) {
+		t.Fatalf("expected oldest log file to be removed from disk, stat err=%v", err)
+	}
+	if _, err := os.Stat(filepath.Join(logDir, "log-job-5.log.gz")); err != nil {
+		t.Fatalf("expected newest log file to remain on disk, stat err=%v", err)
+	}
+}
