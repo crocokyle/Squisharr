@@ -969,3 +969,34 @@ func TestBumpJobsPrioritySearchAndCompleteEntries(t *testing.T) {
 		t.Fatalf("expected success=1 complete=2, got %+v", counts)
 	}
 }
+
+func TestGetThroughputStats10MinuteBuckets(t *testing.T) {
+	store, err := Open(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer store.Close()
+
+	prof, _ := store.CreateProfile("P", `{}`)
+	lib, _ := store.CreateLibrary("Lib", []string{"/media"}, prof.ID, true, false)
+	mf := &MediaFile{LibraryID: lib.ID, Path: "/media/a.mkv", SizeBytes: 1000, MtimeNS: 1, Status: FileStatusSuccess}
+	_ = store.UpsertMediaFile(mf)
+
+	t1 := time.Date(2026, 12, 4, 20, 12, 0, 0, time.UTC)
+	t2 := time.Date(2026, 12, 4, 20, 19, 0, 0, time.UTC)
+	t3 := time.Date(2026, 12, 4, 20, 21, 0, 0, time.UTC)
+	for i, ts := range []time.Time{t1, t2, t3} {
+		_ = store.CreateJob(&Job{
+			ID: fmt.Sprintf("j10-%d", i), FileID: mf.ID, LibraryID: lib.ID, WorkerType: WorkerGPU,
+			ProfileVersion: 1, Status: JobStatusSuccess, OriginalSizeBytes: 1000, QueuedAt: ts, FinishedAt: &ts,
+		})
+	}
+
+	pts, err := store.GetThroughputStats("10m", false, 0)
+	if err != nil {
+		t.Fatalf("GetThroughputStats(10m): %v", err)
+	}
+	if len(pts) != 2 || pts[0].Bucket != "2026-12-04 20:10" || pts[0].Count != 2 || pts[1].Bucket != "2026-12-04 20:20" || pts[1].Count != 1 {
+		t.Fatalf("unexpected 10m buckets: %+v", pts)
+	}
+}

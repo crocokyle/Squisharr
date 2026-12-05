@@ -305,6 +305,12 @@ export const api = {
       { method: 'POST' },
     ),
   listDownloads: () => req<DownloadsResponse>('/api/downloads'),
+  getSettings: () => req<{ job_history_granularity?: string }>('/api/settings'),
+  updateSettings: (payload: { job_history_granularity?: string }) =>
+    req<{ job_history_granularity?: string }>('/api/settings', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
   getLoggingSettings: () => req<LoggingSettings>('/api/settings/logging'),
   updateLoggingSettings: (payload: { max_logs_per_file: number }) =>
     req<LoggingSettingsUpdateResponse>('/api/settings/logging', {

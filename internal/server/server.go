@@ -334,6 +334,7 @@ func (s *Server) Handler() http.Handler {
 	api.HandleFunc("GET /api/dev/pprof/profile", s.handleDevPprofProfile)
 	api.HandleFunc("GET /api/dev/pprof/heap", s.handleDevPprofHeap)
 	api.HandleFunc("GET /api/dev/pprof/goroutine", s.handleDevPprofGoroutine)
+	api.HandleFunc("GET /api/dev/pprof/bundle", s.handleDevPprofBundle)
 	api.HandleFunc("GET /api/settings/logging", s.handleGetLoggingSettings)
 	api.HandleFunc("PUT /api/settings/logging", s.handleUpdateLoggingSettings)
 	api.HandleFunc("GET /api/test-mode/signatures", s.handleTestModeSignatures)
@@ -897,7 +898,11 @@ func (s *Server) handleDashboardStatsForMode(isTest bool) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		granularity := r.URL.Query().Get("granularity")
 		if granularity == "" {
-			granularity = "minute"
+			if saved, gErr := s.store.GetAppSetting("job_history_granularity"); gErr == nil && saved != "" {
+				granularity = saved
+			} else {
+				granularity = "minute"
+			}
 		}
 		tzOffset, _ := strconv.Atoi(r.URL.Query().Get("tz_offset"))
 		series, err := s.store.GetThroughputStats(granularity, isTest, tzOffset)
@@ -1315,20 +1320,27 @@ func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 	authUser := s.authUsername
 	s.authMu.RUnlock()
 
+	granularity := "minute"
+	if saved, err := s.store.GetAppSetting("job_history_granularity"); err == nil && saved != "" {
+		granularity = saved
+	}
+
 	writeJSON(w, http.StatusOK, map[string]any{
 		"auth_enabled":            authEnabled,
 		"auth_username":           authUser,
 		"log_retention_max_bytes": s.cfg.LogRetentionMaxBytes,
 		"log_retention_max_jobs":  s.cfg.LogRetentionMaxJobs,
 		"log_retention_max_days":  s.cfg.LogRetentionMaxDays,
+		"job_history_granularity": granularity,
 	})
 }
 
 func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		AuthEnabled  *bool  `json:"auth_enabled"`
-		AuthUsername string `json:"auth_username"`
-		AuthPassword string `json:"auth_password"`
+		AuthEnabled           *bool  `json:"auth_enabled"`
+		AuthUsername          string `json:"auth_username"`
+		AuthPassword          string `json:"auth_password"`
+		JobHistoryGranularity string `json:"job_history_granularity"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json"})
@@ -1345,6 +1357,11 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 		s.authPassword = req.AuthPassword
 	}
 	s.authMu.Unlock()
+
+	switch req.JobHistoryGranularity {
+	case "minute", "10m", "hourly", "daily", "weekly":
+		_ = s.store.SetAppSetting("job_history_granularity", req.JobHistoryGranularity)
+	}
 
 	s.handleGetSettings(w, r)
 }

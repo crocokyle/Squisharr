@@ -1,12 +1,16 @@
 package server
 
 import (
+	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	httpprof "net/http/pprof"
 	"os"
 	"path/filepath"
+	"runtime"
+	"runtime/pprof"
 	"sort"
 	"strings"
 	"time"
@@ -338,4 +342,56 @@ func (s *Server) handleDevPprofHeap(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleDevPprofGoroutine(w http.ResponseWriter, r *http.Request) {
 	httpprof.Handler("goroutine").ServeHTTP(w, r)
+}
+
+func (s *Server) handleDevPprofBundle(w http.ResponseWriter, r *http.Request) {
+	var out bytes.Buffer
+	fmt.Fprintf(&out, "# Squisharr Server Profile Bundle\n")
+	fmt.Fprintf(&out, "# Captured: %s\n", time.Now().UTC().Format(time.RFC3339))
+	fmt.Fprintf(&out, "# Version: %s\n\n", version.Version)
+
+	var ms runtime.MemStats
+	runtime.ReadMemStats(&ms)
+	fmt.Fprintf(&out, "=== RUNTIME & MEMORY ===\n")
+	fmt.Fprintf(&out, "Go: %s (%s/%s)\n", runtime.Version(), runtime.GOOS, runtime.GOARCH)
+	fmt.Fprintf(&out, "NumCPU: %d  GOMAXPROCS: %d  NumGoroutine: %d\n", runtime.NumCPU(), runtime.GOMAXPROCS(0), runtime.NumGoroutine())
+	fmt.Fprintf(&out, "HeapAlloc: %d bytes  HeapInuse: %d bytes  HeapSys: %d bytes  NumGC: %d\n\n", ms.HeapAlloc, ms.HeapInuse, ms.HeapSys, ms.NumGC)
+
+	var cpuBuf bytes.Buffer
+	if err := pprof.StartCPUProfile(&cpuBuf); err == nil {
+		timer := time.NewTimer(10 * time.Second)
+		select {
+		case <-r.Context().Done():
+			timer.Stop()
+			pprof.StopCPUProfile()
+			return
+		case <-timer.C:
+		}
+		pprof.StopCPUProfile()
+	} else {
+		fmt.Fprintf(&out, "=== 10s CPU PROFILE ERROR ===\n%v\n\n", err)
+	}
+
+	fmt.Fprintf(&out, "=== GOROUTINE STACKS (debug=1) ===\n")
+	if p := pprof.Lookup("goroutine"); p != nil {
+		_ = p.WriteTo(&out, 1)
+	}
+	fmt.Fprintf(&out, "\n=== HEAP PROFILE (debug=1) ===\n")
+	if p := pprof.Lookup("heap"); p != nil {
+		_ = p.WriteTo(&out, 1)
+	}
+	if cpuBuf.Len() > 0 {
+		fmt.Fprintf(&out, "\n=== 10s CPU PROFILE (base64 pprof) ===\n")
+		enc := base64.StdEncoding.EncodeToString(cpuBuf.Bytes())
+		for i := 0; i < len(enc); i += 100 {
+			end := min(i+100, len(enc))
+			out.WriteString(enc[i:end])
+			out.WriteByte('\n')
+		}
+	}
+
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.Header().Set("Content-Disposition", `attachment; filename="squisharr-server-profile.txt"`)
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(out.Bytes())
 }

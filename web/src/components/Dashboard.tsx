@@ -29,7 +29,7 @@ interface DashboardProps {
 }
 
 export function Dashboard({ mode = 'live', refreshKey = 0, onStats, onNodesChange }: DashboardProps) {
-  const [granularity, setGranularity] = useState<'minute' | 'hourly' | 'daily' | 'weekly'>('minute');
+  const [granularity, setGranularity] = useState<'minute' | '10m' | 'hourly' | 'daily' | 'weekly'>('minute');
   const [showSavedGB, setShowSavedGB] = useState(true);
   const [stats, setStats] = useState<DashboardStats | null>(null);
   const [nodes, setNodes] = useState<RemoteNode[]>([]);
@@ -55,6 +55,17 @@ export function Dashboard({ mode = 'live', refreshKey = 0, onStats, onNodesChang
       api.nodesUtilization().then(setUtil).catch(() => {});
     }
   };
+
+  useEffect(() => {
+    api.getSettings()
+      .then((s) => {
+        const g = s?.job_history_granularity;
+        if (g === 'minute' || g === '10m' || g === 'hourly' || g === 'daily' || g === 'weekly') {
+          setGranularity(g);
+        }
+      })
+      .catch(() => {});
+  }, []);
 
   useEffect(() => {
     load();
@@ -405,11 +416,14 @@ export function Dashboard({ mode = 'live', refreshKey = 0, onStats, onNodesChang
                 Overlay Space Saved (GB)
               </label>
               <div className="inline-flex rounded-lg border border-neutral-800 bg-black p-0.5 text-xs">
-                {(['minute', 'hourly', 'daily', 'weekly'] as const).map((g) => (
+                {(['minute', '10m', 'hourly', 'daily', 'weekly'] as const).map((g) => (
                   <button
                     key={g}
-                    onClick={() => setGranularity(g)}
-                    className={`rounded-md px-2.5 py-1 capitalize ${
+                    onClick={() => {
+                      setGranularity(g);
+                      api.updateSettings({ job_history_granularity: g }).catch(() => {});
+                    }}
+                    className={`rounded-md px-2.5 py-1 ${g === '10m' ? '' : 'capitalize'} ${
                       granularity === g ? 'bg-sky-500/20 text-sky-300' : 'text-slate-400 hover:text-slate-200'
                     }`}
                   >

@@ -143,18 +143,9 @@ func (d *DB) GetPerLibraryProgress() ([]LibraryProgressItem, error) {
 	return out, rows.Err()
 }
 
-// GetThroughputStats aggregates completed transcodes by minute, hour, day, or week for the given mode,
+// GetThroughputStats aggregates completed transcodes by minute, 10m, hour, day, or week for the given mode,
 // shifting UTC finished_at timestamps by tzOffsetMinutes into the client's local timezone.
 func (d *DB) GetThroughputStats(granularity string, isTest bool, tzOffsetMinutes ...int) ([]ThroughputPoint, error) {
-	fmtStr := "%Y-%m-%d"
-	switch granularity {
-	case "minute":
-		fmtStr = "%Y-%m-%d %H:%M"
-	case "hourly":
-		fmtStr = "%Y-%m-%d %H:00"
-	case "weekly":
-		fmtStr = "%Y-W%W"
-	}
 	offset := 0
 	if len(tzOffsetMinutes) > 0 {
 		offset = tzOffsetMinutes[0]
@@ -165,8 +156,25 @@ func (d *DB) GetThroughputStats(granularity string, isTest bool, tzOffsetMinutes
 		}
 	}
 	offsetExpr := fmt.Sprintf("%+d minutes", offset)
+	bucketExpr := `strftime(?, datetime(substr(finished_at, 1, 19), ?))`
+	var args []any
+	if granularity == "10m" {
+		bucketExpr = `strftime('%Y-%m-%d %H:', datetime(substr(finished_at, 1, 19), ?)) || printf('%02d', (CAST(strftime('%M', datetime(substr(finished_at, 1, 19), ?)) AS INTEGER) / 10) * 10)`
+		args = []any{offsetExpr, offsetExpr, boolToInt(isTest)}
+	} else {
+		fmtStr := "%Y-%m-%d"
+		switch granularity {
+		case "minute":
+			fmtStr = "%Y-%m-%d %H:%M"
+		case "hourly":
+			fmtStr = "%Y-%m-%d %H:00"
+		case "weekly":
+			fmtStr = "%Y-W%W"
+		}
+		args = []any{fmtStr, offsetExpr, boolToInt(isTest)}
+	}
 	rows, err := d.sql.Query(
-		`SELECT COALESCE(strftime(?, datetime(substr(finished_at, 1, 19), ?)), substr(finished_at, 1, 10)) AS bucket,
+		`SELECT COALESCE(`+bucketExpr+`, substr(finished_at, 1, 10)) AS bucket,
 			COALESCE(SUM(CASE WHEN status = 'success' THEN 1 ELSE 0 END), 0) AS cnt,
 			COALESCE(SUM(CASE WHEN status IN ('failed', 'skipped') THEN 1 ELSE 0 END), 0) AS failed_cnt,
 			COALESCE(SUM(CASE WHEN status = 'success' THEN (original_size_bytes - COALESCE(output_size_bytes, original_size_bytes)) ELSE 0 END), 0) AS saved
@@ -174,7 +182,7 @@ func (d *DB) GetThroughputStats(granularity string, isTest bool, tzOffsetMinutes
 		 WHERE status IN ('success', 'failed', 'skipped') AND is_test = ? AND finished_at IS NOT NULL
 		 GROUP BY bucket
 		 ORDER BY bucket DESC
-		 LIMIT 60`, fmtStr, offsetExpr, boolToInt(isTest),
+		 LIMIT 60`, args...,
 	)
 	if err != nil {
 		return nil, err

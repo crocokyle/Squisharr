@@ -1,6 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Code2, Download, FileText, Copy, Check, RefreshCw, Activity } from 'lucide-react';
-import { copyToClipboard } from '../utils/clipboard';
+import { Code2, Download, FileText, RefreshCw, Activity } from 'lucide-react';
 
 interface SignatureStatus {
   active: boolean;
@@ -17,13 +16,12 @@ export function DeveloperView() {
   const [sigStatus, setSigStatus] = useState<SignatureStatus | null>(null);
   const [sigBusy, setSigBusy] = useState(false);
   const [sigErr, setSigErr] = useState('');
-  const [copiedSigs, setCopiedSigs] = useState(false);
 
   const [logsLoading, setLogsLoading] = useState(false);
   const [logsErr, setLogsErr] = useState('');
   const [logsInfo, setLogsInfo] = useState('');
 
-  const [pprofBusy, setPprofBusy] = useState<'' | 'cpu' | 'heap' | 'goroutine'>('');
+  const [pprofBusy, setPprofBusy] = useState(false);
   const [pprofInfo, setPprofInfo] = useState('');
   const [pprofErr, setPprofErr] = useState('');
 
@@ -81,24 +79,17 @@ export function DeveloperView() {
     }
   };
 
-  const handleAccessSignatures = async (mode: 'download' | 'copy') => {
+  const handleExportSignatures = async () => {
     setSigErr('');
     setSigBusy(true);
     try {
-      const res = await fetch(mode === 'download' ? '/api/dev/library-signatures?download=1' : '/api/dev/library-signatures');
+      const res = await fetch('/api/dev/library-signatures?download=1');
       if (!res.ok) {
         const body = await res.json().catch(() => ({}));
         throw new Error(body.error || `HTTP ${res.status}`);
       }
       const text = await res.text();
-      if (mode === 'copy') {
-        if (await copyToClipboard(text)) {
-          setCopiedSigs(true);
-          setTimeout(() => setCopiedSigs(false), 2000);
-        }
-      } else {
-        triggerDownload('squisharr-library-signatures.json', text, 'application/json');
-      }
+      triggerDownload('squisharr-library-signatures.json', text, 'application/json');
     } catch (err) {
       setSigErr(err instanceof Error ? err.message : 'Failed to read generated signatures');
     } finally {
@@ -127,41 +118,22 @@ export function DeveloperView() {
     }
   };
 
-  const handleDownloadPprof = async (kind: 'cpu' | 'heap' | 'goroutine') => {
+  const handleDownloadPprofBundle = async () => {
     setPprofErr('');
     setPprofInfo('');
-    setPprofBusy(kind);
+    setPprofBusy(true);
     try {
-      const url =
-        kind === 'cpu'
-          ? '/api/dev/pprof/profile?seconds=10'
-          : kind === 'heap'
-            ? '/api/dev/pprof/heap'
-            : '/api/dev/pprof/goroutine?debug=1';
-      const filename =
-        kind === 'cpu'
-          ? 'squisharr-cpu-10s.pprof'
-          : kind === 'heap'
-            ? 'squisharr-heap.pprof'
-            : 'squisharr-goroutines.txt';
-      const res = await fetch(url);
+      const res = await fetch('/api/dev/pprof/bundle');
       if (!res.ok) {
         throw new Error(`HTTP ${res.status}`);
       }
-      const blob = await res.blob();
-      const objUrl = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = objUrl;
-      a.download = filename;
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      URL.revokeObjectURL(objUrl);
-      setPprofInfo(`Downloaded ${filename}.`);
+      const text = await res.text();
+      triggerDownload('squisharr-server-profile.txt', text, 'text/plain;charset=utf-8');
+      setPprofInfo('Downloaded squisharr-server-profile.txt (runtime, goroutines, heap, and 10s CPU profile).');
     } catch (err) {
       setPprofErr(err instanceof Error ? err.message : 'Failed to capture profile');
     } finally {
-      setPprofBusy('');
+      setPprofBusy(false);
     }
   };
 
@@ -182,7 +154,7 @@ export function DeveloperView() {
             </h2>
             <p className="mt-1 text-xs text-neutral-400">
               Generates and caches un-obfuscated <span className="font-mono text-neutral-200">ffprobe</span> stream and container signatures
-              deduplicated across all libraries so Copy JSON and Export read directly from disk.
+              deduplicated across all libraries so Export reads directly from disk.
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
@@ -198,16 +170,7 @@ export function DeveloperView() {
             <button
               type="button"
               disabled={!sigStatus?.available || isGenerating || sigBusy}
-              onClick={() => handleAccessSignatures('copy')}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-neutral-800 bg-black px-3 py-1.5 text-xs font-medium text-neutral-200 hover:bg-neutral-900 disabled:opacity-40"
-            >
-              {copiedSigs ? <Check className="h-3.5 w-3.5 text-emerald-400" /> : <Copy className="h-3.5 w-3.5 text-sky-400" />}
-              {copiedSigs ? 'Copied' : 'Copy JSON'}
-            </button>
-            <button
-              type="button"
-              disabled={!sigStatus?.available || isGenerating || sigBusy}
-              onClick={() => handleAccessSignatures('download')}
+              onClick={handleExportSignatures}
               className="inline-flex items-center gap-1.5 rounded-lg border border-neutral-800 bg-black px-3 py-1.5 text-xs font-medium text-neutral-200 hover:bg-neutral-900 disabled:opacity-40"
             >
               <Download className="h-3.5 w-3.5 text-sky-400" />
@@ -290,40 +253,19 @@ export function DeveloperView() {
               Server Profiling (pprof)
             </h2>
             <p className="mt-1 text-xs text-neutral-400">
-              Capture a 10-second Go CPU profile, heap allocation profile, or live goroutine stack dump. Inspect{' '}
-              <span className="font-mono text-neutral-200">.pprof</span> files with{' '}
-              <span className="font-mono text-neutral-200">go tool pprof -http=:8081 squisharr-cpu-10s.pprof</span>.
+              Captures runtime memory stats, goroutine stacks, heap allocations, and a 10-second CPU profile into a single{' '}
+              <span className="font-mono text-neutral-200">.txt</span> file.
             </p>
           </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              disabled={pprofBusy !== ''}
-              onClick={() => handleDownloadPprof('cpu')}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-amber-500/20 px-3.5 py-1.5 text-xs font-semibold text-amber-200 hover:bg-amber-500/30 disabled:opacity-50"
-            >
-              <Download className="h-3.5 w-3.5" />
-              {pprofBusy === 'cpu' ? 'Sampling 10s...' : '10s CPU Profile (.pprof)'}
-            </button>
-            <button
-              type="button"
-              disabled={pprofBusy !== ''}
-              onClick={() => handleDownloadPprof('goroutine')}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-neutral-800 bg-black px-3 py-1.5 text-xs font-medium text-neutral-200 hover:bg-neutral-900 disabled:opacity-50"
-            >
-              <Download className="h-3.5 w-3.5" />
-              {pprofBusy === 'goroutine' ? 'Dumping...' : 'Goroutine Stacks (.txt)'}
-            </button>
-            <button
-              type="button"
-              disabled={pprofBusy !== ''}
-              onClick={() => handleDownloadPprof('heap')}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-neutral-800 bg-black px-3 py-1.5 text-xs font-medium text-neutral-200 hover:bg-neutral-900 disabled:opacity-50"
-            >
-              <Download className="h-3.5 w-3.5" />
-              {pprofBusy === 'heap' ? 'Downloading...' : 'Heap Profile (.pprof)'}
-            </button>
-          </div>
+          <button
+            type="button"
+            disabled={pprofBusy}
+            onClick={handleDownloadPprofBundle}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-amber-500/20 px-3.5 py-1.5 text-xs font-semibold text-amber-200 hover:bg-amber-500/30 disabled:opacity-50"
+          >
+            <Download className="h-3.5 w-3.5" />
+            {pprofBusy ? 'Sampling 10s...' : 'Capture Server Profile (.txt)'}
+          </button>
         </div>
         {pprofInfo && (
           <p className="rounded-lg border border-neutral-800/80 bg-black/60 px-3 py-2 text-xs text-emerald-300">
