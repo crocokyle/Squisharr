@@ -25,7 +25,7 @@ func (d *DB) GetJobStatusCounts(isTest bool) (map[string]int, error) {
 		"failures": 0,
 		"complete": 0,
 	}
-	rows, err := d.sql.Query(
+	rows, err := d.reader().Query(
 		`SELECT j.status, COUNT(*)
 		 FROM jobs j
 		 LEFT JOIN libraries l ON l.id = j.library_id
@@ -60,7 +60,7 @@ func (d *DB) GetJobStatusCounts(isTest bool) (map[string]int, error) {
 	counts["complete"] = counts["success"]
 	if !isTest {
 		var compliantOnly int
-		if err := d.sql.QueryRow(
+		if err := d.reader().QueryRow(
 			`SELECT COUNT(*)
 			 FROM media_files m
 			 WHERE m.status IN (?, ?)
@@ -78,7 +78,7 @@ func (d *DB) GetJobStatusCounts(isTest bool) (map[string]int, error) {
 // GetTotalSpaceSaved returns the net total bytes saved across completed jobs for the given mode
 // (files that grew after transcoding decrease this value) and the completed job count.
 func (d *DB) GetTotalSpaceSaved(isTest bool) (savedBytes int64, completedCount int, err error) {
-	err = d.sql.QueryRow(
+	err = d.reader().QueryRow(
 		`SELECT COALESCE(SUM(original_size_bytes - COALESCE(output_size_bytes, original_size_bytes)), 0),
 			COUNT(*)
 		 FROM jobs WHERE status = 'success' AND is_test = ?`,
@@ -91,14 +91,14 @@ func (d *DB) GetTotalSpaceSaved(isTest bool) (savedBytes int64, completedCount i
 // and total tracked files across enabled libraries (or completed vs total test jobs in test mode).
 func (d *DB) GetLibraryProgress(isTest bool) (completed int64, total int64, err error) {
 	if isTest {
-		err = d.sql.QueryRow(
+		err = d.reader().QueryRow(
 			`SELECT COALESCE(SUM(CASE WHEN status = 'success' THEN 1 ELSE 0 END), 0),
 				COUNT(*)
 			 FROM jobs WHERE is_test = 1`,
 		).Scan(&completed, &total)
 		return completed, total, err
 	}
-	err = d.sql.QueryRow(
+	err = d.reader().QueryRow(
 		`SELECT COALESCE(SUM(CASE WHEN m.status IN ('compliant', 'success', 'ignored') THEN 1 ELSE 0 END), 0),
 			COUNT(*)
 		 FROM media_files m
@@ -118,7 +118,7 @@ type LibraryProgressItem struct {
 
 // GetPerLibraryProgress returns completion counts for each enabled library.
 func (d *DB) GetPerLibraryProgress() ([]LibraryProgressItem, error) {
-	rows, err := d.sql.Query(
+	rows, err := d.reader().Query(
 		`SELECT l.id, l.name,
 			COALESCE(SUM(CASE WHEN m.status IN ('compliant', 'success', 'ignored') THEN 1 ELSE 0 END), 0),
 			COUNT(m.id)
@@ -173,7 +173,7 @@ func (d *DB) GetThroughputStats(granularity string, isTest bool, tzOffsetMinutes
 		}
 		args = []any{fmtStr, offsetExpr, boolToInt(isTest)}
 	}
-	rows, err := d.sql.Query(
+	rows, err := d.reader().Query(
 		`SELECT COALESCE(`+bucketExpr+`, substr(finished_at, 1, 10)) AS bucket,
 			COALESCE(SUM(CASE WHEN status = 'success' THEN 1 ELSE 0 END), 0) AS cnt,
 			COALESCE(SUM(CASE WHEN status IN ('failed', 'skipped') THEN 1 ELSE 0 END), 0) AS failed_cnt,
@@ -271,7 +271,7 @@ func (d *DB) GetQueueETAWithNodesAndRunning(isTest bool, nodes []NodeWorkerCapac
 		}
 	}
 
-	histRows, err := d.sql.Query(
+	histRows, err := d.reader().Query(
 		`SELECT j.node_id, j.worker_type, j.task_diff_json, j.original_size_bytes, j.duration_ms,
 			COALESCE(m.duration_sec, 0.0)
 		 FROM jobs j
@@ -397,7 +397,7 @@ func (d *DB) GetQueueETAWithNodesAndRunning(isTest bool, nodes []NodeWorkerCapac
 
 	// Seed currently running jobs into their node's earliest-free matching slot.
 	var maxRunningETA float64
-	runRows, err := d.sql.Query(
+	runRows, err := d.reader().Query(
 		`SELECT id, node_id, worker_type FROM jobs WHERE status = 'running' AND is_test = ?`,
 		boolToInt(isTest),
 	)
@@ -437,7 +437,7 @@ func (d *DB) GetQueueETAWithNodesAndRunning(isTest bool, nodes []NodeWorkerCapac
 	bucketCounts := map[WorkerType]int{}
 	bucketBytes := map[WorkerType]int64{}
 
-	qRows, err := d.sql.Query(
+	qRows, err := d.reader().Query(
 		`SELECT j.worker_type, j.task_diff_json, j.original_size_bytes,
 			COALESCE(m.duration_sec, 0.0)
 		 FROM jobs j

@@ -167,7 +167,8 @@ func main() {
 			cpuPct, ioWaitPct := cpuSampler.SampleBreakdown()
 			gpu := metrics.SampleGPU()
 			var hbResp nodegrpc.HeartbeatResponse
-			if err := conn.Invoke(ctx, "/"+nodegrpc.ServiceName+"/Heartbeat", &nodegrpc.HeartbeatRequest{
+			hbCtx, hbCancel := context.WithTimeout(ctx, 10*time.Second)
+			hbErr := conn.Invoke(hbCtx, "/"+nodegrpc.ServiceName+"/Heartbeat", &nodegrpc.HeartbeatRequest{
 				NodeID:         nodeID,
 				Version:        version.Version,
 				OS:             runtime.GOOS,
@@ -178,7 +179,9 @@ func main() {
 				EncoderPercent: gpu.Encoder,
 				DecoderPercent: gpu.Decoder,
 				IOWaitPercent:  ioWaitPct,
-			}, &hbResp); err != nil {
+			}, &hbResp)
+			hbCancel()
+			if err := hbErr; err != nil {
 				log.Printf("heartbeat warning: %v", err)
 				if status.Code(err) == codes.NotFound {
 					if rresp, rerr := register(); rerr == nil && rresp.Accepted {
@@ -247,12 +250,15 @@ func main() {
 					break
 				}
 				var claimResp nodegrpc.ClaimJobResponse
-				if err := conn.Invoke(ctx, "/"+nodegrpc.ServiceName+"/ClaimJob", &nodegrpc.ClaimJobRequest{
+				claimCtx, claimCancel := context.WithTimeout(ctx, 15*time.Second)
+				claimErr := conn.Invoke(claimCtx, "/"+nodegrpc.ServiceName+"/ClaimJob", &nodegrpc.ClaimJobRequest{
 					NodeID:            nodeID,
 					HasNVENC:          hasNVENC,
 					ActiveWorkers:     nodegrpc.NodeWorkers{GPU: aGPU, CPU: aCPU, IO: aIO},
 					PendingDeliveries: pendingDel,
-				}, &claimResp); err != nil || !claimResp.HasJob {
+				}, &claimResp)
+				claimCancel()
+				if claimErr != nil || !claimResp.HasJob {
 					break
 				}
 

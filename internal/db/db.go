@@ -15,7 +15,8 @@ import (
 
 // DB wraps a SQLite database connection configured in WAL mode.
 type DB struct {
-	sql *sql.DB
+	sql     *sql.DB
+	readSQL *sql.DB
 }
 
 // Open opens (or creates) the SQLite database at path, configures WAL mode, and runs migrations.
@@ -30,7 +31,7 @@ func Open(path string) (*DB, error) {
 	pragmas := []string{
 		"PRAGMA journal_mode=WAL;",
 		"PRAGMA foreign_keys=ON;",
-		"PRAGMA busy_timeout=5000;",
+		"PRAGMA busy_timeout=10000;",
 		"PRAGMA synchronous=NORMAL;",
 		"PRAGMA cache_size=-16000;",
 		"PRAGMA temp_store=MEMORY;",
@@ -42,16 +43,51 @@ func Open(path string) (*DB, error) {
 		}
 	}
 
-	d := &DB{sql: conn}
+	d := &DB{sql: conn, readSQL: conn}
 	if err := d.migrate(); err != nil {
 		_ = conn.Close()
 		return nil, fmt.Errorf("migrate: %w", err)
 	}
+	// Open a separate read-only WAL connection pool for file-backed DBs so dashboard/heartbeat reads
+	// never stall behind a slow write or WAL checkpoint.
+	if path != ":memory:" && !strings.Contains(path, ":memory:") {
+		if readConn, rerr := sql.Open("sqlite", path); rerr == nil {
+			readConn.SetMaxOpenConns(4)
+			readPragmas := []string{
+				"PRAGMA query_only=ON;",
+				"PRAGMA busy_timeout=10000;",
+				"PRAGMA cache_size=-16000;",
+				"PRAGMA temp_store=MEMORY;",
+			}
+			ok := true
+			for _, p := range readPragmas {
+				if _, perr := readConn.Exec(p); perr != nil {
+					ok = false
+					break
+				}
+			}
+			if ok {
+				d.readSQL = readConn
+			} else {
+				_ = readConn.Close()
+			}
+		}
+	}
 	return d, nil
+}
+
+func (d *DB) reader() *sql.DB {
+	if d.readSQL != nil {
+		return d.readSQL
+	}
+	return d.sql
 }
 
 // Close closes the underlying database connection.
 func (d *DB) Close() error {
+	if d.readSQL != nil && d.readSQL != d.sql {
+		_ = d.readSQL.Close()
+	}
 	return d.sql.Close()
 }
 
@@ -533,7 +569,7 @@ func pathUnderAnyRoot(filePath string, roots []string) bool {
 
 // GetMediaFileByPath returns a MediaFile by its path, or sql.ErrNoRows if not found.
 func (d *DB) GetMediaFileByPath(path string) (*MediaFile, error) {
-	row := d.sql.QueryRow(
+	row := d.reader().QueryRow(
 		`SELECT id, library_id, path, size_bytes, mtime_ns, content_hash, ffprobe_json, status,
 			ignored_profile_version, ignored_size_bytes, ignored_mtime_ns,
 			last_checked_at, created_at, updated_at
@@ -544,7 +580,7 @@ func (d *DB) GetMediaFileByPath(path string) (*MediaFile, error) {
 
 // GetMediaFileScanInfoByPath returns lightweight file metadata for directory scanning without loading ffprobe_json.
 func (d *DB) GetMediaFileScanInfoByPath(path string) (*MediaFile, bool, error) {
-	row := d.sql.QueryRow(
+	row := d.reader().QueryRow(
 		`SELECT id, library_id, path, size_bytes, mtime_ns, content_hash, (ffprobe_json != ''), status,
 			ignored_profile_version, ignored_size_bytes, ignored_mtime_ns,
 			last_checked_at, created_at, updated_at
@@ -1769,7 +1805,7 @@ func (d *DB) SaveWorkerSettings(isTest bool, gpu, cpu, io int) error {
 // GetJobStatus returns the status of a job by ID, and whether it exists.
 func (d *DB) GetJobStatus(jobID string) (JobStatus, bool, error) {
 	var st string
-	err := d.sql.QueryRow(`SELECT status FROM jobs WHERE id = ?`, jobID).Scan(&st)
+	err := d.reader().QueryRow(`SELECT status FROM jobs WHERE id = ?`, jobID).Scan(&st)
 	if err == sql.ErrNoRows {
 		return "", false, nil
 	}

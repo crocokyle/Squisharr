@@ -134,7 +134,7 @@ func (d *DB) DeleteRemoteNode(nodeID string) error {
 // GetAppSetting reads a string setting from app_settings, returning "" if unset.
 func (d *DB) GetAppSetting(key string) (string, error) {
 	var val string
-	err := d.sql.QueryRow(`SELECT value FROM app_settings WHERE key = ?`, key).Scan(&val)
+	err := d.reader().QueryRow(`SELECT value FROM app_settings WHERE key = ?`, key).Scan(&val)
 	if err == sql.ErrNoRows {
 		return "", nil
 	}

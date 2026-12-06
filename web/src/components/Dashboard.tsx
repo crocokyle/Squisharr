@@ -435,7 +435,11 @@ export function Dashboard({ mode = 'live', refreshKey = 0, onStats, onNodesChang
           </div>
 
           <div className="relative min-h-[16rem] w-full flex-1">
-            {(stats?.throughput?.length ?? 0) === 0 ? (
+            {stats === null ? (
+              <div className="flex h-full min-h-[16rem] w-full items-center justify-center rounded-lg border border-dashed border-neutral-800/80 text-xs text-neutral-500">
+                Loading job history...
+              </div>
+            ) : (stats.throughput?.length ?? 0) === 0 ? (
               <div className="flex h-full min-h-[16rem] w-full items-center justify-center rounded-lg border border-dashed border-neutral-800/80 text-xs text-neutral-500">
                 No completed transcodes yet
               </div>
