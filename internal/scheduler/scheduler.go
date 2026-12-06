@@ -400,7 +400,20 @@ type nodeAutoScaleState struct {
 	burnEMA       [3]map[int]float64
 	learnedCap    [3]int
 	learnedAt     [3]time.Time
+	pairArms      map[string]*PairArmStats
 	updatedAt     time.Time
+}
+
+// PairArmStats tracks empirical total node burn-rate observations for a specific (active_gpu, active_cpu) pair.
+type PairArmStats struct {
+	ActiveGPU    int       `json:"active_gpu"`
+	ActiveCPU    int       `json:"active_cpu"`
+	Samples      int       `json:"samples"`
+	TotalBurnEMA float64   `json:"total_burn_ema"`
+	GPUBurnEMA   float64   `json:"gpu_burn_ema"`
+	CPUBurnEMA   float64   `json:"cpu_burn_ema"`
+	IOWaitEMA    float64   `json:"io_wait_ema"`
+	LastSeen     time.Time `json:"last_seen"`
 }
 
 // AutoScalePoolSnapshot exposes one resource pool's learned target, knee cap, and burn-rate EMA curve.
@@ -413,21 +426,24 @@ type AutoScalePoolSnapshot struct {
 
 // AutoScaleNodeSnapshot exposes a node's learned auto-scaling state for diagnostics.
 type AutoScaleNodeSnapshot struct {
-	NodeID      string                `json:"node_id"`
-	Initialized bool                  `json:"initialized"`
-	Target      WorkerCounts          `json:"target"`
-	GPU         AutoScalePoolSnapshot `json:"gpu"`
-	CPU         AutoScalePoolSnapshot `json:"cpu"`
-	IO          AutoScalePoolSnapshot `json:"io"`
-	UpdatedAt   time.Time             `json:"updated_at,omitempty"`
+	NodeID           string                `json:"node_id"`
+	Initialized      bool                  `json:"initialized"`
+	Target           WorkerCounts          `json:"target"`
+	GPU              AutoScalePoolSnapshot `json:"gpu"`
+	CPU              AutoScalePoolSnapshot `json:"cpu"`
+	IO               AutoScalePoolSnapshot `json:"io"`
+	PairArms         []PairArmStats        `json:"pair_arms,omitempty"`
+	HypotheticalBest *PairArmStats         `json:"hypothetical_best,omitempty"`
+	UpdatedAt        time.Time             `json:"updated_at,omitempty"`
 }
 
 type persistedAutoScaleNode struct {
-	Target     WorkerCounts   `json:"target"`
-	BurnEMA    [3]map[int]float64 `json:"burn_ema"`
-	LearnedCap [3]int         `json:"learned_cap"`
-	LearnedAt  [3]time.Time   `json:"learned_at"`
-	UpdatedAt  time.Time      `json:"updated_at"`
+	Target     WorkerCounts              `json:"target"`
+	BurnEMA    [3]map[int]float64        `json:"burn_ema"`
+	LearnedCap [3]int                    `json:"learned_cap"`
+	LearnedAt  [3]time.Time              `json:"learned_at"`
+	PairArms   map[string]*PairArmStats  `json:"pair_arms,omitempty"`
+	UpdatedAt  time.Time                 `json:"updated_at"`
 }
 
 const autoScaleSettingKey = "autoscale_state_v1"
@@ -609,6 +625,37 @@ func (s *Scheduler) AssessAutoLimits(
 	ioCanGrow := hr.IOWaitPercent < 15 && hr.CPUPercent < 85
 	st.target.IO = adjustPool(st.target.IO, cap.IO, active.IO, ioEMA, ioStressed, ioCanGrow, poolIdxIO)
 
+	// Shadow metric collection: record empirical total burn rate for the active (GPU, CPU) concurrency pair
+	// so we can compare the current threshold model against a single-metric (G, C) bandit.
+	totalBurn := hr.GPUBurnRate + hr.CPUBurnRate
+	if (active.GPU > 0 || active.CPU > 0) && totalBurn > 0 {
+		if st.pairArms == nil {
+			st.pairArms = make(map[string]*PairArmStats)
+		}
+		armKey := fmt.Sprintf("%dG+%dC", active.GPU, active.CPU)
+		arm := st.pairArms[armKey]
+		if arm == nil {
+			arm = &PairArmStats{
+				ActiveGPU:    active.GPU,
+				ActiveCPU:    active.CPU,
+				Samples:      1,
+				TotalBurnEMA: totalBurn,
+				GPUBurnEMA:   hr.GPUBurnRate,
+				CPUBurnEMA:   hr.CPUBurnRate,
+				IOWaitEMA:    hr.IOWaitPercent,
+				LastSeen:     now,
+			}
+			st.pairArms[armKey] = arm
+		} else {
+			arm.Samples++
+			arm.TotalBurnEMA = 0.35*totalBurn + 0.65*arm.TotalBurnEMA
+			arm.GPUBurnEMA = 0.35*hr.GPUBurnRate + 0.65*arm.GPUBurnEMA
+			arm.CPUBurnEMA = 0.35*hr.CPUBurnRate + 0.65*arm.CPUBurnEMA
+			arm.IOWaitEMA = 0.35*hr.IOWaitPercent + 0.65*arm.IOWaitEMA
+			arm.LastSeen = now
+		}
+	}
+
 	st.updatedAt = now
 	targetOut := st.target
 	changed := !wasInit || st.target != prevTarget || st.learnedCap != prevCap
@@ -643,11 +690,22 @@ func (s *Scheduler) marshalAutoScaleStateLocked() string {
 				emaCopy[i] = m
 			}
 		}
+		var pairCopy map[string]*PairArmStats
+		if len(st.pairArms) > 0 {
+			pairCopy = make(map[string]*PairArmStats, len(st.pairArms))
+			for k, v := range st.pairArms {
+				if v != nil {
+					cp := *v
+					pairCopy[k] = &cp
+				}
+			}
+		}
 		out[id] = persistedAutoScaleNode{
 			Target:     st.target,
 			BurnEMA:    emaCopy,
 			LearnedCap: st.learnedCap,
 			LearnedAt:  st.learnedAt,
+			PairArms:   pairCopy,
 			UpdatedAt:  st.updatedAt,
 		}
 	}
@@ -682,7 +740,14 @@ func (s *Scheduler) loadAutoScaleState() {
 			target:      p.Target,
 			learnedCap:  p.LearnedCap,
 			learnedAt:   p.LearnedAt,
+			pairArms:    make(map[string]*PairArmStats, len(p.PairArms)),
 			updatedAt:   p.UpdatedAt,
+		}
+		for k, v := range p.PairArms {
+			if v != nil {
+				cp := *v
+				st.pairArms[k] = &cp
+			}
 		}
 		for i := range st.burnEMA {
 			if len(p.BurnEMA[i]) > 0 {
@@ -730,14 +795,40 @@ func (s *Scheduler) GetAutoScaleSnapshot() []AutoScaleNodeSnapshot {
 		if st == nil {
 			continue
 		}
+		arms := make([]PairArmStats, 0, len(st.pairArms))
+		for _, a := range st.pairArms {
+			if a != nil {
+				arms = append(arms, *a)
+			}
+		}
+		sort.Slice(arms, func(i, j int) bool {
+			if arms[i].TotalBurnEMA != arms[j].TotalBurnEMA {
+				return arms[i].TotalBurnEMA > arms[j].TotalBurnEMA
+			}
+			return arms[i].Samples > arms[j].Samples
+		})
+		var best *PairArmStats
+		for i := range arms {
+			if arms[i].Samples >= 3 {
+				cp := arms[i]
+				best = &cp
+				break
+			}
+		}
+		if best == nil && len(arms) > 0 {
+			cp := arms[0]
+			best = &cp
+		}
 		out = append(out, AutoScaleNodeSnapshot{
-			NodeID:      id,
-			Initialized: st.initialized,
-			Target:      st.target,
-			GPU:         copyPool(st, poolIdxGPU, st.target.GPU),
-			CPU:         copyPool(st, poolIdxCPU, st.target.CPU),
-			IO:          copyPool(st, poolIdxIO, st.target.IO),
-			UpdatedAt:   st.updatedAt,
+			NodeID:           id,
+			Initialized:      st.initialized,
+			Target:           st.target,
+			GPU:              copyPool(st, poolIdxGPU, st.target.GPU),
+			CPU:              copyPool(st, poolIdxCPU, st.target.CPU),
+			IO:               copyPool(st, poolIdxIO, st.target.IO),
+			PairArms:         arms,
+			HypotheticalBest: best,
+			UpdatedAt:        st.updatedAt,
 		})
 	}
 	sort.Slice(out, func(i, j int) bool {

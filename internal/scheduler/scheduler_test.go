@@ -1073,6 +1073,9 @@ func TestAutoScaleStatePersistsAcrossSchedulerRestarts(t *testing.T) {
 	if len(snaps) != 1 || snaps[0].NodeID != "KYLES-PC" || snaps[0].GPU.BurnEMA[1] <= 0 {
 		t.Fatalf("expected restored auto-scale snapshot with GPU BurnEMA[1], got %+v", snaps)
 	}
+	if len(snaps[0].PairArms) != 1 || snaps[0].HypotheticalBest == nil || snaps[0].HypotheticalBest.ActiveGPU != 1 || snaps[0].HypotheticalBest.ActiveCPU != 1 {
+		t.Fatalf("expected persisted PairArms and HypotheticalBest (1G+1C), got arms=%+v best=%+v", snaps[0].PairArms, snaps[0].HypotheticalBest)
+	}
 	if err := s2.ResetAutoScaleState(); err != nil {
 		t.Fatalf("ResetAutoScaleState: %v", err)
 	}

@@ -8,6 +8,17 @@ interface AutoScalePoolSnapshot {
   burn_ema: Record<string, number>;
 }
 
+interface PairArmStats {
+  active_gpu: number;
+  active_cpu: number;
+  samples: number;
+  total_burn_ema: number;
+  gpu_burn_ema: number;
+  cpu_burn_ema: number;
+  io_wait_ema: number;
+  last_seen: string;
+}
+
 interface AutoScaleNodeSnapshot {
   node_id: string;
   hostname?: string;
@@ -16,6 +27,8 @@ interface AutoScaleNodeSnapshot {
   gpu: AutoScalePoolSnapshot;
   cpu: AutoScalePoolSnapshot;
   io: AutoScalePoolSnapshot;
+  pair_arms?: PairArmStats[];
+  hypothetical_best?: PairArmStats;
   updated_at?: string;
 }
 
@@ -432,6 +445,34 @@ export function DeveloperView() {
                     </div>
                   );
                 })}
+                {(n.pair_arms?.length ?? 0) > 0 && (
+                  <div className="rounded border border-neutral-800/60 bg-neutral-950/70 px-2.5 py-2 text-[11px] space-y-1.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-neutral-300">
+                      <span className="font-semibold">Empirical (G, C) Arms</span>
+                      {n.hypothetical_best && (
+                        <span className="font-mono text-emerald-400">
+                          Best: {n.hypothetical_best.active_gpu}G+{n.hypothetical_best.active_cpu}C ({n.hypothetical_best.total_burn_ema.toFixed(1)}x)
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex flex-wrap gap-1.5 font-mono text-neutral-400">
+                      {(n.pair_arms ?? []).map((arm) => {
+                        const isBest =
+                          n.hypothetical_best &&
+                          arm.active_gpu === n.hypothetical_best.active_gpu &&
+                          arm.active_cpu === n.hypothetical_best.active_cpu;
+                        return (
+                          <span
+                            key={`${arm.active_gpu}G+${arm.active_cpu}C`}
+                            className={`rounded px-1.5 py-0.5 ${isBest ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30' : 'bg-black'}`}
+                          >
+                            {arm.active_gpu}G+{arm.active_cpu}C: {arm.total_burn_ema.toFixed(1)}x (n={arm.samples}, io={arm.io_wait_ema.toFixed(0)}%)
+                          </span>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
               </div>
             ))}
           </div>
