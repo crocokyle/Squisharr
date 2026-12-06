@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/crocokyle/Squisharr/internal/compiler"
@@ -63,8 +64,10 @@ type Scheduler struct {
 	claimMu       sync.Mutex
 	enqueueMu     sync.Mutex
 	liveLogMu     sync.RWMutex
-	liveLogs      map[string]string
-	activeWG      sync.WaitGroup
+	liveLogs              map[string]string
+	activeWG              sync.WaitGroup
+	remoteDeliverySem     chan struct{}
+	remoteDeliveryPending atomic.Int32
 }
 
 // New creates a new Scheduler with default Easy Does It / Lookahead worker counts.
@@ -115,6 +118,7 @@ func New(store *db.DB, logStore *logs.Store, cfg config.Config, encoder compiler
 		autoScale:          make(map[string]*nodeAutoScaleState),
 		activeCancels:      make(map[string]context.CancelFunc),
 		liveLogs:           make(map[string]string),
+		remoteDeliverySem:  make(chan struct{}, 1),
 	}
 }
 
@@ -1543,8 +1547,9 @@ func (s *Scheduler) ClaimRemoteJob(_ context.Context, req *nodegrpc.ClaimJobRequ
 		if slot == db.WorkerGPU && !req.HasNVENC {
 			return false
 		}
-		// Backpressure: pause new GPU/CPU claims while a finished output is already awaiting/in delivery.
-		if slot != db.WorkerIO && req.PendingDeliveries >= 1 {
+		// Backpressure: pause new GPU/CPU claims while a finished output is already awaiting/in delivery,
+		// or if the server's dedicated delivery queue already has 3+ remote outputs pending verification/move.
+		if slot != db.WorkerIO && (req.PendingDeliveries >= 1 || s.remoteDeliveryPending.Load() >= 3) {
 			return false
 		}
 		if effectiveLimits != nil {
@@ -1703,7 +1708,6 @@ func (s *Scheduler) CompleteRemoteJob(ctx context.Context, req *nodegrpc.Complet
 	}
 
 	remoteOut := filepath.Join(s.GetCacheDir(), fmt.Sprintf("%s.remote.out", job.ID))
-	defer os.Remove(remoteOut)
 	var stageFn func(string)
 	var copyBackFn func(int64, int64, float64)
 	if s.Tracker != nil {
@@ -1719,13 +1723,16 @@ func (s *Scheduler) CompleteRemoteJob(ctx context.Context, req *nodegrpc.Complet
 			}
 			s.Tracker.SetStageProgress(job.ID, "Move to library", pct, eta)
 		}
-		defer s.Tracker.Delete(job.ID)
 	}
 	s.liveLogMu.Lock()
 	delete(s.liveLogs, job.ID)
 	s.liveLogMu.Unlock()
 
 	if req.ExitCode != 0 {
+		_ = os.Remove(remoteOut)
+		if s.Tracker != nil {
+			s.Tracker.Delete(job.ID)
+		}
 		job.Status = db.JobStatusFailed
 		job.ErrorSummary = req.ErrorSummary
 		if job.ErrorSummary == "" {
@@ -1739,12 +1746,33 @@ func (s *Scheduler) CompleteRemoteJob(ctx context.Context, req *nodegrpc.Complet
 		return &nodegrpc.CompleteJobResponse{OK: true}, nil
 	}
 
-	_, _, _ = s.finalizeTranscode(
-		ctx, &job, *mf, *lib, spec.Guardrail.RequireSmaller, spec.Guardrail.MaxSizeRatio, remoteOut, diff.TargetContainer, stageFn, copyBackFn,
-	)
-	_ = s.store.UpdateJobCompletion(&job)
-	if job.LogPath != "" {
-		s.PruneFileLogs(mf.ID)
+	if s.Tracker != nil {
+		s.Tracker.SetStageProgress(job.ID, "Queued for server", 99, 1.0)
 	}
+	s.remoteDeliveryPending.Add(1)
+	s.activeWG.Add(1)
+	go func(j db.Job, m db.MediaFile, l db.Library, requireSmaller bool, maxSizeRatio float64, rOut, targetExt string) {
+		defer s.activeWG.Done()
+		defer s.remoteDeliveryPending.Add(-1)
+		defer os.Remove(rOut)
+		if s.Tracker != nil {
+			defer s.Tracker.Delete(j.ID)
+		}
+		sem := s.remoteDeliverySem
+		if sem == nil {
+			sem = make(chan struct{}, 1)
+		}
+		sem <- struct{}{}
+		defer func() { <-sem }()
+
+		_, _, _ = s.finalizeTranscode(
+			context.Background(), &j, m, l, requireSmaller, maxSizeRatio, rOut, targetExt, stageFn, copyBackFn,
+		)
+		_ = s.store.UpdateJobCompletion(&j)
+		if j.LogPath != "" {
+			s.PruneFileLogs(m.ID)
+		}
+	}(job, *mf, *lib, spec.Guardrail.RequireSmaller, spec.Guardrail.MaxSizeRatio, remoteOut, diff.TargetContainer)
+
 	return &nodegrpc.CompleteJobResponse{OK: true}, nil
 }

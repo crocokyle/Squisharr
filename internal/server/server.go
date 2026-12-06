@@ -1126,19 +1126,34 @@ func (s *Server) handleJobsByStatus(status db.JobStatus, isTest bool) http.Handl
 		if jobs == nil {
 			jobs = []db.EnrichedJob{}
 		}
-		if status == db.JobStatusRunning && s.sched != nil && s.sched.Tracker != nil {
-			for i := range jobs {
-				if info, ok := s.sched.Tracker.Get(jobs[i].ID); ok {
-					jobs[i].ProgressPercent = info.Percent
-					jobs[i].FPS = info.FPS
-					jobs[i].Speed = info.Speed
-					jobs[i].ETASec = info.ETASec
-					jobs[i].Stage = info.Stage
-					jobs[i].Bottleneck = info.Bottleneck
-				}
-			}
+		if status == db.JobStatusRunning {
+			s.applyLiveProgress(jobs)
 		}
 		writeJSON(w, http.StatusOK, jobs)
+	}
+}
+
+func isServerDeliveryStage(stage string) bool {
+	st := strings.ToLower(strings.TrimSpace(stage))
+	return st == "queued for server" || strings.HasPrefix(st, "verifying output") || st == "move to library"
+}
+
+func (s *Server) applyLiveProgress(jobs []db.EnrichedJob) {
+	if s.sched == nil || s.sched.Tracker == nil {
+		return
+	}
+	for i := range jobs {
+		if info, ok := s.sched.Tracker.Get(jobs[i].ID); ok {
+			jobs[i].ProgressPercent = info.Percent
+			jobs[i].FPS = info.FPS
+			jobs[i].Speed = info.Speed
+			jobs[i].ETASec = info.ETASec
+			jobs[i].Stage = info.Stage
+			jobs[i].Bottleneck = info.Bottleneck
+			if isServerDeliveryStage(info.Stage) {
+				jobs[i].NodeID = "local"
+			}
+		}
 	}
 }
 
@@ -2574,6 +2589,7 @@ func (s *Server) handleSSE(w http.ResponseWriter, r *http.Request) {
 
 	sendSnapshot := func(ctx context.Context) {
 		active, _ := s.store.ListEnrichedJobsByStatus(db.JobStatusRunning, false, 50)
+		s.applyLiveProgress(active)
 		payload, _ := json.Marshal(map[string]any{
 			"workers": s.sched.GetWorkerCounts(),
 			"active":  active,

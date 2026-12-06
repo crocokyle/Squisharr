@@ -1019,6 +1019,23 @@ func TestClaimRemoteJobDeliveryBackpressure(t *testing.T) {
 	if !okResp.HasJob || okResp.JobID != "bp-gpu-job" {
 		t.Fatalf("expected job to be claimed once PendingDeliveries=0, got %+v", okResp)
 	}
+
+	// Server-side delivery backpressure: if 3+ remote outputs are pending verification/move on the server,
+	// new GPU/CPU claims pause even if the requesting node has PendingDeliveries=0.
+	sched.remoteDeliveryPending.Store(3)
+	srvBlocked, err := sched.ClaimRemoteJob(context.Background(), &nodegrpc.ClaimJobRequest{
+		NodeID:            "Anuhea",
+		HasNVENC:          true,
+		ActiveWorkers:     nodegrpc.NodeWorkers{GPU: 0, CPU: 0, IO: 0},
+		MaxWorkers:        &nodegrpc.NodeWorkers{GPU: 1, CPU: 2, IO: 1},
+		PendingDeliveries: 0,
+	})
+	if err != nil {
+		t.Fatalf("ClaimRemoteJob (server delivery backpressure): %v", err)
+	}
+	if srvBlocked.HasJob {
+		t.Fatalf("expected GPU/CPU claims to pause when server remoteDeliveryPending=3, got %+v", srvBlocked)
+	}
 }
 
 func TestPrioritizeQueuedJobsRespectsManualPriorityOverBottleneckScoring(t *testing.T) {
