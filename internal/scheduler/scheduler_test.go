@@ -1038,6 +1038,49 @@ func TestClaimRemoteJobDeliveryBackpressure(t *testing.T) {
 	}
 }
 
+func TestAutoScaleStatePersistsAcrossSchedulerRestarts(t *testing.T) {
+	store, err := db.Open(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatalf("db.Open: %v", err)
+	}
+	defer store.Close()
+	s1 := New(store, nil, config.Config{}, compiler.CPUProvider{}, "ffmpeg", "ffprobe")
+
+	now := time.Now().UTC()
+	cap := WorkerCounts{GPU: 3, CPU: 4, IO: 2}
+	s1.AssessAutoLimits("KYLES-PC", cap, WorkerCounts{GPU: 1, CPU: 1, IO: 1}, NodeHeadroom{
+		HasNVENC:    true,
+		GPUBurnRate: 100,
+		CPUBurnRate: 40,
+		IOBurnRate:  200,
+	}, BottleneckContext{}, true, now)
+	// Scale GPU up to 2 after cooldown.
+	t2 := now.Add(autoScaleUpCooldown + time.Second)
+	s1.AssessAutoLimits("KYLES-PC", cap, WorkerCounts{GPU: 1, CPU: 1, IO: 1}, NodeHeadroom{
+		HasNVENC:    true,
+		GPUBurnRate: 105,
+		CPUBurnRate: 42,
+		IOBurnRate:  210,
+	}, BottleneckContext{}, true, t2)
+
+	// New Scheduler backed by the same SQLite store should restore KYLES-PC's learned target & EMA.
+	s2 := New(store, nil, config.Config{}, compiler.CPUProvider{}, "ffmpeg", "ffprobe")
+	eff := s2.GetEffectiveNodeWorkers("KYLES-PC", cap, true, true)
+	if eff.GPU != 2 {
+		t.Fatalf("expected persisted GPU target 2 after restart, got %+v", eff)
+	}
+	snaps := s2.GetAutoScaleSnapshot()
+	if len(snaps) != 1 || snaps[0].NodeID != "KYLES-PC" || snaps[0].GPU.BurnEMA[1] <= 0 {
+		t.Fatalf("expected restored auto-scale snapshot with GPU BurnEMA[1], got %+v", snaps)
+	}
+	if err := s2.ResetAutoScaleState(); err != nil {
+		t.Fatalf("ResetAutoScaleState: %v", err)
+	}
+	if len(s2.GetAutoScaleSnapshot()) != 0 {
+		t.Fatalf("expected empty auto-scale snapshot after reset")
+	}
+}
+
 func TestPrioritizeQueuedJobsRespectsManualPriorityOverBottleneckScoring(t *testing.T) {
 	bn := BottleneckContext{
 		HasIOBound:           true,

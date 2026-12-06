@@ -1,5 +1,34 @@
 import { useEffect, useState } from 'react';
-import { Code2, Download, FileText, RefreshCw, Activity } from 'lucide-react';
+import { Code2, Download, FileText, RefreshCw, Activity, Cpu, RotateCcw } from 'lucide-react';
+
+interface AutoScalePoolSnapshot {
+  target: number;
+  learned_cap: number;
+  learned_age_sec?: number;
+  burn_ema: Record<string, number>;
+}
+
+interface AutoScaleNodeSnapshot {
+  node_id: string;
+  hostname?: string;
+  initialized: boolean;
+  target: { gpu: number; cpu: number; io: number };
+  gpu: AutoScalePoolSnapshot;
+  cpu: AutoScalePoolSnapshot;
+  io: AutoScalePoolSnapshot;
+  updated_at?: string;
+}
+
+interface AutoScaleResponse {
+  intelligent_queuing: boolean;
+  constants: {
+    scale_up_cooldown_sec: number;
+    scale_down_cooldown_sec: number;
+    burn_reprobe_ttl_sec: number;
+    burn_min_gain_ratio: number;
+  };
+  nodes: AutoScaleNodeSnapshot[];
+}
 
 interface SignatureStatus {
   active: boolean;
@@ -25,6 +54,21 @@ export function DeveloperView() {
   const [pprofInfo, setPprofInfo] = useState('');
   const [pprofErr, setPprofErr] = useState('');
 
+  const [autoScale, setAutoScale] = useState<AutoScaleResponse | null>(null);
+  const [autoScaleBusy, setAutoScaleBusy] = useState(false);
+  const [autoScaleErr, setAutoScaleErr] = useState('');
+
+  const fetchAutoScale = async () => {
+    setAutoScaleErr('');
+    try {
+      const res = await fetch('/api/dev/autoscale');
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      setAutoScale((await res.json()) as AutoScaleResponse);
+    } catch (err) {
+      setAutoScaleErr(err instanceof Error ? err.message : 'Failed to load auto-scaler state');
+    }
+  };
+
   const fetchSigStatus = async () => {
     try {
       const res = await fetch('/api/dev/library-signatures/status');
@@ -39,6 +83,7 @@ export function DeveloperView() {
 
   useEffect(() => {
     void fetchSigStatus();
+    void fetchAutoScale();
   }, []);
 
   useEffect(() => {
@@ -273,6 +318,124 @@ export function DeveloperView() {
           </p>
         )}
         {pprofErr && <p className="rounded-lg bg-rose-500/15 px-3 py-2 text-xs text-rose-300">{pprofErr}</p>}
+      </section>
+
+      <section className="rounded-xl border border-neutral-800/80 bg-neutral-950 p-5 space-y-4">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="min-w-0 flex-1">
+            <h2 className="text-sm font-semibold text-white flex items-center gap-2">
+              <Cpu className="h-4 w-4 text-emerald-400" />
+              Auto-Scaler / Bandit Weights
+            </h2>
+            <p className="mt-1 text-xs text-neutral-400">
+              Persisted per-node worker targets, knee-detection caps, and burn-rate EMA curves by concurrency level.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => void fetchAutoScale()}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-neutral-800 bg-black px-3 py-1.5 text-xs font-semibold text-neutral-200 hover:border-neutral-700"
+            >
+              <RefreshCw className="h-3.5 w-3.5" />
+              Refresh
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                if (autoScale) {
+                  triggerDownload('squisharr-autoscale-weights.json', JSON.stringify(autoScale, null, 2), 'application/json');
+                }
+              }}
+              disabled={!autoScale}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-500/20 px-3 py-1.5 text-xs font-semibold text-emerald-200 hover:bg-emerald-500/30 disabled:opacity-50"
+            >
+              <Download className="h-3.5 w-3.5" />
+              Export JSON
+            </button>
+            <button
+              type="button"
+              disabled={autoScaleBusy}
+              onClick={async () => {
+                setAutoScaleBusy(true);
+                setAutoScaleErr('');
+                try {
+                  const res = await fetch('/api/dev/autoscale/reset', { method: 'POST' });
+                  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+                  await fetchAutoScale();
+                } catch (err) {
+                  setAutoScaleErr(err instanceof Error ? err.message : 'Failed to reset weights');
+                } finally {
+                  setAutoScaleBusy(false);
+                }
+              }}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-rose-500/20 px-3 py-1.5 text-xs font-semibold text-rose-200 hover:bg-rose-500/30 disabled:opacity-50"
+            >
+              <RotateCcw className="h-3.5 w-3.5" />
+              Reset Weights
+            </button>
+          </div>
+        </div>
+
+        {autoScaleErr && <p className="rounded-lg bg-rose-500/15 px-3 py-2 text-xs text-rose-300">{autoScaleErr}</p>}
+
+        {autoScale && autoScale.nodes.length === 0 ? (
+          <p className="rounded-lg border border-dashed border-neutral-800/80 px-3 py-4 text-center text-xs text-neutral-500">
+            No auto-scaler samples recorded yet.
+          </p>
+        ) : (
+          <div className="grid gap-3 md:grid-cols-2">
+            {(autoScale?.nodes ?? []).map((n) => (
+              <div key={n.node_id} className="rounded-lg border border-neutral-800/80 bg-black/50 p-3.5 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <span className="text-xs font-semibold text-white">{n.hostname || n.node_id}</span>
+                    {n.hostname && n.hostname !== n.node_id && (
+                      <span className="ml-2 font-mono text-[11px] text-neutral-500">{n.node_id}</span>
+                    )}
+                  </div>
+                  <span className="font-mono text-[11px] text-sky-300">
+                    Target {n.target.gpu}G / {n.target.cpu}C / {n.target.io}I
+                  </span>
+                </div>
+                {(['gpu', 'cpu', 'io'] as const).map((poolKey) => {
+                  const p = n[poolKey];
+                  const entries = Object.entries(p.burn_ema || {}).sort((a, b) => Number(a[0]) - Number(b[0]));
+                  if (entries.length === 0 && p.learned_cap === 0) return null;
+                  return (
+                    <div key={poolKey} className="rounded border border-neutral-800/60 bg-neutral-950/70 px-2.5 py-2 text-[11px]">
+                      <div className="flex items-center justify-between text-neutral-300">
+                        <span className="font-semibold uppercase">{poolKey}</span>
+                        <span className="text-neutral-400">
+                          target={p.target}
+                          {p.learned_cap > 0 ? ` · knee=${p.learned_cap} (${Math.round(p.learned_age_sec ?? 0)}s ago)` : ''}
+                        </span>
+                      </div>
+                      {entries.length > 0 && (
+                        <div className="mt-1 flex flex-wrap gap-2 font-mono text-neutral-400">
+                          {entries.map(([w, val], idx) => {
+                            const prevVal = idx > 0 ? entries[idx - 1][1] : 0;
+                            const deltaPct = prevVal > 0 ? ((val - prevVal) / prevVal) * 100 : null;
+                            return (
+                              <span key={w} className="rounded bg-black px-1.5 py-0.5">
+                                {w}w: {val.toFixed(1)}
+                                {deltaPct !== null && (
+                                  <span className={deltaPct >= 8 ? 'text-emerald-400' : 'text-amber-400'}>
+                                    {' '}({deltaPct >= 0 ? '+' : ''}{deltaPct.toFixed(1)}%)
+                                  </span>
+                                )}
+                              </span>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            ))}
+          </div>
+        )}
       </section>
     </div>
   );

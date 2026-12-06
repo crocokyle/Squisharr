@@ -59,6 +59,7 @@ type Scheduler struct {
 	cpuSampler          metrics.CPUSampler
 	autoScaleMu         sync.Mutex
 	autoScale           map[string]*nodeAutoScaleState
+	lastAutoScaleSave   time.Time
 	cancelMu            sync.Mutex
 	activeCancels map[string]context.CancelFunc
 	claimMu       sync.Mutex
@@ -101,7 +102,7 @@ func New(store *db.DB, logStore *logs.Store, cfg config.Config, encoder compiler
 			}
 		}
 	}
-	return &Scheduler{
+	s := &Scheduler{
 		store:              store,
 		logStore:           logStore,
 		cfg:                cfg,
@@ -120,6 +121,8 @@ func New(store *db.DB, logStore *logs.Store, cfg config.Config, encoder compiler
 		liveLogs:           make(map[string]string),
 		remoteDeliverySem:  make(chan struct{}, 1),
 	}
+	s.loadAutoScaleState()
+	return s
 }
 
 // CancelJob cancels a currently running job by ID, returning true if it was active.
@@ -397,7 +400,37 @@ type nodeAutoScaleState struct {
 	burnEMA       [3]map[int]float64
 	learnedCap    [3]int
 	learnedAt     [3]time.Time
+	updatedAt     time.Time
 }
+
+// AutoScalePoolSnapshot exposes one resource pool's learned target, knee cap, and burn-rate EMA curve.
+type AutoScalePoolSnapshot struct {
+	Target        int             `json:"target"`
+	LearnedCap    int             `json:"learned_cap"`
+	LearnedAgeSec float64         `json:"learned_age_sec,omitempty"`
+	BurnEMA       map[int]float64 `json:"burn_ema"`
+}
+
+// AutoScaleNodeSnapshot exposes a node's learned auto-scaling state for diagnostics.
+type AutoScaleNodeSnapshot struct {
+	NodeID      string                `json:"node_id"`
+	Initialized bool                  `json:"initialized"`
+	Target      WorkerCounts          `json:"target"`
+	GPU         AutoScalePoolSnapshot `json:"gpu"`
+	CPU         AutoScalePoolSnapshot `json:"cpu"`
+	IO          AutoScalePoolSnapshot `json:"io"`
+	UpdatedAt   time.Time             `json:"updated_at,omitempty"`
+}
+
+type persistedAutoScaleNode struct {
+	Target     WorkerCounts   `json:"target"`
+	BurnEMA    [3]map[int]float64 `json:"burn_ema"`
+	LearnedCap [3]int         `json:"learned_cap"`
+	LearnedAt  [3]time.Time   `json:"learned_at"`
+	UpdatedAt  time.Time      `json:"updated_at"`
+}
+
+const autoScaleSettingKey = "autoscale_state_v1"
 
 const (
 	poolIdxGPU = 0
@@ -471,7 +504,6 @@ func (s *Scheduler) AssessAutoLimits(
 		cap.GPU = 0
 	}
 	s.autoScaleMu.Lock()
-	defer s.autoScaleMu.Unlock()
 	if s.autoScale == nil {
 		s.autoScale = make(map[string]*nodeAutoScaleState)
 	}
@@ -480,6 +512,7 @@ func (s *Scheduler) AssessAutoLimits(
 		st = &nodeAutoScaleState{}
 		s.autoScale[nodeID] = st
 	}
+	wasInit := st.initialized
 	if !st.initialized {
 		st.target = initialAutoTarget(cap)
 		for i := range st.lastScaleUp {
@@ -489,6 +522,8 @@ func (s *Scheduler) AssessAutoLimits(
 		}
 		st.initialized = true
 	}
+	prevTarget := st.target
+	prevCap := st.learnedCap
 	st.target.GPU = clampWorkerTarget(st.target.GPU, cap.GPU)
 	st.target.CPU = clampWorkerTarget(st.target.CPU, cap.CPU)
 	st.target.IO = clampWorkerTarget(st.target.IO, cap.IO)
@@ -574,7 +609,159 @@ func (s *Scheduler) AssessAutoLimits(
 	ioCanGrow := hr.IOWaitPercent < 15 && hr.CPUPercent < 85
 	st.target.IO = adjustPool(st.target.IO, cap.IO, active.IO, ioEMA, ioStressed, ioCanGrow, poolIdxIO)
 
-	return st.target
+	st.updatedAt = now
+	targetOut := st.target
+	changed := !wasInit || st.target != prevTarget || st.learnedCap != prevCap
+	var persistPayload string
+	if s.store != nil && (changed || now.Sub(s.lastAutoScaleSave) >= 30*time.Second) {
+		persistPayload = s.marshalAutoScaleStateLocked()
+		if persistPayload != "" {
+			s.lastAutoScaleSave = now
+		}
+	}
+	s.autoScaleMu.Unlock()
+
+	if persistPayload != "" && s.store != nil {
+		_ = s.store.SetAppSetting(autoScaleSettingKey, persistPayload)
+	}
+	return targetOut
+}
+
+func (s *Scheduler) marshalAutoScaleStateLocked() string {
+	out := make(map[string]persistedAutoScaleNode, len(s.autoScale))
+	for id, st := range s.autoScale {
+		if st == nil || !st.initialized {
+			continue
+		}
+		var emaCopy [3]map[int]float64
+		for i := range st.burnEMA {
+			if len(st.burnEMA[i]) > 0 {
+				m := make(map[int]float64, len(st.burnEMA[i]))
+				for k, v := range st.burnEMA[i] {
+					m[k] = v
+				}
+				emaCopy[i] = m
+			}
+		}
+		out[id] = persistedAutoScaleNode{
+			Target:     st.target,
+			BurnEMA:    emaCopy,
+			LearnedCap: st.learnedCap,
+			LearnedAt:  st.learnedAt,
+			UpdatedAt:  st.updatedAt,
+		}
+	}
+	raw, err := json.Marshal(out)
+	if err != nil {
+		return ""
+	}
+	return string(raw)
+}
+
+func (s *Scheduler) loadAutoScaleState() {
+	if s.store == nil {
+		return
+	}
+	raw, err := s.store.GetAppSetting(autoScaleSettingKey)
+	if err != nil || strings.TrimSpace(raw) == "" {
+		return
+	}
+	var saved map[string]persistedAutoScaleNode
+	if json.Unmarshal([]byte(raw), &saved) != nil || len(saved) == 0 {
+		return
+	}
+	now := time.Now().UTC()
+	s.autoScaleMu.Lock()
+	defer s.autoScaleMu.Unlock()
+	if s.autoScale == nil {
+		s.autoScale = make(map[string]*nodeAutoScaleState)
+	}
+	for id, p := range saved {
+		st := &nodeAutoScaleState{
+			initialized: true,
+			target:      p.Target,
+			learnedCap:  p.LearnedCap,
+			learnedAt:   p.LearnedAt,
+			updatedAt:   p.UpdatedAt,
+		}
+		for i := range st.burnEMA {
+			if len(p.BurnEMA[i]) > 0 {
+				m := make(map[int]float64, len(p.BurnEMA[i]))
+				for k, v := range p.BurnEMA[i] {
+					m[k] = v
+				}
+				st.burnEMA[i] = m
+			} else {
+				st.burnEMA[i] = make(map[int]float64)
+			}
+			st.lastScaleUp[i] = now.Add(-autoScaleUpCooldown)
+			st.lastScaleDown[i] = now.Add(-autoScaleDownCooldown)
+		}
+		s.autoScale[id] = st
+	}
+}
+
+// GetAutoScaleSnapshot returns a sorted snapshot of every node's learned auto-scaler state and burn-rate EMAs.
+func (s *Scheduler) GetAutoScaleSnapshot() []AutoScaleNodeSnapshot {
+	now := time.Now().UTC()
+	s.autoScaleMu.Lock()
+	defer s.autoScaleMu.Unlock()
+	out := make([]AutoScaleNodeSnapshot, 0, len(s.autoScale))
+	copyPool := func(st *nodeAutoScaleState, idx int, tgt int) AutoScalePoolSnapshot {
+		ema := make(map[int]float64, len(st.burnEMA[idx]))
+		for k, v := range st.burnEMA[idx] {
+			ema[k] = v
+		}
+		var ageSec float64
+		if st.learnedCap[idx] > 0 && !st.learnedAt[idx].IsZero() {
+			ageSec = now.Sub(st.learnedAt[idx]).Seconds()
+			if ageSec < 0 {
+				ageSec = 0
+			}
+		}
+		return AutoScalePoolSnapshot{
+			Target:        tgt,
+			LearnedCap:    st.learnedCap[idx],
+			LearnedAgeSec: ageSec,
+			BurnEMA:       ema,
+		}
+	}
+	for id, st := range s.autoScale {
+		if st == nil {
+			continue
+		}
+		out = append(out, AutoScaleNodeSnapshot{
+			NodeID:      id,
+			Initialized: st.initialized,
+			Target:      st.target,
+			GPU:         copyPool(st, poolIdxGPU, st.target.GPU),
+			CPU:         copyPool(st, poolIdxCPU, st.target.CPU),
+			IO:          copyPool(st, poolIdxIO, st.target.IO),
+			UpdatedAt:   st.updatedAt,
+		})
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].NodeID == "local" {
+			return true
+		}
+		if out[j].NodeID == "local" {
+			return false
+		}
+		return strings.ToLower(out[i].NodeID) < strings.ToLower(out[j].NodeID)
+	})
+	return out
+}
+
+// ResetAutoScaleState clears all learned auto-scaler weights in memory and SQLite.
+func (s *Scheduler) ResetAutoScaleState() error {
+	s.autoScaleMu.Lock()
+	s.autoScale = make(map[string]*nodeAutoScaleState)
+	s.lastAutoScaleSave = time.Time{}
+	s.autoScaleMu.Unlock()
+	if s.store != nil {
+		return s.store.SetAppSetting(autoScaleSettingKey, "{}")
+	}
+	return nil
 }
 
 // AssessHardwareLimits dynamically scales worker concurrency up within safe bounds

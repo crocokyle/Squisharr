@@ -17,6 +17,7 @@ import (
 
 	"github.com/crocokyle/Squisharr/internal/db"
 	"github.com/crocokyle/Squisharr/internal/scanner"
+	"github.com/crocokyle/Squisharr/internal/scheduler"
 	"github.com/crocokyle/Squisharr/internal/version"
 )
 
@@ -394,4 +395,56 @@ func (s *Server) handleDevPprofBundle(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Disposition", `attachment; filename="squisharr-server-profile.txt"`)
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(out.Bytes())
+}
+
+type devAutoScaleNodeView struct {
+	Hostname string `json:"hostname,omitempty"`
+	scheduler.AutoScaleNodeSnapshot
+}
+
+func (s *Server) handleDevAutoScale(w http.ResponseWriter, r *http.Request) {
+	if s.sched == nil {
+		writeJSON(w, http.StatusOK, map[string]any{"nodes": []devAutoScaleNodeView{}})
+		return
+	}
+	hostByID := map[string]string{"local": s.localNodeDisplayName()}
+	if s.hub != nil {
+		for _, rn := range s.hub.ListNodes() {
+			if rn.Hostname != "" {
+				hostByID[rn.NodeID] = rn.Hostname
+			}
+		}
+	}
+	snaps := s.sched.GetAutoScaleSnapshot()
+	views := make([]devAutoScaleNodeView, 0, len(snaps))
+	for _, sn := range snaps {
+		views = append(views, devAutoScaleNodeView{
+			Hostname:              hostByID[sn.NodeID],
+			AutoScaleNodeSnapshot: sn,
+		})
+	}
+	payload := map[string]any{
+		"intelligent_queuing": s.sched.GetIntelligentQueuing(),
+		"constants": map[string]any{
+			"scale_up_cooldown_sec":   12,
+			"scale_down_cooldown_sec": 6,
+			"burn_reprobe_ttl_sec":    60,
+			"burn_min_gain_ratio":     1.08,
+		},
+		"nodes": views,
+	}
+	if r.URL.Query().Get("download") == "1" {
+		w.Header().Set("Content-Disposition", `attachment; filename="squisharr-autoscale-weights.json"`)
+	}
+	writeJSON(w, http.StatusOK, payload)
+}
+
+func (s *Server) handleDevAutoScaleReset(w http.ResponseWriter, _ *http.Request) {
+	if s.sched != nil {
+		if err := s.sched.ResetAutoScaleState(); err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			return
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }

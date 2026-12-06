@@ -337,6 +337,8 @@ func (s *Server) Handler() http.Handler {
 	api.HandleFunc("GET /api/dev/pprof/heap", s.handleDevPprofHeap)
 	api.HandleFunc("GET /api/dev/pprof/goroutine", s.handleDevPprofGoroutine)
 	api.HandleFunc("GET /api/dev/pprof/bundle", s.handleDevPprofBundle)
+	api.HandleFunc("GET /api/dev/autoscale", s.handleDevAutoScale)
+	api.HandleFunc("POST /api/dev/autoscale/reset", s.handleDevAutoScaleReset)
 	api.HandleFunc("GET /api/settings/logging", s.handleGetLoggingSettings)
 	api.HandleFunc("PUT /api/settings/logging", s.handleUpdateLoggingSettings)
 	api.HandleFunc("GET /api/test-mode/signatures", s.handleTestModeSignatures)
