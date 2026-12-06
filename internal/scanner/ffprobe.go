@@ -36,6 +36,7 @@ type ProbeStream struct {
 	Width          int               `json:"width"`
 	Height         int               `json:"height"`
 	PixFmt         string            `json:"pix_fmt"`
+	ColorSpace     string            `json:"color_space"`
 	ColorTransfer  string            `json:"color_transfer"`
 	ColorPrimaries string            `json:"color_primaries"`
 	Channels       int               `json:"channels"`

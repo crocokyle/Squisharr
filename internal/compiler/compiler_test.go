@@ -63,6 +63,33 @@ func TestCompileHybridFallbackOnTonemap(t *testing.T) {
 	if slices.Contains(cmd.Args, "-hwaccel_output_format") {
 		t.Fatalf("did not expect -hwaccel_output_format cuda in hybrid mode: %v", cmd.Args)
 	}
+	vfIdx := slices.Index(cmd.Args, "-vf")
+	if vfIdx < 0 || vfIdx+1 >= len(cmd.Args) {
+		t.Fatalf("expected -vf filter in hybrid tonemap command: %v", cmd.Args)
+	}
+	if !strings.Contains(cmd.Args[vfIdx+1], "setparams=color_primaries=bt2020:color_trc=smpte2084:colorspace=bt2020nc:range=tv,zscale=") {
+		t.Fatalf("expected setparams defaults before zscale for untagged DV5 stream, got %q", cmd.Args[vfIdx+1])
+	}
+}
+
+func TestCompileTonemapPreservesHLGTransfer(t *testing.T) {
+	spec := profile.TargetProfileSpec{
+		Video: profile.VideoSpec{Mode: profile.ModeAnyOf, Codecs: []string{"hevc"}, HDRMode: profile.HDRTonemapSDR},
+	}
+	probe := &scanner.ProbeResult{
+		Streams: []scanner.ProbeStream{
+			{Index: 0, CodecType: "video", CodecName: "hevc", Height: 2160, ColorPrimaries: "bt2020", ColorTransfer: "arib-std-b67", ColorSpace: "bt2020nc"},
+		},
+	}
+	diff := profile.Evaluate(spec, probe, "/media/hlg.mkv")
+	cmd := Compile(diff, spec, probe, NVENCProvider{}, "/media/hlg.mkv", "/cache/hlg.tmp.mkv")
+	vfIdx := slices.Index(cmd.Args, "-vf")
+	if vfIdx < 0 || vfIdx+1 >= len(cmd.Args) {
+		t.Fatalf("expected -vf filter in HLG tonemap command: %v", cmd.Args)
+	}
+	if !strings.Contains(cmd.Args[vfIdx+1], "setparams=color_primaries=bt2020:color_trc=arib-std-b67:colorspace=bt2020nc:range=tv,zscale=") {
+		t.Fatalf("expected HLG transfer to be preserved in setparams, got %q", cmd.Args[vfIdx+1])
+	}
 }
 
 func TestCompileIOOnlyRemux(t *testing.T) {

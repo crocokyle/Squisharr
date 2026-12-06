@@ -110,7 +110,7 @@ func Compile(
 		gpuPipe := pipelineMode == "gpu"
 		var filters []string
 		if videoTask.TonemapSDR {
-			filters = append(filters, "zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv,format=yuv420p")
+			filters = append(filters, buildTonemapFilter(probe))
 		}
 		tenBit := videoTask.PreserveHDR10
 		if spec.Video.Advanced.TenBit != nil {
@@ -209,6 +209,37 @@ func hasSubtitleCodec(probe *scanner.ProbeResult, codec string) bool {
 		}
 	}
 	return false
+}
+
+func buildTonemapFilter(probe *scanner.ProbeResult) string {
+	primaries := "bt2020"
+	transfer := "smpte2084"
+	colorspace := "bt2020nc"
+	if probe != nil {
+		if vs := probe.VideoStreams(); len(vs) > 0 {
+			if p := normalizeColorTag(vs[0].ColorPrimaries); p != "" {
+				primaries = p
+			}
+			if t := normalizeColorTag(vs[0].ColorTransfer); t != "" {
+				transfer = t
+			}
+			if c := normalizeColorTag(vs[0].ColorSpace); c != "" {
+				colorspace = c
+			}
+		}
+	}
+	return fmt.Sprintf(
+		"setparams=color_primaries=%s:color_trc=%s:colorspace=%s:range=tv,zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv,format=yuv420p",
+		primaries, transfer, colorspace,
+	)
+}
+
+func normalizeColorTag(v string) string {
+	s := strings.ToLower(strings.TrimSpace(v))
+	if s == "" || s == "unknown" || s == "unspecified" || s == "reserved" {
+		return ""
+	}
+	return s
 }
 
 func findStreamByIndex(probe *scanner.ProbeResult, idx int) (scanner.ProbeStream, bool) {
