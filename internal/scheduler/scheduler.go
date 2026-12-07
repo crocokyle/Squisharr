@@ -586,6 +586,17 @@ func (s *Scheduler) AssessAutoLimits(
 		if capVal <= 0 {
 			return 0
 		}
+		if st.learnedCap[idx] > 0 && now.Sub(st.learnedAt[idx]) >= burnReprobeTTL {
+			// TTL expired: clear stale learned cap and higher-concurrency EMAs so
+			// reprobing measures fresh throughput instead of tripping on old samples.
+			oldCap := st.learnedCap[idx]
+			st.learnedCap[idx] = 0
+			for k := range st.burnEMA[idx] {
+				if k > oldCap {
+					delete(st.burnEMA[idx], k)
+				}
+			}
+		}
 		// Knee detection: if adding worker activeVal produced <8% marginal burn-rate gain over (activeVal - 1),
 		// lock the empirical sweet spot at (activeVal - 1) for burnReprobeTTL.
 		if activeVal >= 2 && curEMA > 0 {
@@ -617,11 +628,11 @@ func (s *Scheduler) AssessAutoLimits(
 	}
 
 	gpuStressed := hr.EncoderPercent >= 85 || hr.GPUPercent >= 90 || hr.DecoderPercent >= 85 || bn.HasGPUBound || ioStressed
-	gpuCanGrow := hr.EncoderPercent < 70 && hr.GPUPercent < 80 && hr.DecoderPercent < 75 && hr.CPUPercent < 85 && hr.IOWaitPercent < 20 && !bn.HasCPUBound
+	gpuCanGrow := hr.EncoderPercent < 80 && hr.GPUPercent < 85 && hr.DecoderPercent < 80 && hr.CPUPercent < 85 && hr.IOWaitPercent < 20 && !bn.HasCPUBound
 	st.target.GPU = adjustPool(st.target.GPU, cap.GPU, active.GPU, gpuEMA, gpuStressed, gpuCanGrow, poolIdxGPU)
 
 	cpuStressed := hr.CPUPercent >= 85 || bn.HasCPUBound || ioStressed || cpuHurtsGPU
-	cpuCanGrow := hr.CPUPercent < 70 && hr.IOWaitPercent < 20 && !cpuHurtsGPU
+	cpuCanGrow := hr.CPUPercent < 80 && hr.IOWaitPercent < 20 && !cpuHurtsGPU
 	st.target.CPU = adjustPool(st.target.CPU, cap.CPU, active.CPU, cpuEMA, cpuStressed, cpuCanGrow, poolIdxCPU)
 
 	ioCanGrow := hr.IOWaitPercent < 15 && hr.CPUPercent < 85

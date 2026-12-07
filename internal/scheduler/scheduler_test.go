@@ -1098,3 +1098,36 @@ func TestPrioritizeQueuedJobsRespectsManualPriorityOverBottleneckScoring(t *test
 		t.Fatalf("expected manually prioritized job first even under bottleneck scoring, got %s", ordered[0].ID)
 	}
 }
+
+func TestAssessAutoLimitsClearsStaleBurnEMAOnReprobeTTL(t *testing.T) {
+	sched := New(nil, nil, config.Config{}, compiler.CPUProvider{}, "ffmpeg", "ffprobe")
+	caps := WorkerCounts{GPU: 0, CPU: 8, IO: 2}
+	t0 := time.Now().UTC()
+
+	// Warm CPU=1 baseline at 2.5x.
+	sched.AssessAutoLimits("cachyos", caps, WorkerCounts{CPU: 1}, NodeHeadroom{CPUPercent: 20, CPUBurnRate: 2.5}, BottleneckContext{}, false, t0)
+	t1 := t0.Add(autoScaleUpCooldown + time.Second)
+	got := sched.AssessAutoLimits("cachyos", caps, WorkerCounts{CPU: 1}, NodeHeadroom{CPUPercent: 20, CPUBurnRate: 2.5}, BottleneckContext{}, false, t1)
+	if got.CPU != 2 {
+		t.Fatalf("expected CPU to scale to 2, got %+v", got)
+	}
+
+	// Transient slow file at CPU=2 (1.8x) locks learnedCap=1.
+	t2 := t1.Add(autoScaleDownCooldown + time.Second)
+	got = sched.AssessAutoLimits("cachyos", caps, WorkerCounts{CPU: 2}, NodeHeadroom{CPUPercent: 35, CPUBurnRate: 1.8}, BottleneckContext{}, false, t2)
+	if got.CPU != 1 {
+		t.Fatalf("expected knee detection to step CPU back to 1, got %+v", got)
+	}
+
+	// After burnReprobeTTL expires, stale burnEMA[2] must be cleared so a fast CPU=2 sample scales cleanly.
+	t3 := t2.Add(burnReprobeTTL + time.Second)
+	got = sched.AssessAutoLimits("cachyos", caps, WorkerCounts{CPU: 1}, NodeHeadroom{CPUPercent: 20, CPUBurnRate: 2.5}, BottleneckContext{}, false, t3)
+	if got.CPU != 2 {
+		t.Fatalf("expected CPU to reprobe up to 2 after TTL, got %+v", got)
+	}
+	t4 := t3.Add(autoScaleUpCooldown + time.Second)
+	got = sched.AssessAutoLimits("cachyos", caps, WorkerCounts{CPU: 2}, NodeHeadroom{CPUPercent: 40, CPUBurnRate: 5.0}, BottleneckContext{}, false, t4)
+	if got.CPU != 3 {
+		t.Fatalf("expected cleared stale EMA to allow CPU=2 -> 3, got %+v", got)
+	}
+}
