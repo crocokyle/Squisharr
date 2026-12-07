@@ -298,7 +298,7 @@ export function JobTable({ tab, mode = 'live', refreshKey = 0, searchQuery = '',
         case 'original':
           return dir * (a.original_size_bytes - b.original_size_bytes);
         case 'output':
-          return dir * ((a.output_size_bytes ?? 0) - (b.output_size_bytes ?? 0));
+          return dir * ((a.output_size_bytes ?? a.original_size_bytes) - (b.output_size_bytes ?? b.original_size_bytes));
         case 'ratio': {
           const ra = a.output_size_bytes && a.original_size_bytes > 0 ? a.output_size_bytes / a.original_size_bytes : Number.MAX_SAFE_INTEGER;
           const rb = b.output_size_bytes && b.original_size_bytes > 0 ? b.output_size_bytes / b.original_size_bytes : Number.MAX_SAFE_INTEGER;
@@ -600,7 +600,7 @@ export function JobTable({ tab, mode = 'live', refreshKey = 0, searchQuery = '',
             {tab === 'active' && renderSortHeader('progress', 'Progress')}
             {tab === 'active' && renderSortHeader('eta', 'ETA')}
             {tab === 'failures' && renderSortHeader('status', 'Status', '', statusHelpButton)}
-            {renderSortHeader('original', tab === 'success' ? 'Original' : 'Size')}
+            {renderSortHeader(tab === 'complete' ? 'output' : 'original', tab === 'success' ? 'Original' : 'Size')}
             {tab === 'success' && renderSortHeader('output', 'After')}
             {tab === 'success' && renderSortHeader('ratio', 'Ratio')}
             {(tab === 'success' || tab === 'failures' || tab === 'complete') && renderSortHeader('time', 'Time')}
@@ -815,7 +815,7 @@ export function JobTable({ tab, mode = 'live', refreshKey = 0, searchQuery = '',
                 </td>
               )}
               <td className={`px-4 ${tab === 'active' ? 'py-1.5 text-xs whitespace-nowrap' : 'py-3'} text-neutral-300`}>
-                {formatBytes(job.original_size_bytes)}
+                {formatBytes(tab === 'complete' ? (job.output_size_bytes ?? job.original_size_bytes) : job.original_size_bytes)}
               </td>
               {tab === 'success' && (
                 <td className={`px-4 py-3 ${
