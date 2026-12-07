@@ -24,6 +24,88 @@ function workerDotClass(job: EnrichedJob): string {
   return job.worker_type === 'gpu' ? 'bg-emerald-400' : 'bg-amber-400';
 }
 
+function progressFillClass(job: EnrichedJob): string {
+  const st = (job.stage || '').toLowerCase();
+  if (
+    st.includes('copy') ||
+    st.includes('move') ||
+    st.includes('waiting for i/o') ||
+    st.includes('queued for server') ||
+    st.includes('sending') ||
+    st.includes('verifying') ||
+    st.includes('health check') ||
+    job.worker_type === 'io'
+  ) {
+    return 'bg-sky-500/20';
+  }
+  return job.worker_type === 'gpu' ? 'bg-emerald-500/20' : 'bg-amber-500/20';
+}
+
+function ViseCompressionBadge({ ratio }: { ratio?: number }) {
+  const hasRatio = typeof ratio === 'number' && ratio > 0;
+  const pctText = hasRatio ? `${(ratio * 100).toFixed(0)}%` : '…';
+  const ratioColor = !hasRatio
+    ? 'text-neutral-300'
+    : ratio <= 1
+      ? 'text-emerald-400'
+      : 'text-amber-400';
+
+  return (
+    <span
+      className="inline-flex shrink-0 items-center gap-1 rounded bg-black/55 px-1.5 py-0.5 ring-1 ring-white/10"
+      title={hasRatio ? `Live compression ratio: ${pctText} of original size` : 'Measuring live compression ratio'}
+    >
+      <svg
+        viewBox="0 0 36 26"
+        className="h-4 w-5 shrink-0"
+        aria-hidden="true"
+      >
+        {/* Vise base & threaded screw */}
+        <rect x="4" y="20" width="9" height="3" rx="1" fill="#3b82f6" />
+        <rect x="5" y="18" width="7" height="2" rx="0.5" fill="#94a3b8" />
+        <rect x="7" y="16" width="21" height="2.6" rx="1" fill="#94a3b8" />
+        <line x1="11" y1="16" x2="10" y2="18.6" stroke="#475569" strokeWidth="1" />
+        <line x1="15" y1="16" x2="14" y2="18.6" stroke="#475569" strokeWidth="1" />
+        <line x1="19" y1="16" x2="18" y2="18.6" stroke="#475569" strokeWidth="1" />
+        <line x1="23" y1="16" x2="22" y2="18.6" stroke="#475569" strokeWidth="1" />
+        {/* Screw handle */}
+        <rect x="29.5" y="12" width="2" height="10" rx="1" fill="#cbd5e1" />
+
+        {/* Left & right vise jaws (animated gentle squeeze) */}
+        <g className="vise-jaw-left">
+          <path d="M7 8h4v10H6.5C5.5 14 5.5 11 7 8z" fill="#3b82f6" />
+          <rect x="10.5" y="6.5" width="2" height="7" rx="0.6" fill="#94a3b8" />
+        </g>
+        <g className="vise-jaw-right">
+          <path d="M25 8h4c1.5 3 1.5 6 0.5 10H25V8z" fill="#3b82f6" />
+          <rect x="23.5" y="6.5" width="2" height="7" rx="0.6" fill="#94a3b8" />
+        </g>
+
+        {/* Squeezed filmstrip file */}
+        <g className="vise-file">
+          <path
+            d="M12.5 3.5C16 4.6 20 4.6 23.5 3.5V14.5C20 13.4 16 13.4 12.5 14.5Z"
+            fill="#bae6fd"
+            stroke="#1e3a5f"
+            strokeWidth="1"
+          />
+          {/* Film perforations */}
+          <rect x="14" y="4.8" width="1.3" height="1.3" fill="#1e3a5f" />
+          <rect x="17.3" y="5.1" width="1.3" height="1.3" fill="#1e3a5f" />
+          <rect x="20.7" y="4.8" width="1.3" height="1.3" fill="#1e3a5f" />
+          <rect x="14" y="11.8" width="1.3" height="1.3" fill="#1e3a5f" />
+          <rect x="17.3" y="11.5" width="1.3" height="1.3" fill="#1e3a5f" />
+          <rect x="20.7" y="11.8" width="1.3" height="1.3" fill="#1e3a5f" />
+          {/* Cute squeezed >< face */}
+          <path d="M15.2 7.8l1.6 1-1.6 1" fill="none" stroke="#1e3a5f" strokeWidth="1" strokeLinecap="round" strokeLinejoin="round" />
+          <path d="M20.8 7.8l-1.6 1 1.6 1" fill="none" stroke="#1e3a5f" strokeWidth="1" strokeLinecap="round" strokeLinejoin="round" />
+        </g>
+      </svg>
+      <span className={`font-mono text-[10px] font-semibold ${ratioColor}`}>{pctText}</span>
+    </span>
+  );
+}
+
 type EdgeFlow = {
   job: EnrichedJob;
   from: { x: number; y: number };
@@ -92,9 +174,9 @@ export function ActiveJobsGraph({
     return Array.from(seen.values());
   }, [nodes, filteredJobs, nodeFilter, mode]);
 
-  // SVG coordinate system: 1000 x 520
-  const serverPos = { x: 500, y: 270 };
-  const diskPos = { x: 500, y: 455 };
+  // SVG coordinate system: 1000 x 540
+  const serverPos = { x: 500, y: 280 };
+  const diskPos = { x: 500, y: 470 };
 
   const remotePositions = useMemo(() => {
     const count = remoteNodes.length;
@@ -104,12 +186,17 @@ export function ActiveJobsGraph({
       map[remoteNodes[0].id] = { x: 500, y: 85 };
       return map;
     }
+    if (count === 2) {
+      map[remoteNodes[0].id] = { x: 185, y: 120 };
+      map[remoteNodes[1].id] = { x: 815, y: 120 };
+      return map;
+    }
     // Spread across an arc above/around the Server node
-    const rx = 340;
-    const ry = 175;
+    const rx = 355;
+    const ry = 180;
     remoteNodes.forEach((rn, idx) => {
-      const frac = count === 1 ? 0.5 : idx / (count - 1);
-      const angle = Math.PI * (0.92 - frac * 0.84); // 165 deg (left) to 15 deg (right)
+      const frac = idx / (count - 1);
+      const angle = Math.PI * (0.94 - frac * 0.88);
       map[rn.id] = {
         x: Math.round(serverPos.x + Math.cos(angle) * rx),
         y: Math.round(serverPos.y - Math.sin(angle) * ry),
@@ -173,6 +260,13 @@ export function ActiveJobsGraph({
 
   const renderJobChip = (job: EnrichedJob) => {
     const ratio = job.compression_ratio;
+    const pct = Math.max(0, Math.min(100, job.progress_percent || 0));
+    const st = (job.stage || '').toLowerCase();
+    const isTranscoding =
+      st === '' ||
+      st.includes('transcod') ||
+      st.includes('encoding') ||
+      (typeof ratio === 'number' && ratio > 0);
     return (
       <button
         key={job.id}
@@ -183,23 +277,20 @@ export function ActiveJobsGraph({
             ? ` (projected ~${formatBytes(job.projected_size_bytes ?? 0)} vs ${formatBytes(job.original_size_bytes)})`
             : ''
         }`}
-        className="flex w-full items-center justify-between gap-2 rounded-md border border-neutral-800/80 bg-black/80 px-2 py-1 text-left text-[11px] hover:border-neutral-700"
+        className="relative flex w-full items-center justify-between gap-2 overflow-hidden rounded-lg border border-neutral-800/90 bg-black/85 px-2.5 py-1.5 text-left text-[11px] transition-colors hover:border-neutral-600"
       >
-        <span className="flex min-w-0 items-center gap-1.5">
+        <div
+          aria-hidden="true"
+          className={`pointer-events-none absolute inset-y-0 left-0 transition-[width] duration-500 ${progressFillClass(job)}`}
+          style={{ width: `${pct}%` }}
+        />
+        <span className="relative z-10 flex min-w-0 items-center gap-1.5">
           <span className={`h-2 w-2 shrink-0 rounded-full ${workerDotClass(job)}`} />
-          <span className="truncate text-neutral-200">{baseName(job.file_path)}</span>
+          <span className="truncate font-medium text-neutral-100">{baseName(job.file_path)}</span>
         </span>
-        <span className="flex shrink-0 items-center gap-1.5 font-mono text-[10px]">
-          {ratio && ratio > 0 ? (
-            <span
-              className={`rounded px-1 py-0.5 ${
-                ratio <= 1 ? 'bg-emerald-500/15 text-emerald-300' : 'bg-amber-500/15 text-amber-300'
-              }`}
-            >
-              ~{(ratio * 100).toFixed(0)}%
-            </span>
-          ) : null}
-          <span className="text-neutral-400">{(job.progress_percent || 0).toFixed(0)}%</span>
+        <span className="relative z-10 flex shrink-0 items-center gap-1.5 font-mono text-[10px]">
+          {isTranscoding ? <ViseCompressionBadge ratio={ratio} /> : null}
+          <span className="min-w-[2.2rem] text-right font-semibold text-neutral-200">{pct.toFixed(0)}%</span>
         </span>
       </button>
     );
@@ -207,8 +298,25 @@ export function ActiveJobsGraph({
 
   return (
     <div className="relative w-full overflow-x-auto p-4">
-      <div className="relative mx-auto min-w-[740px] max-w-[1000px]" style={{ height: '520px' }}>
-        <svg viewBox="0 0 1000 520" className="h-full w-full">
+      <style>{`
+        @keyframes squisharrViseLeft {
+          0%, 100% { transform: translateX(0px); }
+          50% { transform: translateX(0.9px); }
+        }
+        @keyframes squisharrViseRight {
+          0%, 100% { transform: translateX(0px); }
+          50% { transform: translateX(-0.9px); }
+        }
+        @keyframes squisharrViseFile {
+          0%, 100% { transform: scaleX(1) scaleY(1); }
+          50% { transform: scaleX(0.9) scaleY(1.06); }
+        }
+        .vise-jaw-left { animation: squisharrViseLeft 1.6s ease-in-out infinite; }
+        .vise-jaw-right { animation: squisharrViseRight 1.6s ease-in-out infinite; }
+        .vise-file { transform-origin: 18px 9px; animation: squisharrViseFile 1.6s ease-in-out infinite; }
+      `}</style>
+      <div className="relative mx-auto min-w-[740px] max-w-[1040px]" style={{ height: '540px' }}>
+        <svg viewBox="0 0 1000 540" className="h-full w-full">
           <defs>
             <style>{`
               @keyframes squisharrDash {
@@ -279,8 +387,8 @@ export function ActiveJobsGraph({
 
         {/* Central Server Node */}
         <div
-          className="absolute -translate-x-1/2 -translate-y-1/2 w-56 rounded-xl border border-neutral-700/90 bg-neutral-950/95 p-3 shadow-xl"
-          style={{ left: `${(serverPos.x / 1000) * 100}%`, top: `${(serverPos.y / 520) * 100}%` }}
+          className="absolute -translate-x-1/2 -translate-y-1/2 w-64 rounded-xl border border-neutral-700/90 bg-neutral-950/95 p-3 shadow-xl"
+          style={{ left: `${(serverPos.x / 1000) * 100}%`, top: `${(serverPos.y / 540) * 100}%` }}
         >
           <div className="mb-2 flex items-center justify-between gap-2">
             <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-white">
@@ -292,14 +400,14 @@ export function ActiveJobsGraph({
           {serverJobs.length === 0 ? (
             <p className="text-[11px] text-neutral-500">Idle</p>
           ) : (
-            <div className="max-h-24 space-y-1 overflow-y-auto pr-0.5">{serverJobs.map(renderJobChip)}</div>
+            <div className="max-h-40 space-y-1.5 overflow-y-auto pr-0.5">{serverJobs.map(renderJobChip)}</div>
           )}
         </div>
 
         {/* Bottom Library Disk Node */}
         <div
-          className="absolute -translate-x-1/2 -translate-y-1/2 w-44 rounded-xl border border-neutral-800 bg-neutral-950/95 px-3 py-2.5 text-center shadow-lg"
-          style={{ left: `${(diskPos.x / 1000) * 100}%`, top: `${(diskPos.y / 520) * 100}%` }}
+          className="absolute -translate-x-1/2 -translate-y-1/2 w-48 rounded-xl border border-neutral-800 bg-neutral-950/95 px-3 py-2.5 text-center shadow-lg"
+          style={{ left: `${(diskPos.x / 1000) * 100}%`, top: `${(diskPos.y / 540) * 100}%` }}
         >
           <div className="flex items-center justify-center gap-1.5 text-xs font-semibold text-neutral-200">
             <HardDrive className="h-4 w-4 text-sky-400" />
@@ -320,8 +428,8 @@ export function ActiveJobsGraph({
           return (
             <div
               key={rn.id}
-              className="absolute -translate-x-1/2 -translate-y-1/2 w-56 rounded-xl border border-neutral-800 bg-neutral-950/95 p-3 shadow-xl"
-              style={{ left: `${(pos.x / 1000) * 100}%`, top: `${(pos.y / 520) * 100}%` }}
+              className="absolute -translate-x-1/2 -translate-y-1/2 w-64 rounded-xl border border-neutral-800 bg-neutral-950/95 p-3 shadow-xl"
+              style={{ left: `${(pos.x / 1000) * 100}%`, top: `${(pos.y / 540) * 100}%` }}
             >
               <div className="mb-2 flex items-center justify-between gap-2">
                 <span className="inline-flex min-w-0 items-center gap-1.5 text-xs font-semibold text-white">
@@ -335,7 +443,7 @@ export function ActiveJobsGraph({
               {rJobs.length === 0 ? (
                 <p className="text-[11px] text-neutral-500">{rn.paused ? 'Paused' : 'Idle'}</p>
               ) : (
-                <div className="max-h-24 space-y-1 overflow-y-auto pr-0.5">{rJobs.map(renderJobChip)}</div>
+                <div className="max-h-40 space-y-1.5 overflow-y-auto pr-0.5">{rJobs.map(renderJobChip)}</div>
               )}
             </div>
           );
