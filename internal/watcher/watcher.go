@@ -304,7 +304,9 @@ func (w *Watcher) pollAndPrune(ctx context.Context, now time.Time) {
 					return ctx.Err()
 				}
 				if err != nil {
-					allRootsReachable = false
+					// A transient or permission error on a single subdirectory/entry
+					// should not prevent pruning missing files when the library root
+					// itself is reachable.
 					return nil
 				}
 				if d.IsDir() || !scanner.IsMediaFile(p) {
