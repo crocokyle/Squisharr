@@ -1,6 +1,50 @@
-import { useEffect, useMemo, useState } from 'react';
-import { HardDrive, Monitor, Server } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { HardDrive, Monitor, RotateCcw, Server, ZoomIn, ZoomOut } from 'lucide-react';
 import { api, EnrichedJob, RemoteNode, formatBytes } from '../api';
+
+type Point = { x: number; y: number };
+type Size = { w: number; h: number };
+
+const STAGE_W = 1000;
+const STAGE_H = 540;
+const POSITIONS_STORAGE_KEY = 'squisharr_graph_positions_v1';
+
+function loadSavedPositions(): Record<string, Point> {
+  try {
+    const raw = localStorage.getItem(POSITIONS_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === 'object') return parsed as Record<string, Point>;
+  } catch {
+    // ignore storage errors
+  }
+  return {};
+}
+
+function clipSegmentToBorders(fromPos: Point, fromSize: Size, toPos: Point, toSize: Size): { start: Point; end: Point } {
+  const dx = toPos.x - fromPos.x;
+  const dy = toPos.y - fromPos.y;
+  if (Math.hypot(dx, dy) < 1) {
+    return { start: fromPos, end: toPos };
+  }
+  const pad = 2;
+  const hw1 = Math.max(10, fromSize.w / 2 + pad);
+  const hh1 = Math.max(10, fromSize.h / 2 + pad);
+  const hw2 = Math.max(10, toSize.w / 2 + pad);
+  const hh2 = Math.max(10, toSize.h / 2 + pad);
+
+  const tExit1 = 1 / Math.max(Math.abs(dx) / hw1, Math.abs(dy) / hh1);
+  const tExit2 = 1 / Math.max(Math.abs(dx) / hw2, Math.abs(dy) / hh2);
+
+  if (tExit1 + tExit2 >= 0.96) {
+    const mid = { x: (fromPos.x + toPos.x) / 2, y: (fromPos.y + toPos.y) / 2 };
+    return { start: mid, end: mid };
+  }
+  return {
+    start: { x: fromPos.x + dx * tExit1, y: fromPos.y + dy * tExit1 },
+    end: { x: toPos.x - dx * tExit2, y: toPos.y - dy * tExit2 },
+  };
+}
 
 function baseName(path: string): string {
   const parts = path.split(/[/\\]/);
@@ -108,9 +152,11 @@ function ViseCompressionBadge({ ratio }: { ratio?: number }) {
 
 type EdgeFlow = {
   job: EnrichedJob;
-  from: { x: number; y: number };
-  to: { x: number; y: number };
-  t: number; // 0..1
+  fromId: string;
+  toId: string;
+  from: Point;
+  to: Point;
+  t: number; // 0..1 along border-clipped segment
   label: string;
 };
 
@@ -128,6 +174,126 @@ export function ActiveJobsGraph({
   onOpenHistory: (fileId: number, filePath: string) => void;
 }) {
   const [jobs, setJobs] = useState<EnrichedJob[]>([]);
+  const [customPositions, setCustomPositions] = useState<Record<string, Point>>(loadSavedPositions);
+  const [nodeSizes, setNodeSizes] = useState<Record<string, Size>>({});
+  const [zoom, setZoom] = useState(1);
+  const [pan, setPan] = useState<Point>({ x: 0, y: 0 });
+  const viewportRef = useRef<HTMLDivElement | null>(null);
+  const nodeElsRef = useRef<Record<string, HTMLDivElement | null>>({});
+  const dragRef = useRef<
+    | { kind: 'node'; id: string; startClientX: number; startClientY: number; origPos: Point; zoom: number }
+    | { kind: 'pan'; startClientX: number; startClientY: number; origPan: Point }
+    | null
+  >(null);
+
+  const measureNodeEl = useCallback((id: string, el: HTMLDivElement | null) => {
+    if (!el) return;
+    const w = el.offsetWidth;
+    const h = el.offsetHeight;
+    if (w <= 0 || h <= 0) return;
+    setNodeSizes((prev) => {
+      const cur = prev[id];
+      if (cur && cur.w === w && cur.h === h) return prev;
+      return { ...prev, [id]: { w, h } };
+    });
+  }, []);
+
+  const observerRef = useRef<ResizeObserver | null>(null);
+  useEffect(() => {
+    const ro = new ResizeObserver((entries) => {
+      for (const entry of entries) {
+        const id = (entry.target as HTMLElement).dataset.nodeId;
+        if (id) measureNodeEl(id, entry.target as HTMLDivElement);
+      }
+    });
+    observerRef.current = ro;
+    for (const [id, el] of Object.entries(nodeElsRef.current)) {
+      if (el) {
+        ro.observe(el);
+        measureNodeEl(id, el);
+      }
+    }
+    return () => ro.disconnect();
+  }, [measureNodeEl]);
+
+  const setNodeRef = useCallback(
+    (id: string) => (el: HTMLDivElement | null) => {
+      const prev = nodeElsRef.current[id];
+      if (prev && observerRef.current) observerRef.current.unobserve(prev);
+      nodeElsRef.current[id] = el;
+      if (el) {
+        if (observerRef.current) observerRef.current.observe(el);
+        measureNodeEl(id, el);
+      }
+    },
+    [measureNodeEl],
+  );
+
+  // Persist custom positions
+  useEffect(() => {
+    try {
+      localStorage.setItem(POSITIONS_STORAGE_KEY, JSON.stringify(customPositions));
+    } catch {
+      // ignore storage errors
+    }
+  }, [customPositions]);
+
+  // Smooth wheel zoom centered on cursor
+  useEffect(() => {
+    const vp = viewportRef.current;
+    if (!vp) return;
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      const rect = vp.getBoundingClientRect();
+      const cx = e.clientX - rect.left;
+      const cy = e.clientY - rect.top;
+      const factor = e.deltaY < 0 ? 1.12 : 1 / 1.12;
+      setZoom((prevZoom) => {
+        const nextZoom = Math.max(0.5, Math.min(2.2, +(prevZoom * factor).toFixed(3)));
+        const scaleRatio = nextZoom / prevZoom;
+        setPan((prevPan) => ({
+          x: cx - (cx - prevPan.x) * scaleRatio,
+          y: cy - (cy - prevPan.y) * scaleRatio,
+        }));
+        return nextZoom;
+      });
+    };
+    vp.addEventListener('wheel', onWheel, { passive: false });
+    return () => vp.removeEventListener('wheel', onWheel);
+  }, []);
+
+  // Global pointer move/up for node dragging & viewport panning
+  useEffect(() => {
+    const onMove = (e: PointerEvent) => {
+      const drag = dragRef.current;
+      if (!drag) return;
+      const dx = e.clientX - drag.startClientX;
+      const dy = e.clientY - drag.startClientY;
+      if (drag.kind === 'node') {
+        setCustomPositions((prev) => ({
+          ...prev,
+          [drag.id]: {
+            x: Math.round(drag.origPos.x + dx / drag.zoom),
+            y: Math.round(drag.origPos.y + dy / drag.zoom),
+          },
+        }));
+      } else {
+        setPan({
+          x: Math.round(drag.origPan.x + dx),
+          y: Math.round(drag.origPan.y + dy),
+        });
+      }
+    };
+    const onUp = () => {
+      dragRef.current = null;
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    return () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+    };
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -174,14 +340,13 @@ export function ActiveJobsGraph({
     return Array.from(seen.values());
   }, [nodes, filteredJobs, nodeFilter, mode]);
 
-  // SVG coordinate system: 1000 x 540
-  const serverPos = { x: 500, y: 280 };
-  const diskPos = { x: 500, y: 470 };
+  const defaultServerPos: Point = { x: 500, y: 280 };
+  const defaultDiskPos: Point = { x: 500, y: 470 };
 
-  const remotePositions = useMemo(() => {
+  const defaultRemotePositions = useMemo(() => {
     const count = remoteNodes.length;
-    if (count === 0) return {} as Record<string, { x: number; y: number }>;
-    const map: Record<string, { x: number; y: number }> = {};
+    if (count === 0) return {} as Record<string, Point>;
+    const map: Record<string, Point> = {};
     if (count === 1) {
       map[remoteNodes[0].id] = { x: 500, y: 85 };
       return map;
@@ -191,19 +356,52 @@ export function ActiveJobsGraph({
       map[remoteNodes[1].id] = { x: 815, y: 120 };
       return map;
     }
-    // Spread across an arc above/around the Server node
     const rx = 355;
     const ry = 180;
     remoteNodes.forEach((rn, idx) => {
       const frac = idx / (count - 1);
       const angle = Math.PI * (0.94 - frac * 0.88);
       map[rn.id] = {
-        x: Math.round(serverPos.x + Math.cos(angle) * rx),
-        y: Math.round(serverPos.y - Math.sin(angle) * ry),
+        x: Math.round(defaultServerPos.x + Math.cos(angle) * rx),
+        y: Math.round(defaultServerPos.y - Math.sin(angle) * ry),
       };
     });
     return map;
   }, [remoteNodes]);
+
+  const serverPos = customPositions.local ?? defaultServerPos;
+  const diskPos = customPositions.disk ?? defaultDiskPos;
+
+  const remotePositions = useMemo(() => {
+    const map: Record<string, Point> = {};
+    for (const rn of remoteNodes) {
+      map[rn.id] = customPositions[rn.id] ?? defaultRemotePositions[rn.id];
+    }
+    return map;
+  }, [remoteNodes, customPositions, defaultRemotePositions]);
+
+  const getSize = useCallback(
+    (id: string): Size => {
+      if (nodeSizes[id]) return nodeSizes[id];
+      return id === 'disk' ? { w: 192, h: 64 } : { w: 256, h: 96 };
+    },
+    [nodeSizes],
+  );
+
+  const serverDiskEdge = useMemo(
+    () => clipSegmentToBorders(serverPos, getSize('local'), diskPos, getSize('disk')),
+    [serverPos, diskPos, getSize],
+  );
+
+  const remoteEdges = useMemo(() => {
+    const map: Record<string, { start: Point; end: Point }> = {};
+    for (const rn of remoteNodes) {
+      const pos = remotePositions[rn.id];
+      if (!pos) continue;
+      map[rn.id] = clipSegmentToBorders(serverPos, getSize('local'), pos, getSize(rn.id));
+    }
+    return map;
+  }, [remoteNodes, remotePositions, serverPos, getSize]);
 
   const { serverJobs, nodeJobs, edgeFlows } = useMemo(() => {
     const srv: EnrichedJob[] = [];
@@ -218,30 +416,36 @@ export function ActiveJobsGraph({
       if (st.includes('move to library')) {
         flows.push({
           job: j,
-          from: serverPos,
-          to: diskPos,
+          fromId: 'local',
+          toId: 'disk',
+          from: serverDiskEdge.start,
+          to: serverDiskEdge.end,
           t: pct,
           label: `${baseName(j.file_path)} (${Math.round(j.progress_percent || 0)}%)`,
         });
         continue;
       }
 
-      if (st.includes('sending to server') && nid !== 'local' && remotePositions[nid]) {
+      if (st.includes('sending to server') && nid !== 'local' && remoteEdges[nid]) {
         flows.push({
           job: j,
-          from: remotePositions[nid],
-          to: serverPos,
+          fromId: nid,
+          toId: 'local',
+          from: remoteEdges[nid].end,
+          to: remoteEdges[nid].start,
           t: pct,
           label: `${baseName(j.file_path)} (${Math.round(j.progress_percent || 0)}%)`,
         });
         continue;
       }
 
-      if ((st.includes('sending to node') || st.includes('copy to cache')) && nid !== 'local' && remotePositions[nid]) {
+      if ((st.includes('sending to node') || st.includes('copy to cache')) && nid !== 'local' && remoteEdges[nid]) {
         flows.push({
           job: j,
-          from: serverPos,
-          to: remotePositions[nid],
+          fromId: 'local',
+          toId: nid,
+          from: remoteEdges[nid].start,
+          to: remoteEdges[nid].end,
           t: pct,
           label: `${baseName(j.file_path)} (${Math.round(j.progress_percent || 0)}%)`,
         });
@@ -256,7 +460,47 @@ export function ActiveJobsGraph({
       }
     }
     return { serverJobs: srv, nodeJobs: byNode, edgeFlows: flows };
-  }, [filteredJobs, remotePositions]);
+  }, [filteredJobs, serverDiskEdge, remoteEdges]);
+
+  const startNodeDrag = (id: string, origPos: Point) => (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
+    if ((e.target as HTMLElement).closest('button')) return;
+    e.stopPropagation();
+    dragRef.current = {
+      kind: 'node',
+      id,
+      startClientX: e.clientX,
+      startClientY: e.clientY,
+      origPos,
+      zoom,
+    };
+  };
+
+  const adjustZoom = (factor: number) => {
+    const vp = viewportRef.current;
+    const cx = vp ? vp.clientWidth / 2 : STAGE_W / 2;
+    const cy = vp ? vp.clientHeight / 2 : STAGE_H / 2;
+    setZoom((prevZoom) => {
+      const nextZoom = Math.max(0.5, Math.min(2.2, +(prevZoom * factor).toFixed(3)));
+      const scaleRatio = nextZoom / prevZoom;
+      setPan((prevPan) => ({
+        x: cx - (cx - prevPan.x) * scaleRatio,
+        y: cy - (cy - prevPan.y) * scaleRatio,
+      }));
+      return nextZoom;
+    });
+  };
+
+  const resetView = () => {
+    setZoom(1);
+    setPan({ x: 0, y: 0 });
+    setCustomPositions({});
+    try {
+      localStorage.removeItem(POSITIONS_STORAGE_KEY);
+    } catch {
+      // ignore
+    }
+  };
 
   const renderJobChip = (job: EnrichedJob) => {
     const ratio = job.compression_ratio;
@@ -297,7 +541,15 @@ export function ActiveJobsGraph({
   };
 
   return (
-    <div className="relative w-full overflow-x-auto p-4">
+    <div
+      ref={viewportRef}
+      onPointerDown={(e) => {
+        if (e.button !== 0) return;
+        if ((e.target as HTMLElement).closest('[data-graph-control],[data-node-id]')) return;
+        dragRef.current = { kind: 'pan', startClientX: e.clientX, startClientY: e.clientY, origPan: pan };
+      }}
+      className="relative h-[540px] w-full cursor-grab overflow-hidden select-none active:cursor-grabbing"
+    >
       <style>{`
         @keyframes squisharrViseLeft {
           0%, 100% { transform: translateX(0px); }
@@ -315,8 +567,54 @@ export function ActiveJobsGraph({
         .vise-jaw-right { animation: squisharrViseRight 1.6s ease-in-out infinite; }
         .vise-file { transform-origin: 18px 9px; animation: squisharrViseFile 1.6s ease-in-out infinite; }
       `}</style>
-      <div className="relative mx-auto min-w-[740px] max-w-[1040px]" style={{ height: '540px' }}>
-        <svg viewBox="0 0 1000 540" className="h-full w-full">
+
+      {/* Zoom & layout controls */}
+      <div
+        data-graph-control="true"
+        className="absolute right-3 top-3 z-20 inline-flex items-center gap-1 rounded-lg border border-neutral-800 bg-neutral-950/90 p-1 text-xs shadow-lg backdrop-blur"
+      >
+        <button
+          type="button"
+          onClick={() => adjustZoom(1 / 1.15)}
+          title="Zoom out"
+          aria-label="Zoom out"
+          className="rounded p-1 text-neutral-400 hover:bg-neutral-800 hover:text-white"
+        >
+          <ZoomOut className="h-3.5 w-3.5" />
+        </button>
+        <span className="min-w-[3rem] text-center font-mono text-[11px] text-neutral-300">
+          {Math.round(zoom * 100)}%
+        </span>
+        <button
+          type="button"
+          onClick={() => adjustZoom(1.15)}
+          title="Zoom in"
+          aria-label="Zoom in"
+          className="rounded p-1 text-neutral-400 hover:bg-neutral-800 hover:text-white"
+        >
+          <ZoomIn className="h-3.5 w-3.5" />
+        </button>
+        <button
+          type="button"
+          onClick={resetView}
+          title="Reset layout & zoom"
+          aria-label="Reset layout"
+          className="rounded p-1 text-neutral-400 hover:bg-neutral-800 hover:text-white"
+        >
+          <RotateCcw className="h-3.5 w-3.5" />
+        </button>
+      </div>
+
+      <div
+        className="relative mx-auto"
+        style={{
+          width: STAGE_W,
+          height: STAGE_H,
+          transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
+          transformOrigin: '0 0',
+        }}
+      >
+        <svg viewBox="0 0 1000 540" className="h-full w-full overflow-visible">
           <defs>
             <style>{`
               @keyframes squisharrDash {
@@ -329,31 +627,29 @@ export function ActiveJobsGraph({
             `}</style>
           </defs>
 
-          {/* Server <-> Library Disk edge */}
+          {/* Server <-> Library Disk edge (clipped to card borders) */}
           <line
-            x1={serverPos.x}
-            y1={serverPos.y}
-            x2={diskPos.x}
-            y2={diskPos.y}
-            stroke={edgeFlows.some((f) => f.to === diskPos) ? '#38bdf8' : '#262626'}
-            strokeWidth={edgeFlows.some((f) => f.to === diskPos) ? 2.5 : 1.75}
-            className={edgeFlows.some((f) => f.to === diskPos) ? 'flow-line' : ''}
+            x1={serverDiskEdge.start.x}
+            y1={serverDiskEdge.start.y}
+            x2={serverDiskEdge.end.x}
+            y2={serverDiskEdge.end.y}
+            stroke={edgeFlows.some((f) => f.toId === 'disk') ? '#38bdf8' : '#262626'}
+            strokeWidth={edgeFlows.some((f) => f.toId === 'disk') ? 2.5 : 1.75}
+            className={edgeFlows.some((f) => f.toId === 'disk') ? 'flow-line' : ''}
           />
 
-          {/* Server <-> Remote Node edges */}
+          {/* Server <-> Remote Node edges (clipped to card borders) */}
           {remoteNodes.map((rn) => {
-            const pos = remotePositions[rn.id];
-            if (!pos) return null;
-            const activeOnEdge = edgeFlows.some(
-              (f) => (f.from.x === pos.x && f.from.y === pos.y) || (f.to.x === pos.x && f.to.y === pos.y),
-            );
+            const seg = remoteEdges[rn.id];
+            if (!seg) return null;
+            const activeOnEdge = edgeFlows.some((f) => f.fromId === rn.id || f.toId === rn.id);
             return (
               <line
                 key={rn.id}
-                x1={serverPos.x}
-                y1={serverPos.y}
-                x2={pos.x}
-                y2={pos.y}
+                x1={seg.start.x}
+                y1={seg.start.y}
+                x2={seg.end.x}
+                y2={seg.end.y}
                 stroke={activeOnEdge ? '#38bdf8' : '#262626'}
                 strokeWidth={activeOnEdge ? 2.5 : 1.75}
                 className={activeOnEdge ? 'flow-line' : ''}
@@ -361,7 +657,7 @@ export function ActiveJobsGraph({
             );
           })}
 
-          {/* Animated transfer dots along edges */}
+          {/* Animated transfer dots along border-clipped edges */}
           {edgeFlows.map((f, idx) => {
             const x = f.from.x + (f.to.x - f.from.x) * f.t;
             const y = f.from.y + (f.to.y - f.from.y) * f.t;
@@ -387,8 +683,11 @@ export function ActiveJobsGraph({
 
         {/* Central Server Node */}
         <div
-          className="absolute -translate-x-1/2 -translate-y-1/2 w-64 rounded-xl border border-neutral-700/90 bg-neutral-950/95 p-3 shadow-xl"
-          style={{ left: `${(serverPos.x / 1000) * 100}%`, top: `${(serverPos.y / 540) * 100}%` }}
+          ref={setNodeRef('local')}
+          data-node-id="local"
+          onPointerDown={startNodeDrag('local', serverPos)}
+          className="absolute -translate-x-1/2 -translate-y-1/2 w-64 cursor-grab rounded-xl border border-neutral-700/90 bg-neutral-950/95 p-3 shadow-xl active:cursor-grabbing"
+          style={{ left: serverPos.x, top: serverPos.y }}
         >
           <div className="mb-2 flex items-center justify-between gap-2">
             <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-white">
@@ -406,16 +705,19 @@ export function ActiveJobsGraph({
 
         {/* Bottom Library Disk Node */}
         <div
-          className="absolute -translate-x-1/2 -translate-y-1/2 w-48 rounded-xl border border-neutral-800 bg-neutral-950/95 px-3 py-2.5 text-center shadow-lg"
-          style={{ left: `${(diskPos.x / 1000) * 100}%`, top: `${(diskPos.y / 540) * 100}%` }}
+          ref={setNodeRef('disk')}
+          data-node-id="disk"
+          onPointerDown={startNodeDrag('disk', diskPos)}
+          className="absolute -translate-x-1/2 -translate-y-1/2 w-48 cursor-grab rounded-xl border border-neutral-800 bg-neutral-950/95 px-3 py-2.5 text-center shadow-lg active:cursor-grabbing"
+          style={{ left: diskPos.x, top: diskPos.y }}
         >
           <div className="flex items-center justify-center gap-1.5 text-xs font-semibold text-neutral-200">
             <HardDrive className="h-4 w-4 text-sky-400" />
             Library Disk
           </div>
           <p className="mt-0.5 text-[10px] text-neutral-500">
-            {edgeFlows.filter((f) => f.to === diskPos).length > 0
-              ? `${edgeFlows.filter((f) => f.to === diskPos).length} moving to library`
+            {edgeFlows.filter((f) => f.toId === 'disk').length > 0
+              ? `${edgeFlows.filter((f) => f.toId === 'disk').length} moving to library`
               : 'Ready'}
           </p>
         </div>
@@ -428,8 +730,11 @@ export function ActiveJobsGraph({
           return (
             <div
               key={rn.id}
-              className="absolute -translate-x-1/2 -translate-y-1/2 w-64 rounded-xl border border-neutral-800 bg-neutral-950/95 p-3 shadow-xl"
-              style={{ left: `${(pos.x / 1000) * 100}%`, top: `${(pos.y / 540) * 100}%` }}
+              ref={setNodeRef(rn.id)}
+              data-node-id={rn.id}
+              onPointerDown={startNodeDrag(rn.id, pos)}
+              className="absolute -translate-x-1/2 -translate-y-1/2 w-64 cursor-grab rounded-xl border border-neutral-800 bg-neutral-950/95 p-3 shadow-xl active:cursor-grabbing"
+              style={{ left: pos.x, top: pos.y }}
             >
               <div className="mb-2 flex items-center justify-between gap-2">
                 <span className="inline-flex min-w-0 items-center gap-1.5 text-xs font-semibold text-white">
