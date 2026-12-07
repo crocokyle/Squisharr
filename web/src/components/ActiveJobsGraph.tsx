@@ -51,7 +51,7 @@ export function ActiveJobsGraph({
     let cancelled = false;
     const load = () => {
       api
-        .listJobs('running', mode, 200)
+        .jobsByTab('active', mode)
         .then((data) => {
           if (!cancelled) setJobs(data);
         })
