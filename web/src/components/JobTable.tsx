@@ -816,6 +816,18 @@ export function JobTable({ tab, mode = 'live', refreshKey = 0, searchQuery = '',
               )}
               <td className={`px-4 ${tab === 'active' ? 'py-1.5 text-xs whitespace-nowrap' : 'py-3'} text-neutral-300`}>
                 {formatBytes(tab === 'complete' ? (job.output_size_bytes ?? job.original_size_bytes) : job.original_size_bytes)}
+                {tab === 'active' && job.compression_ratio && job.compression_ratio > 0 && (
+                  <span
+                    title={`Projected output ~${formatBytes(job.projected_size_bytes ?? 0)} vs ${formatBytes(job.original_size_bytes)}`}
+                    className={`ml-1.5 rounded px-1 py-0.5 font-mono text-[10px] ${
+                      job.compression_ratio <= 1
+                        ? 'bg-emerald-500/15 text-emerald-300'
+                        : 'bg-amber-500/15 text-amber-300'
+                    }`}
+                  >
+                    ~{(job.compression_ratio * 100).toFixed(0)}%
+                  </span>
+                )}
               </td>
               {tab === 'success' && (
                 <td className={`px-4 py-3 ${

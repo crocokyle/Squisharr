@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { RotateCcw, EyeOff, HelpCircle, ArrowUpToLine, Search, X } from 'lucide-react';
+import { RotateCcw, EyeOff, HelpCircle, ArrowUpToLine, Search, X, Network, Table2 } from 'lucide-react';
 import { api, JobStatusCounts, RemoteNode } from '../api';
 import { JobTable } from './JobTable';
+import { ActiveJobsGraph } from './ActiveJobsGraph';
 
 export function ActiveJobsCard({
   mode = 'live',
@@ -14,6 +15,23 @@ export function ActiveJobsCard({
 }) {
   const [nodes, setNodes] = useState<RemoteNode[]>([]);
   const [selectedNode, setSelectedNode] = useState<string>('all');
+  const [viewMode, setViewMode] = useState<'graph' | 'table'>(() => {
+    try {
+      const saved = localStorage.getItem('squisharr_active_view_mode');
+      return saved === 'table' ? 'table' : 'graph';
+    } catch {
+      return 'graph';
+    }
+  });
+
+  const changeViewMode = (next: 'graph' | 'table') => {
+    setViewMode(next);
+    try {
+      localStorage.setItem('squisharr_active_view_mode', next);
+    } catch {
+      // ignore storage errors
+    }
+  };
 
   useEffect(() => {
     if (mode === 'test') return;
@@ -51,6 +69,32 @@ export function ActiveJobsCard({
           <h2 className="text-sm font-semibold uppercase tracking-wider text-neutral-300">
             {mode === 'test' ? 'Active Test Jobs' : 'Active Jobs'}
           </h2>
+          <div className="inline-flex rounded-lg border border-neutral-800 bg-black p-0.5 text-xs">
+            <button
+              type="button"
+              onClick={() => changeViewMode('graph')}
+              className={`inline-flex items-center gap-1 rounded-md px-2 py-1 font-medium transition-colors ${
+                viewMode === 'graph'
+                  ? 'bg-sky-500/20 text-sky-300'
+                  : 'text-neutral-400 hover:text-neutral-200'
+              }`}
+            >
+              <Network className="h-3 w-3" />
+              Graph
+            </button>
+            <button
+              type="button"
+              onClick={() => changeViewMode('table')}
+              className={`inline-flex items-center gap-1 rounded-md px-2 py-1 font-medium transition-colors ${
+                viewMode === 'table'
+                  ? 'bg-sky-500/20 text-sky-300'
+                  : 'text-neutral-400 hover:text-neutral-200'
+              }`}
+            >
+              <Table2 className="h-3 w-3" />
+              Table
+            </button>
+          </div>
         </div>
         <div className="flex justify-center">
           <div className="inline-flex rounded-lg border border-neutral-800 bg-black p-0.5 text-xs">
@@ -81,7 +125,24 @@ export function ActiveJobsCard({
           </span>
         </div>
       </div>
-      <JobTable tab="active" mode={mode} refreshKey={refreshKey} nodeFilter={selectedNode} nodeLabels={nodeLabels} onOpenHistory={onOpenHistory} />
+      {viewMode === 'graph' ? (
+        <ActiveJobsGraph
+          mode={mode}
+          refreshKey={refreshKey}
+          nodeFilter={selectedNode}
+          nodes={nodes}
+          onOpenHistory={onOpenHistory}
+        />
+      ) : (
+        <JobTable
+          tab="active"
+          mode={mode}
+          refreshKey={refreshKey}
+          nodeFilter={selectedNode}
+          nodeLabels={nodeLabels}
+          onOpenHistory={onOpenHistory}
+        />
+      )}
     </div>
   );
 }

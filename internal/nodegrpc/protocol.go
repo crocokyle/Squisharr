@@ -138,9 +138,11 @@ type JobProgressRequest struct {
 	Percent    float64 `json:"percent"`
 	FPS        float64 `json:"fps"`
 	Speed      string  `json:"speed"`
-	OutTimeSec float64 `json:"out_time_sec"`
-	ETASec     float64 `json:"eta_sec"`
-	Stage      string  `json:"stage,omitempty"`
+	OutTimeSec         float64 `json:"out_time_sec"`
+	ETASec             float64 `json:"eta_sec"`
+	CurrentSizeBytes   int64   `json:"current_size_bytes,omitempty"`
+	ProjectedSizeBytes int64   `json:"projected_size_bytes,omitempty"`
+	Stage              string  `json:"stage,omitempty"`
 	Bottleneck string  `json:"bottleneck,omitempty"`
 	LogText    string  `json:"log_text,omitempty"`
 }

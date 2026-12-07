@@ -11,14 +11,16 @@ import (
 
 // Info holds live transcode metrics parsed from FFmpeg stderr.
 type Info struct {
-	Percent    float64 `json:"progress_percent"`
-	FPS        float64 `json:"fps"`
-	Speed      string  `json:"speed"`
-	OutTimeSec  float64 `json:"out_time_sec"`
-	ETASec      float64 `json:"eta_sec"`
-	ExtraETASec float64 `json:"-"`
-	Stage       string  `json:"stage,omitempty"`
-	Bottleneck  string  `json:"bottleneck,omitempty"`
+	Percent            float64 `json:"progress_percent"`
+	FPS                float64 `json:"fps"`
+	Speed              string  `json:"speed"`
+	OutTimeSec         float64 `json:"out_time_sec"`
+	ETASec             float64 `json:"eta_sec"`
+	CurrentSizeBytes   int64   `json:"current_size_bytes,omitempty"`
+	ProjectedSizeBytes int64   `json:"projected_size_bytes,omitempty"`
+	ExtraETASec        float64 `json:"-"`
+	Stage              string  `json:"stage,omitempty"`
+	Bottleneck         string  `json:"bottleneck,omitempty"`
 }
 
 // Tracker stores thread-safe live progress for currently running jobs.
@@ -44,6 +46,12 @@ func (t *Tracker) Set(jobID string, info Info) {
 		}
 		if info.Bottleneck == "" {
 			info.Bottleneck = prev.Bottleneck
+		}
+		if info.CurrentSizeBytes == 0 {
+			info.CurrentSizeBytes = prev.CurrentSizeBytes
+		}
+		if info.ProjectedSizeBytes == 0 {
+			info.ProjectedSizeBytes = prev.ProjectedSizeBytes
 		}
 	}
 	if info.ExtraETASec > 0 && info.ETASec > 0 {
@@ -166,6 +174,7 @@ func (w *stderrWriter) Write(p []byte) (int, error) {
 
 var (
 	reFPS   = regexp.MustCompile(`fps=\s*([0-9.]+)`)
+	reSize  = regexp.MustCompile(`(?:L?size)=\s*([0-9.]+)\s*(KiB|kB|MiB|MB|GiB|GB|B)`)
 	reTime  = regexp.MustCompile(`time=\s*([0-9]+):([0-9]+):([0-9.]+)`)
 	reSpeed = regexp.MustCompile(`speed=\s*([0-9.]+x)`)
 )
@@ -178,6 +187,27 @@ func ParseFFmpegLine(line string, totalDurationSec float64) (Info, bool) {
 	if m := reFPS.FindStringSubmatch(line); len(m) == 2 {
 		if v, err := strconv.ParseFloat(m[1], 64); err == nil {
 			info.FPS = v
+			matched = true
+		}
+	}
+	if m := reSize.FindStringSubmatch(line); len(m) == 3 {
+		if v, err := strconv.ParseFloat(m[1], 64); err == nil && v >= 0 {
+			mult := 1.0
+			switch m[2] {
+			case "KiB":
+				mult = 1024
+			case "kB":
+				mult = 1000
+			case "MiB":
+				mult = 1024 * 1024
+			case "MB":
+				mult = 1000 * 1000
+			case "GiB":
+				mult = 1024 * 1024 * 1024
+			case "GB":
+				mult = 1000 * 1000 * 1000
+			}
+			info.CurrentSizeBytes = int64(v * mult)
 			matched = true
 		}
 	}
@@ -206,6 +236,9 @@ func ParseFFmpegLine(line string, totalDurationSec float64) (Info, bool) {
 				info.ETASec = (totalDurationSec - info.OutTimeSec) / spd
 			}
 		}
+	}
+	if info.CurrentSizeBytes > 0 && info.OutTimeSec > 1.0 && totalDurationSec > 0 && info.Percent >= 2.0 {
+		info.ProjectedSizeBytes = int64(float64(info.CurrentSizeBytes) / info.OutTimeSec * totalDurationSec)
 	}
 	return info, matched
 }

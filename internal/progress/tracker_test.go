@@ -20,6 +20,12 @@ func TestParseFFmpegLine(t *testing.T) {
 	if info.ETASec <= 0 {
 		t.Fatalf("expected positive ETASec, got %v", info.ETASec)
 	}
+	if info.CurrentSizeBytes != 1024000 {
+		t.Fatalf("expected CurrentSizeBytes 1024000, got %d", info.CurrentSizeBytes)
+	}
+	if info.ProjectedSizeBytes != 2048000 {
+		t.Fatalf("expected ProjectedSizeBytes 2048000, got %d", info.ProjectedSizeBytes)
+	}
 }
 
 func TestTrackerBottleneckClearedOutsideTranscoding(t *testing.T) {

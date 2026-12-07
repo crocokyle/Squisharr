@@ -1150,6 +1150,11 @@ func (s *Server) applyLiveProgress(jobs []db.EnrichedJob) {
 			jobs[i].FPS = info.FPS
 			jobs[i].Speed = info.Speed
 			jobs[i].ETASec = info.ETASec
+			jobs[i].CurrentSizeBytes = info.CurrentSizeBytes
+			jobs[i].ProjectedSizeBytes = info.ProjectedSizeBytes
+			if jobs[i].OriginalSizeBytes > 0 && info.ProjectedSizeBytes > 0 {
+				jobs[i].CompressionRatio = float64(info.ProjectedSizeBytes) / float64(jobs[i].OriginalSizeBytes)
+			}
 			jobs[i].Stage = info.Stage
 			jobs[i].Bottleneck = info.Bottleneck
 			if isServerDeliveryStage(info.Stage) {

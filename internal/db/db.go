@@ -1148,8 +1148,11 @@ type EnrichedJob struct {
 	ProgressPercent float64 `json:"progress_percent"`
 	FPS             float64 `json:"fps"`
 	Speed           string  `json:"speed,omitempty"`
-	ETASec          float64 `json:"eta_sec"`
-	Stage           string  `json:"stage,omitempty"`
+	ETASec             float64 `json:"eta_sec"`
+	CurrentSizeBytes   int64   `json:"current_size_bytes,omitempty"`
+	ProjectedSizeBytes int64   `json:"projected_size_bytes,omitempty"`
+	CompressionRatio   float64 `json:"compression_ratio,omitempty"`
+	Stage              string  `json:"stage,omitempty"`
 	Bottleneck      string  `json:"bottleneck,omitempty"`
 	VideoCodec      string  `json:"video_codec,omitempty"`
 	Resolution      string  `json:"resolution,omitempty"`

@@ -43,6 +43,9 @@ export interface EnrichedJob extends Job {
   fps?: number;
   speed?: string;
   eta_sec?: number;
+  current_size_bytes?: number;
+  projected_size_bytes?: number;
+  compression_ratio?: number;
   stage?: string;
   bottleneck?: 'gpu' | 'cpu' | 'io' | '';
   video_codec?: string;

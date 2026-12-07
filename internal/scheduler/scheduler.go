@@ -209,9 +209,11 @@ func (s *Scheduler) ReportRemoteProgress(_ context.Context, req *nodegrpc.JobPro
 			Percent:    req.Percent,
 			FPS:        req.FPS,
 			Speed:      req.Speed,
-			OutTimeSec: req.OutTimeSec,
-			ETASec:     req.ETASec,
-			Stage:      req.Stage,
+			OutTimeSec:         req.OutTimeSec,
+			ETASec:             req.ETASec,
+			CurrentSizeBytes:   req.CurrentSizeBytes,
+			ProjectedSizeBytes: req.ProjectedSizeBytes,
+			Stage:              req.Stage,
 			Bottleneck: bottleneck,
 		})
 	}
