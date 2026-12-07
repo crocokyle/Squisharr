@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { ReactNode, useEffect, useState } from 'react';
 import {
   ResponsiveContainer,
   LineChart,
@@ -12,6 +12,7 @@ import { Cpu, HardDrive, Zap, Minus, Plus, Clock, Database, CheckCircle2, Server
 import { api, DashboardStats, formatBytes, formatDurationSec, NodeUtilizationResponse, RemoteNode, WorkerCounts } from '../api';
 import { RunPauseControl } from './RunPauseControl';
 import { NodeSettingsModal } from './NodeSettingsModal';
+import { DashboardGrid, DashboardWidgetDef } from './DashboardGrid';
 
 const UTIL_METRICS = [
   { suffix: 'cpu', label: 'CPU', color: '#f59e0b' },
@@ -24,11 +25,24 @@ const UTIL_METRICS = [
 interface DashboardProps {
   mode?: 'live' | 'test';
   refreshKey?: number;
+  editLayout?: boolean;
+  onDoneEditLayout?: () => void;
   onStats?: (stats: DashboardStats) => void;
   onNodesChange?: (nodes: RemoteNode[]) => void;
+  activeJobsNode?: ReactNode;
+  jobTabsNode?: ReactNode;
 }
 
-export function Dashboard({ mode = 'live', refreshKey = 0, onStats, onNodesChange }: DashboardProps) {
+export function Dashboard({
+  mode = 'live',
+  refreshKey = 0,
+  editLayout = false,
+  onDoneEditLayout,
+  onStats,
+  onNodesChange,
+  activeJobsNode,
+  jobTabsNode,
+}: DashboardProps) {
   const [granularity, setGranularity] = useState<'minute' | '10m' | 'hourly' | 'daily' | 'weekly'>('minute');
   const [showSavedGB, setShowSavedGB] = useState(true);
   const [stats, setStats] = useState<DashboardStats | null>(null);
@@ -98,140 +112,140 @@ export function Dashboard({ mode = 'live', refreshKey = 0, onStats, onNodesChang
     return formatBytes(bytes);
   };
 
-  return (
-    <div className="space-y-6">
-      <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-        <div className="rounded-xl border border-neutral-800/80 bg-neutral-950 p-4">
-          <div className="flex items-center gap-2 text-xs font-medium uppercase text-neutral-400">
-            <Clock className="h-4 w-4 text-sky-400" /> Global Queue ETA
-          </div>
-          <div className="mt-2 text-2xl font-bold text-white">
-            {stats ? formatDurationSec(stats.estimated_eta_sec) : '—'}
-          </div>
-          <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-neutral-500">
-            <span>{totalQueued} queued files</span>
-            {stats?.queue_buckets.map((b) => (
-              <span key={b.worker_type} className="uppercase">
-                {b.worker_type}: {b.queued_count} ({formatBytes(b.queued_bytes)})
-              </span>
-            ))}
-          </div>
-        </div>
-
-        <div className="rounded-xl border border-neutral-800/80 bg-neutral-950 p-4">
-          <div className="flex items-center gap-2 text-xs font-medium uppercase text-neutral-400">
-            <Database className="h-4 w-4 text-emerald-400" /> Total Space Saved
-          </div>
-          <div className={`mt-2 text-2xl font-bold ${
-            stats && stats.total_saved_bytes < 0 ? 'text-amber-400' : 'text-emerald-400'
-          }`}>
-            {stats ? formatSignedBytes(stats.total_saved_bytes) : '—'}
-          </div>
-          <div className="mt-1 text-xs text-neutral-500">
-            {stats?.total_completed_count ?? 0} completed transcodes
-          </div>
-        </div>
-
-        {(() => {
-          const libDone = stats?.library_completed_count ?? 0;
-          const libTotal = stats?.library_total_count ?? 0;
-          const libPct = libTotal > 0 ? Math.min(100, (libDone / libTotal) * 100) : 0;
-          return (
-            <div className="rounded-xl border border-neutral-800/80 bg-neutral-950 p-4">
-              <div className="flex items-center gap-2 text-xs font-medium uppercase text-neutral-400">
-                <CheckCircle2 className="h-4 w-4 text-sky-400" /> Media Conversion Progress
-              </div>
-              <div className="mt-2 flex items-baseline justify-between gap-2">
-                <span className="text-2xl font-bold text-white">
-                  {stats ? `${libPct.toFixed(1)}%` : '—'}
-                </span>
-                <span className="font-mono text-xs text-neutral-400">
-                  {libDone}/{libTotal} files
-                </span>
-              </div>
-              <div className="mt-2 h-2 w-full overflow-hidden rounded-full bg-neutral-800">
-                <div
-                  className="h-full rounded-full bg-sky-500 transition-all duration-300"
-                  style={{ width: `${libPct}%` }}
-                />
-              </div>
-            </div>
-          );
-        })()}
-
-        {(() => {
-          const drives = stats?.library_disk_space ?? [];
-          return (
-            <div className="rounded-xl border border-neutral-800/80 bg-neutral-950 p-4">
-              <div className="flex items-center gap-2 text-xs font-medium uppercase text-neutral-400">
-                <HardDrive className="h-4 w-4 text-sky-400" /> Library Drive Space
-              </div>
-              {!stats ? (
-                <div className="mt-2 text-2xl font-bold text-white">—</div>
-              ) : drives.length === 0 ? (
-                <>
-                  <div className="mt-2 text-2xl font-bold text-white">—</div>
-                  <div className="mt-1 text-xs text-neutral-500">
-                    {mode === 'test' ? 'Unavailable in test mode' : 'No libraries configured'}
-                  </div>
-                </>
-              ) : (
-                <div className="mt-2.5 max-h-24 space-y-2 overflow-y-auto pr-1">
-                  {drives.map((d) => {
-                    if (d.error || !d.total_bytes) {
-                      return (
-                        <div key={d.library_id} title={d.error || d.path} className="space-y-1">
-                          <div className="flex items-center justify-between gap-2 text-xs">
-                            <span className="truncate font-medium text-neutral-200">{d.name}</span>
-                            <span className="shrink-0 font-mono text-[11px] text-rose-400">Unavailable</span>
-                          </div>
-                          <div className="h-1.5 w-full overflow-hidden rounded-full bg-neutral-800" />
-                        </div>
-                      );
-                    }
-                    const freePct = Math.max(0, Math.min(100, (d.free_bytes / d.total_bytes) * 100));
-                    const barColor =
-                      freePct < 10 ? 'bg-rose-500' : freePct < 20 ? 'bg-amber-500' : 'bg-emerald-500';
-                    const textColor =
-                      freePct < 10 ? 'text-rose-400' : freePct < 20 ? 'text-amber-400' : 'text-emerald-400';
-                    return (
-                      <div
-                        key={d.library_id}
-                        title={`${d.name} (${d.path}): ${formatBytes(d.free_bytes)} free of ${formatBytes(d.total_bytes)} (${freePct.toFixed(1)}% free)`}
-                        className="space-y-1"
-                      >
-                        <div className="flex items-baseline justify-between gap-2 text-xs">
-                          <span className="truncate font-medium text-neutral-200">{d.name}</span>
-                          <span className="shrink-0 font-mono text-[11px]">
-                            <span className={textColor}>{formatBytes(d.free_bytes)} free</span>
-                            <span className="text-neutral-500"> / {formatBytes(d.total_bytes)}</span>
-                          </span>
-                        </div>
-                        <div
-                          className="h-1.5 w-full overflow-hidden rounded-full bg-neutral-800"
-                          role="progressbar"
-                          aria-label={`${d.name} free drive space`}
-                          aria-valuenow={Math.round(freePct)}
-                          aria-valuemin={0}
-                          aria-valuemax={100}
-                        >
-                          <div
-                            className={`h-full rounded-full transition-all duration-300 ${barColor}`}
-                            style={{ width: `${freePct}%` }}
-                          />
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-          );
-        })()}
+  const kpiEtaCard = (
+    <div className="h-full rounded-xl border border-neutral-800/80 bg-neutral-950 p-4">
+      <div className="flex items-center gap-2 text-xs font-medium uppercase text-neutral-400">
+        <Clock className="h-4 w-4 text-sky-400" /> Global Queue ETA
       </div>
+      <div className="mt-2 text-2xl font-bold text-white">
+        {stats ? formatDurationSec(stats.estimated_eta_sec) : '—'}
+      </div>
+      <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-neutral-500">
+        <span>{totalQueued} queued files</span>
+        {stats?.queue_buckets.map((b) => (
+          <span key={b.worker_type} className="uppercase">
+            {b.worker_type}: {b.queued_count} ({formatBytes(b.queued_bytes)})
+          </span>
+        ))}
+      </div>
+    </div>
+  );
 
-      {mode === 'live' && (
-        <div className="rounded-xl border border-neutral-800/80 bg-neutral-950 overflow-hidden">
+  const kpiSavedCard = (
+    <div className="h-full rounded-xl border border-neutral-800/80 bg-neutral-950 p-4">
+      <div className="flex items-center gap-2 text-xs font-medium uppercase text-neutral-400">
+        <Database className="h-4 w-4 text-emerald-400" /> Total Space Saved
+      </div>
+      <div className={`mt-2 text-2xl font-bold ${
+        stats && stats.total_saved_bytes < 0 ? 'text-amber-400' : 'text-emerald-400'
+      }`}>
+        {stats ? formatSignedBytes(stats.total_saved_bytes) : '—'}
+      </div>
+      <div className="mt-1 text-xs text-neutral-500">
+        {stats?.total_completed_count ?? 0} completed transcodes
+      </div>
+    </div>
+  );
+
+  const kpiProgressCard = (() => {
+    const libDone = stats?.library_completed_count ?? 0;
+    const libTotal = stats?.library_total_count ?? 0;
+    const libPct = libTotal > 0 ? Math.min(100, (libDone / libTotal) * 100) : 0;
+    return (
+      <div className="h-full rounded-xl border border-neutral-800/80 bg-neutral-950 p-4">
+        <div className="flex items-center gap-2 text-xs font-medium uppercase text-neutral-400">
+          <CheckCircle2 className="h-4 w-4 text-sky-400" /> Media Conversion Progress
+        </div>
+        <div className="mt-2 flex items-baseline justify-between gap-2">
+          <span className="text-2xl font-bold text-white">
+            {stats ? `${libPct.toFixed(1)}%` : '—'}
+          </span>
+          <span className="font-mono text-xs text-neutral-400">
+            {libDone}/{libTotal} files
+          </span>
+        </div>
+        <div className="mt-2 h-2 w-full overflow-hidden rounded-full bg-neutral-800">
+          <div
+            className="h-full rounded-full bg-sky-500 transition-all duration-300"
+            style={{ width: `${libPct}%` }}
+          />
+        </div>
+      </div>
+    );
+  })();
+
+  const kpiDiskCard = (() => {
+    const drives = stats?.library_disk_space ?? [];
+    return (
+      <div className="h-full rounded-xl border border-neutral-800/80 bg-neutral-950 p-4">
+        <div className="flex items-center gap-2 text-xs font-medium uppercase text-neutral-400">
+          <HardDrive className="h-4 w-4 text-sky-400" /> Library Drive Space
+        </div>
+        {!stats ? (
+          <div className="mt-2 text-2xl font-bold text-white">—</div>
+        ) : drives.length === 0 ? (
+          <>
+            <div className="mt-2 text-2xl font-bold text-white">—</div>
+            <div className="mt-1 text-xs text-neutral-500">
+              {mode === 'test' ? 'Unavailable in test mode' : 'No libraries configured'}
+            </div>
+          </>
+        ) : (
+          <div className="mt-2.5 max-h-24 space-y-2 overflow-y-auto pr-1">
+            {drives.map((d) => {
+              if (d.error || !d.total_bytes) {
+                return (
+                  <div key={d.library_id} title={d.error || d.path} className="space-y-1">
+                    <div className="flex items-center justify-between gap-2 text-xs">
+                      <span className="truncate font-medium text-neutral-200">{d.name}</span>
+                      <span className="shrink-0 font-mono text-[11px] text-rose-400">Unavailable</span>
+                    </div>
+                    <div className="h-1.5 w-full overflow-hidden rounded-full bg-neutral-800" />
+                  </div>
+                );
+              }
+              const freePct = Math.max(0, Math.min(100, (d.free_bytes / d.total_bytes) * 100));
+              const barColor =
+                freePct < 10 ? 'bg-rose-500' : freePct < 20 ? 'bg-amber-500' : 'bg-emerald-500';
+              const textColor =
+                freePct < 10 ? 'text-rose-400' : freePct < 20 ? 'text-amber-400' : 'text-emerald-400';
+              return (
+                <div
+                  key={d.library_id}
+                  title={`${d.name} (${d.path}): ${formatBytes(d.free_bytes)} free of ${formatBytes(d.total_bytes)} (${freePct.toFixed(1)}% free)`}
+                  className="space-y-1"
+                >
+                  <div className="flex items-baseline justify-between gap-2 text-xs">
+                    <span className="truncate font-medium text-neutral-200">{d.name}</span>
+                    <span className="shrink-0 font-mono text-[11px]">
+                      <span className={textColor}>{formatBytes(d.free_bytes)} free</span>
+                      <span className="text-neutral-500"> / {formatBytes(d.total_bytes)}</span>
+                    </span>
+                  </div>
+                  <div
+                    className="h-1.5 w-full overflow-hidden rounded-full bg-neutral-800"
+                    role="progressbar"
+                    aria-label={`${d.name} free drive space`}
+                    aria-valuenow={Math.round(freePct)}
+                    aria-valuemin={0}
+                    aria-valuemax={100}
+                  >
+                    <div
+                      className={`h-full rounded-full transition-all duration-300 ${barColor}`}
+                      style={{ width: `${freePct}%` }}
+                    />
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+    );
+  })();
+
+  const nodesWorkersCard = mode === 'live' && (
+    <div className="rounded-xl border border-neutral-800/80 bg-neutral-950 overflow-hidden">
           <div className="flex items-center justify-between border-b border-neutral-800/80 px-5 py-3">
             <div className="flex items-center gap-2">
               <Server className="h-4 w-4 text-sky-400" />
@@ -353,51 +367,42 @@ export function Dashboard({ mode = 'live', refreshKey = 0, onStats, onNodesChang
             ))}
           </div>
         </div>
-      )}
+  );
 
-      <NodeSettingsModal
-        node={editingNode}
-        intelligentQueuing={intelligentQueuing}
-        onClose={() => setEditingNode(null)}
-        onSaved={(updated) => setNodes((prev) => prev.map((n) => (n.node_id === updated.node_id ? updated : n)))}
-        onDeleted={(nodeId) => setNodes((prev) => prev.filter((n) => n.node_id !== nodeId))}
-        onUpdateQueued={(nodeId) => setNodes((prev) => prev.map((n) => (n.node_id === nodeId ? { ...n, update_pending: true } : n)))}
-      />
+  const libraryProgressCard = mode === 'live' && (stats?.library_progress?.length ?? 0) > 0 && (
+    <div className="rounded-xl border border-neutral-800/80 bg-neutral-950 p-4">
+      <div className="mb-3 text-xs font-semibold uppercase tracking-wider text-neutral-400">
+        Library Progress
+      </div>
+      <div className="space-y-2.5">
+        {stats?.library_progress?.map((lib) => {
+          const pct = lib.total > 0 ? Math.min(100, (lib.completed / lib.total) * 100) : 0;
+          return (
+            <div key={lib.library_id} className="flex items-center gap-3">
+              <span className="w-36 shrink-0 truncate text-xs font-medium text-neutral-200" title={lib.name}>
+                {lib.name}
+              </span>
+              <div className="h-2 flex-1 overflow-hidden rounded-full bg-neutral-800">
+                <div
+                  className="h-full rounded-full bg-sky-500 transition-all duration-300"
+                  style={{ width: `${pct}%` }}
+                />
+              </div>
+              <span className="w-12 shrink-0 text-right font-mono text-xs font-semibold text-white">
+                {pct.toFixed(1)}%
+              </span>
+              <span className="w-28 shrink-0 text-right font-mono text-xs text-neutral-400">
+                {lib.completed}/{lib.total} files
+              </span>
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
 
-      {mode === 'live' && (stats?.library_progress?.length ?? 0) > 0 && (
-        <div className="rounded-xl border border-neutral-800/80 bg-neutral-950 p-4">
-          <div className="mb-3 text-xs font-semibold uppercase tracking-wider text-neutral-400">
-            Library Progress
-          </div>
-          <div className="space-y-2.5">
-            {stats?.library_progress?.map((lib) => {
-              const pct = lib.total > 0 ? Math.min(100, (lib.completed / lib.total) * 100) : 0;
-              return (
-                <div key={lib.library_id} className="flex items-center gap-3">
-                  <span className="w-36 shrink-0 truncate text-xs font-medium text-neutral-200" title={lib.name}>
-                    {lib.name}
-                  </span>
-                  <div className="h-2 flex-1 overflow-hidden rounded-full bg-neutral-800">
-                    <div
-                      className="h-full rounded-full bg-sky-500 transition-all duration-300"
-                      style={{ width: `${pct}%` }}
-                    />
-                  </div>
-                  <span className="w-12 shrink-0 text-right font-mono text-xs font-semibold text-white">
-                    {pct.toFixed(1)}%
-                  </span>
-                  <span className="w-28 shrink-0 text-right font-mono text-xs text-neutral-400">
-                    {lib.completed}/{lib.total} files
-                  </span>
-                </div>
-              );
-            })}
-          </div>
-        </div>
-      )}
-
-      <div className={mode === 'live' ? 'grid gap-4 lg:grid-cols-2' : ''}>
-        <div className="flex h-full flex-col rounded-xl border border-neutral-800/80 bg-neutral-950 p-5">
+  const jobHistoryCard = (
+    <div className="flex h-full flex-col rounded-xl border border-neutral-800/80 bg-neutral-950 p-5">
           <div className="mb-4 flex flex-wrap items-start justify-between gap-3">
             <div>
               <h2 className="text-base font-semibold text-white">Job History</h2>
@@ -505,55 +510,99 @@ export function Dashboard({ mode = 'live', refreshKey = 0, onStats, onNodesChang
               ))}
             </div>
           </div>
-        </div>
-
-        {mode === 'live' && (
-          <div className={`grid gap-3 ${util.nodes.length >= 2 ? 'grid-cols-2' : 'grid-cols-1'}`}>
-            {util.nodes.map((n) => {
-              const chartHeight = util.nodes.length >= 3 ? 'h-28' : 'h-64';
-              return (
-                <div key={n.node_id} className="rounded-xl border border-neutral-800/80 bg-neutral-950 p-4">
-                  <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-                    <h2 className="text-sm font-semibold text-white truncate">{n.label}</h2>
-                    <div className="flex flex-wrap items-center gap-2.5 text-[11px]">
-                      {UTIL_METRICS.map((m) => (
-                        <span key={m.suffix} className="inline-flex items-center gap-1 text-neutral-300">
-                          <span className="h-2 w-2 rounded-full" style={{ backgroundColor: m.color }} />
-                          {m.label}
-                        </span>
-                      ))}
-                    </div>
-                  </div>
-                  <div className={`${chartHeight} w-full`}>
-                    <ResponsiveContainer width="100%" height="100%">
-                      <LineChart data={util.series}>
-                        <CartesianGrid strokeDasharray="3 3" stroke="#171717" />
-                        <XAxis dataKey="bucket" stroke="#737373" fontSize={11} />
-                        <YAxis domain={[0, 100]} stroke="#737373" fontSize={11} unit="%" width={38} />
-                        <Tooltip
-                          contentStyle={{ backgroundColor: '#000000', borderColor: '#262626', fontSize: '12px' }}
-                        />
-                        {UTIL_METRICS.map((m) => (
-                          <Line
-                            key={`${n.node_id}_${m.suffix}`}
-                            type="monotone"
-                            dataKey={`${n.node_id}_${m.suffix}`}
-                            name={`${m.label} %`}
-                            stroke={m.color}
-                            strokeWidth={2}
-                            dot={false}
-                            isAnimationActive={false}
-                          />
-                        ))}
-                      </LineChart>
-                    </ResponsiveContainer>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        )}
-      </div>
     </div>
+  );
+
+  const nodeUtilCard = mode === 'live' && (
+    <div className={`grid gap-3 ${util.nodes.length >= 2 ? 'grid-cols-2' : 'grid-cols-1'}`}>
+      {util.nodes.map((n) => {
+        const chartHeight = util.nodes.length >= 3 ? 'h-28' : 'h-64';
+        return (
+          <div key={n.node_id} className="rounded-xl border border-neutral-800/80 bg-neutral-950 p-4">
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+              <h2 className="text-sm font-semibold text-white truncate">{n.label}</h2>
+              <div className="flex flex-wrap items-center gap-2.5 text-[11px]">
+                {UTIL_METRICS.map((m) => (
+                  <span key={m.suffix} className="inline-flex items-center gap-1 text-neutral-300">
+                    <span className="h-2 w-2 rounded-full" style={{ backgroundColor: m.color }} />
+                    {m.label}
+                  </span>
+                ))}
+              </div>
+            </div>
+            <div className={`${chartHeight} w-full`}>
+              <ResponsiveContainer width="100%" height="100%">
+                <LineChart data={util.series}>
+                  <CartesianGrid strokeDasharray="3 3" stroke="#171717" />
+                  <XAxis dataKey="bucket" stroke="#737373" fontSize={11} />
+                  <YAxis domain={[0, 100]} stroke="#737373" fontSize={11} unit="%" width={38} />
+                  <Tooltip
+                    contentStyle={{ backgroundColor: '#000000', borderColor: '#262626', fontSize: '12px' }}
+                  />
+                  {UTIL_METRICS.map((m) => (
+                    <Line
+                      key={`${n.node_id}_${m.suffix}`}
+                      type="monotone"
+                      dataKey={`${n.node_id}_${m.suffix}`}
+                      name={`${m.label} %`}
+                      stroke={m.color}
+                      strokeWidth={2}
+                      dot={false}
+                      isAnimationActive={false}
+                    />
+                  ))}
+                </LineChart>
+              </ResponsiveContainer>
+            </div>
+          </div>
+        );
+      })}
+    </div>
+  );
+
+  const modalEl = (
+    <NodeSettingsModal
+      node={editingNode}
+      intelligentQueuing={intelligentQueuing}
+      onClose={() => setEditingNode(null)}
+      onSaved={(updated) => setNodes((prev) => prev.map((n) => (n.node_id === updated.node_id ? updated : n)))}
+      onDeleted={(nodeId) => setNodes((prev) => prev.filter((n) => n.node_id !== nodeId))}
+      onUpdateQueued={(nodeId) => setNodes((prev) => prev.map((n) => (n.node_id === nodeId ? { ...n, update_pending: true } : n)))}
+    />
+  );
+
+  if (mode === 'test') {
+    return (
+      <div className="space-y-6">
+        <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+          {kpiEtaCard}
+          {kpiSavedCard}
+          {kpiProgressCard}
+          {kpiDiskCard}
+        </div>
+        {jobHistoryCard}
+        {modalEl}
+      </div>
+    );
+  }
+
+  const widgets: DashboardWidgetDef[] = [
+    { id: 'kpi-eta', label: 'Global Queue ETA', defaultColSpan: 3, node: kpiEtaCard },
+    { id: 'kpi-saved', label: 'Total Space Saved', defaultColSpan: 3, node: kpiSavedCard },
+    { id: 'kpi-progress', label: 'Media Conversion Progress', defaultColSpan: 3, node: kpiProgressCard },
+    { id: 'kpi-disk', label: 'Library Drive Space', defaultColSpan: 3, node: kpiDiskCard },
+    ...(nodesWorkersCard ? [{ id: 'nodes-workers', label: 'Nodes & Workers', defaultColSpan: 12, node: nodesWorkersCard }] : []),
+    ...(libraryProgressCard ? [{ id: 'library-progress', label: 'Library Progress', defaultColSpan: 12, node: libraryProgressCard }] : []),
+    { id: 'job-history', label: 'Job History', defaultColSpan: 6, node: jobHistoryCard },
+    ...(nodeUtilCard ? [{ id: 'node-util', label: 'Node Resource Utilization', defaultColSpan: 6, node: nodeUtilCard }] : []),
+    ...(activeJobsNode ? [{ id: 'active-jobs', label: 'Active Jobs', defaultColSpan: 12, node: activeJobsNode }] : []),
+    ...(jobTabsNode ? [{ id: 'job-tabs', label: 'Queue / Failures / Complete', defaultColSpan: 12, node: jobTabsNode }] : []),
+  ];
+
+  return (
+    <>
+      <DashboardGrid widgets={widgets} editMode={editLayout} onDoneEdit={onDoneEditLayout} />
+      {modalEl}
+    </>
   );
 }

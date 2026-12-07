@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Activity, LogOut, Lock, FlaskConical, Settings, Loader2, CheckCircle2, AlertCircle, X, ArrowUpCircle } from 'lucide-react';
+import { Activity, LogOut, Lock, FlaskConical, Settings, Pencil, Loader2, CheckCircle2, AlertCircle, X, ArrowUpCircle } from 'lucide-react';
 import { api, AuthStatus, JobStatusCounts, ScanStatus } from './api';
 import { Dashboard } from './components/Dashboard';
 import { ActiveJobsCard, JobTabsCard } from './components/JobsView';
@@ -56,6 +56,7 @@ export default function App() {
   const [appVersion, setAppVersion] = useState<string>('');
   const [latestVersion, setLatestVersion] = useState<string>('');
   const [updateAvailable, setUpdateAvailable] = useState(false);
+  const [editDashboardLayout, setEditDashboardLayout] = useState(false);
 
   const navigate = (next: NavTab, nextSection?: SettingsSection) => {
     const sec = nextSection ?? settingsSection;
@@ -312,6 +313,21 @@ export default function App() {
                 {label}
               </a>
             ))}
+            {tab === 'dashboard' && (
+              <button
+                type="button"
+                onClick={() => setEditDashboardLayout((v) => !v)}
+                title={editDashboardLayout ? 'Done editing layout' : 'Edit dashboard layout'}
+                aria-label={editDashboardLayout ? 'Done editing layout' : 'Edit dashboard layout'}
+                className={`ml-1 inline-flex items-center justify-center rounded-lg p-2 transition-colors ${
+                  editDashboardLayout
+                    ? 'bg-sky-500/20 text-sky-300'
+                    : 'text-neutral-400 hover:bg-neutral-900 hover:text-neutral-200'
+                }`}
+              >
+                <Pencil className="h-4 w-4" />
+              </button>
+            )}
             <a
               href={pathForTab('settings', settingsSection)}
               title="Settings"
@@ -342,15 +358,15 @@ export default function App() {
 
       <main className="mx-auto max-w-7xl px-6 py-6">
         {tab === 'dashboard' && (
-          <div className="space-y-6">
-            <Dashboard
-              refreshKey={nodesRefreshKey}
-              onStats={(s) => { if (s.job_counts) setLiveJobCounts(s.job_counts); }}
-              onNodesChange={(list) => setWorkersPaused(!list.some((n) => n.online && !n.paused))}
-            />
-            <ActiveJobsCard onOpenHistory={(id, path) => openHistory(id, path, 'live')} />
-            <JobTabsCard counts={liveJobCounts} onOpenHistory={(id, path) => openHistory(id, path, 'live')} />
-          </div>
+          <Dashboard
+            refreshKey={nodesRefreshKey}
+            editLayout={editDashboardLayout}
+            onDoneEditLayout={() => setEditDashboardLayout(false)}
+            onStats={(s) => { if (s.job_counts) setLiveJobCounts(s.job_counts); }}
+            onNodesChange={(list) => setWorkersPaused(!list.some((n) => n.online && !n.paused))}
+            activeJobsNode={<ActiveJobsCard onOpenHistory={(id, path) => openHistory(id, path, 'live')} />}
+            jobTabsNode={<JobTabsCard counts={liveJobCounts} onOpenHistory={(id, path) => openHistory(id, path, 'live')} />}
+          />
         )}
         {tab === 'test' && <TestMode onOpenHistory={(id, path) => openHistory(id, path, 'test')} />}
         {tab === 'settings' && (
