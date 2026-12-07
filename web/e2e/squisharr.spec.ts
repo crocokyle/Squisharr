@@ -248,6 +248,10 @@ test.describe('Squisharr Web UI', () => {
     await expect(page.getByRole('button', { name: 'Stop Test' })).toBeVisible({ timeout: 10_000 });
 
     const activeCard = page.locator('.rounded-xl', { has: page.getByRole('heading', { name: 'Active Test Jobs' }) }).first();
+    await expect(activeCard.getByRole('button', { name: 'Graph' })).toBeVisible();
+    await expect(activeCard.getByRole('button', { name: 'Table' })).toBeVisible();
+    await activeCard.getByRole('button', { name: 'Table' }).click();
+
     await expect(activeCard.getByText('GPU', { exact: true })).toBeVisible();
     await expect(activeCard.getByText('CPU', { exact: true })).toBeVisible();
     await expect(activeCard.getByText('I/O', { exact: true })).toBeVisible();
