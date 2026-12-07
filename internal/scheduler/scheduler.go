@@ -1901,6 +1901,9 @@ func (s *Scheduler) ClaimRemoteJob(_ context.Context, req *nodegrpc.ClaimJobRequ
 		}
 		cmdStr := "ffmpeg " + strings.Join(compiled.Args, " ")
 		_ = s.store.UpdateJobExecutionDetails(job.ID, origSize, taskDiffJSON, cmdStr)
+		if s.Tracker != nil {
+			s.Tracker.SetStage(job.ID, "Starting on node")
+		}
 		return &nodegrpc.ClaimJobResponse{
 			HasJob:         true,
 			JobID:          job.ID,

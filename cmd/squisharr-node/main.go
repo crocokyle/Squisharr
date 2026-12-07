@@ -590,6 +590,34 @@ func runRemoteJob(jobCtx, rootCtx context.Context, jobCancel context.CancelFunc,
 	}
 	progDone := make(chan struct{})
 	go func() {
+		reportTick := func() {
+			info, _ := tracker.Get(job.JobID)
+			bn := ""
+			if cmd.Process != nil {
+				procCPU, inIOWait := procSampler.Sample(cmd.Process.Pid)
+				bn = bnTracker.Update("Transcoding", procCPU, inIOWait, metrics.SampleGPU())
+			}
+			var resp nodegrpc.JobProgressResponse
+			pCtx, pCancel := context.WithTimeout(rootCtx, 5*time.Second)
+			err := conn.Invoke(pCtx, "/"+nodegrpc.ServiceName+"/ReportJobProgress", &nodegrpc.JobProgressRequest{
+				JobID:      job.JobID,
+				NodeID:     nodeID,
+				Percent:    info.Percent,
+				FPS:        info.FPS,
+				Speed:      info.Speed,
+				OutTimeSec: info.OutTimeSec,
+				ETASec:     info.ETASec,
+				Stage:      "Transcoding",
+				Bottleneck: bn,
+				LogText:    logBuf.String() + "\n--- FFMPEG STDERR (LIVE) ---\n" + stderr.String(),
+			}, &resp)
+			pCancel()
+			if err == nil && resp.Cancelled {
+				log.Printf("Job %s cancelled by server; terminating ffmpeg", job.JobID)
+				jobCancel()
+			}
+		}
+		reportTick()
 		t := time.NewTicker(1 * time.Second)
 		defer t.Stop()
 		for {
@@ -599,28 +627,7 @@ func runRemoteJob(jobCtx, rootCtx context.Context, jobCancel context.CancelFunc,
 			case <-ctx.Done():
 				return
 			case <-t.C:
-				info, _ := tracker.Get(job.JobID)
-				bn := ""
-				if cmd.Process != nil {
-					procCPU, inIOWait := procSampler.Sample(cmd.Process.Pid)
-					bn = bnTracker.Update("Transcoding", procCPU, inIOWait, metrics.SampleGPU())
-				}
-				var resp nodegrpc.JobProgressResponse
-				if err := conn.Invoke(rootCtx, "/"+nodegrpc.ServiceName+"/ReportJobProgress", &nodegrpc.JobProgressRequest{
-					JobID:      job.JobID,
-					NodeID:     nodeID,
-					Percent:    info.Percent,
-					FPS:        info.FPS,
-					Speed:      info.Speed,
-					OutTimeSec: info.OutTimeSec,
-					ETASec:     info.ETASec,
-					Stage:      "Transcoding",
-					Bottleneck: bn,
-					LogText:    logBuf.String() + "\n--- FFMPEG STDERR (LIVE) ---\n" + stderr.String(),
-				}, &resp); err == nil && resp.Cancelled {
-					log.Printf("Job %s cancelled by server; terminating ffmpeg", job.JobID)
-					jobCancel()
-				}
+				reportTick()
 			}
 		}
 	}()
@@ -825,7 +832,13 @@ func sendFileHTTP(ctx context.Context, uploadURL, localSrc string, onProgress fu
 	}
 	req.ContentLength = st.Size()
 	req.Header.Set("Content-Type", "application/octet-stream")
-	resp, err := (&http.Client{}).Do(req)
+	client := &http.Client{
+		Transport: &http.Transport{
+			ResponseHeaderTimeout: 60 * time.Second,
+			IdleConnTimeout:       30 * time.Second,
+		},
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		return err
 	}

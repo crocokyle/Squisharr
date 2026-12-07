@@ -5,6 +5,7 @@ import (
 	"os/exec"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -25,13 +26,32 @@ func clampPct(v float64) float64 {
 	return v
 }
 
+var (
+	gpuCacheMu   sync.Mutex
+	gpuCachedAt  time.Time
+	gpuCachedVal GPUUtil
+)
+
 // SampleGPU queries nvidia-smi for GPU core, encoder, and decoder utilization (0-100).
+// Results are cached briefly (2s) so concurrent worker goroutines don't spawn nvidia-smi repeatedly.
 // Returns zeros if nvidia-smi is unavailable.
 func SampleGPU() GPUUtil {
+	gpuCacheMu.Lock()
+	if !gpuCachedAt.IsZero() && time.Since(gpuCachedAt) < 2*time.Second {
+		val := gpuCachedVal
+		gpuCacheMu.Unlock()
+		return val
+	}
+	gpuCacheMu.Unlock()
+
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	out, err := exec.CommandContext(ctx, "nvidia-smi", "--query-gpu=utilization.gpu,utilization.encoder,utilization.decoder", "--format=csv,noheader,nounits").Output()
 	if err != nil {
+		gpuCacheMu.Lock()
+		gpuCachedVal = GPUUtil{}
+		gpuCachedAt = time.Now()
+		gpuCacheMu.Unlock()
 		return GPUUtil{}
 	}
 	var sumGPU, sumEnc, sumDec float64
@@ -61,14 +81,19 @@ func SampleGPU() GPUUtil {
 			count++
 		}
 	}
-	if count == 0 {
-		return GPUUtil{}
+	var res GPUUtil
+	if count > 0 {
+		res = GPUUtil{
+			GPU:     clampPct(sumGPU / float64(count)),
+			Encoder: clampPct(sumEnc / float64(count)),
+			Decoder: clampPct(sumDec / float64(count)),
+		}
 	}
-	return GPUUtil{
-		GPU:     clampPct(sumGPU / float64(count)),
-		Encoder: clampPct(sumEnc / float64(count)),
-		Decoder: clampPct(sumDec / float64(count)),
-	}
+	gpuCacheMu.Lock()
+	gpuCachedVal = res
+	gpuCachedAt = time.Now()
+	gpuCacheMu.Unlock()
+	return res
 }
 
 // GPUPercent queries nvidia-smi for current GPU utilization (0-100).
