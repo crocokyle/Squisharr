@@ -12,9 +12,9 @@ services:
       - PGID=1000
       - TZ=America/Los_Angeles
       - SQUISHARR_PORT=8484
+      - SQUISHARR_GRPC_PORT=9494
       - SQUISHARR_CONFIG_DIR=/config
       - SQUISHARR_CACHE_DIR=/cache
-      - SQUISHARR_HOST_CACHE_DIR=C:\Users\Kyle\code\Squisharr\cache
       - NVIDIA_VISIBLE_DEVICES=all
       - NVIDIA_DRIVER_CAPABILITIES=compute,video,utility
     volumes:

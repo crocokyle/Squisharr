@@ -10,10 +10,8 @@ import (
 type Config struct {
 	Port                 int
 	GRPCPort             int
-	NodeToken            string
 	ConfigDir            string
 	CacheDir             string
-	HostCacheDir         string
 	DownloadsDir         string
 	LogsDir              string
 	DBPath               string
@@ -35,10 +33,8 @@ func Load() Config {
 	return Config{
 		Port:                 getEnvInt("SQUISHARR_PORT", 8484),
 		GRPCPort:             getEnvInt("SQUISHARR_GRPC_PORT", 9494),
-		NodeToken:            getEnv("SQUISHARR_NODE_TOKEN", ""),
 		ConfigDir:            configDir,
 		CacheDir:             cacheDir,
-		HostCacheDir:         getEnv("SQUISHARR_HOST_CACHE_DIR", ""),
 		DownloadsDir:         getEnv("SQUISHARR_DOWNLOADS_DIR", defaultDir("/usr/local/share/squisharr/downloads", "./bin/downloads")),
 		LogsDir:              getEnv("SQUISHARR_LOGS_DIR", filepath.Join(configDir, "logs")),
 		DBPath:               getEnv("SQUISHARR_DB_PATH", filepath.Join(configDir, "squisharr.db")),
