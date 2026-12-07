@@ -35,6 +35,7 @@ type ProbeStream struct {
 	BitRate        string            `json:"bit_rate"`
 	Width          int               `json:"width"`
 	Height         int               `json:"height"`
+	Duration       string            `json:"duration"`
 	PixFmt         string            `json:"pix_fmt"`
 	ColorSpace     string            `json:"color_space"`
 	ColorTransfer  string            `json:"color_transfer"`
@@ -91,6 +92,46 @@ func (p *ProbeResult) DurationSeconds() float64 {
 	}
 	v, _ := strconv.ParseFloat(p.Format.Duration, 64)
 	return v
+}
+
+// VideoDurationSeconds returns the primary video stream's duration in seconds
+// (handling MKV DURATION tags where subtitle tracks extend past the video),
+// falling back to container DurationSeconds() if unavailable.
+func (p *ProbeResult) VideoDurationSeconds() float64 {
+	if p == nil {
+		return 0
+	}
+	if vs := p.VideoStreams(); len(vs) > 0 {
+		v := vs[0]
+		if v.Duration != "" {
+			if d, err := strconv.ParseFloat(strings.TrimSpace(v.Duration), 64); err == nil && d > 0 {
+				return d
+			}
+		}
+		for _, k := range []string{"DURATION", "duration"} {
+			if raw := strings.TrimSpace(v.Tags[k]); raw != "" {
+				if d := parseClockDuration(raw); d > 0 {
+					return d
+				}
+			}
+		}
+	}
+	return p.DurationSeconds()
+}
+
+func parseClockDuration(raw string) float64 {
+	parts := strings.Split(raw, ":")
+	if len(parts) != 3 {
+		v, _ := strconv.ParseFloat(raw, 64)
+		return v
+	}
+	h, err1 := strconv.ParseFloat(parts[0], 64)
+	m, err2 := strconv.ParseFloat(parts[1], 64)
+	s, err3 := strconv.ParseFloat(parts[2], 64)
+	if err1 != nil || err2 != nil || err3 != nil {
+		return 0
+	}
+	return h*3600 + m*60 + s
 }
 
 // BitrateKbps returns the stream's bitrate in kbps, falling back to MKV BPS tags and container bitrate.

@@ -45,6 +45,15 @@ func TestProbeMetadataHelpers(t *testing.T) {
 	if res.DurationSeconds() != 120.5 {
 		t.Fatalf("unexpected duration: %v", res.DurationSeconds())
 	}
+	resWithTags := ProbeResult{
+		Format: ProbeFormat{Duration: "1470.95"},
+		Streams: []ProbeStream{
+			{Index: 0, CodecType: "video", Tags: map[string]string{"DURATION": "00:23:56.108000000"}},
+		},
+	}
+	if got := resWithTags.VideoDurationSeconds(); got < 1436.10 || got > 1436.12 {
+		t.Fatalf("expected MKV video stream duration ~1436.108s instead of container 1470.95s, got %v", got)
+	}
 	vs := res.VideoStreams()
 	if len(vs) != 1 || !vs[0].IsHDR() || vs[0].DolbyVisionProfile() != 5 {
 		t.Fatalf("unexpected video stream HDR/DV detection: %+v", vs)

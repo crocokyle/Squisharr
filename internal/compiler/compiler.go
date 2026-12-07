@@ -145,6 +145,10 @@ func Compile(
 		args = append(args, "-c:a", audioTask.TargetCodec)
 		maxCh := audioTask.MaxChannels
 		codecLower := strings.ToLower(audioTask.TargetCodec)
+		if codecLower == "aac" {
+			// Normalize unspecified channel layouts (e.g. "6 channels") so native FFmpeg AAC doesn't reject them.
+			args = append(args, "-af", "aformat=channel_layouts=mono|stereo|5.1|5.1(side)|7.1")
+		}
 		// FFmpeg's ac3/eac3 encoders only support up to 6 channels (5.1).
 		if (codecLower == "ac3" || codecLower == "eac3") && (maxCh == 0 || maxCh > 6) {
 			maxCh = 6

@@ -554,15 +554,19 @@ func runRemoteJob(jobCtx, rootCtx context.Context, jobCancel context.CancelFunc,
 	tempOut := filepath.Join(cacheDir, fmt.Sprintf("%s.out.%s", job.JobID, outExt))
 	defer os.Remove(tempOut)
 
-	args := make([]string, len(job.FFmpegArgs))
+	isHTTPInput := strings.HasPrefix(inputPath, "http://") || strings.HasPrefix(inputPath, "https://")
+	args := make([]string, 0, len(job.FFmpegArgs)+6)
 	for i, a := range job.FFmpegArgs {
+		if a == "-i" && isHTTPInput && i+1 < len(job.FFmpegArgs) && job.FFmpegArgs[i+1] == "{{INPUT}}" {
+			args = append(args, "-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_on_network_error", "1")
+		}
 		switch a {
 		case "{{INPUT}}":
-			args[i] = inputPath
+			args = append(args, inputPath)
 		case "{{OUTPUT}}":
-			args[i] = tempOut
+			args = append(args, tempOut)
 		default:
-			args[i] = a
+			args = append(args, a)
 		}
 	}
 

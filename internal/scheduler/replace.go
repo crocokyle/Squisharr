@@ -177,8 +177,8 @@ func VerifyAndDeliverWithCallbacks(
 		return "", ver, fmt.Errorf("%s", ver.Reason)
 	}
 
-	origDur := origProbe.DurationSeconds()
-	outDur := outProbe.DurationSeconds()
+	origDur := origProbe.VideoDurationSeconds()
+	outDur := outProbe.VideoDurationSeconds()
 	if origDur > 0 {
 		ver.DurationDeltaPct = math.Abs(outDur-origDur) / origDur * 100.0
 		if ver.DurationDeltaPct > 1.0 {
