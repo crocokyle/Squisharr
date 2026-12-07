@@ -9,6 +9,20 @@ const STAGE_W = 1000;
 const STAGE_H = 540;
 const POSITIONS_STORAGE_KEY = 'squisharr_graph_positions_v1';
 const SIZES_STORAGE_KEY = 'squisharr_graph_sizes_v1';
+const HEIGHT_STORAGE_KEY = 'squisharr_graph_height_v1';
+
+function loadSavedHeight(): number {
+  try {
+    const raw = localStorage.getItem(HEIGHT_STORAGE_KEY);
+    if (raw) {
+      const n = Number(raw);
+      if (Number.isFinite(n) && n >= 320 && n <= 1200) return n;
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return STAGE_H;
+}
 
 function loadSavedPositions(): Record<string, Point> {
   try {
@@ -189,6 +203,7 @@ export function ActiveJobsGraph({
   const [jobs, setJobs] = useState<EnrichedJob[]>([]);
   const [customPositions, setCustomPositions] = useState<Record<string, Point>>(loadSavedPositions);
   const [customSizes, setCustomSizes] = useState<Record<string, Size>>(loadSavedSizes);
+  const [viewportHeight, setViewportHeight] = useState<number>(loadSavedHeight);
   const [nodeSizes, setNodeSizes] = useState<Record<string, Size>>({});
   const [zoom, setZoom] = useState(1);
   const [pan, setPan] = useState<Point>({ x: 0, y: 0 });
@@ -197,6 +212,7 @@ export function ActiveJobsGraph({
   const dragRef = useRef<
     | { kind: 'node'; id: string; startClientX: number; startClientY: number; origPos: Point; zoom: number }
     | { kind: 'resize'; id: string; startClientX: number; startClientY: number; origPos: Point; origSize: Size; zoom: number }
+    | { kind: 'viewport'; startClientY: number; origHeight: number }
     | { kind: 'pan'; startClientX: number; startClientY: number; origPan: Point }
     | null
   >(null);
@@ -261,6 +277,14 @@ export function ActiveJobsGraph({
     }
   }, [customSizes]);
 
+  useEffect(() => {
+    try {
+      localStorage.setItem(HEIGHT_STORAGE_KEY, String(viewportHeight));
+    } catch {
+      // ignore storage errors
+    }
+  }, [viewportHeight]);
+
   // Smooth wheel zoom centered on cursor
   useEffect(() => {
     const vp = viewportRef.current;
@@ -290,8 +314,13 @@ export function ActiveJobsGraph({
     const onMove = (e: PointerEvent) => {
       const drag = dragRef.current;
       if (!drag) return;
-      const dx = e.clientX - drag.startClientX;
       const dy = e.clientY - drag.startClientY;
+      if (drag.kind === 'viewport') {
+        const nextHeight = Math.max(320, Math.min(1200, Math.round(drag.origHeight + dy)));
+        setViewportHeight(nextHeight);
+        return;
+      }
+      const dx = e.clientX - drag.startClientX;
       if (drag.kind === 'node') {
         setCustomPositions((prev) => ({
           ...prev,
@@ -554,9 +583,11 @@ export function ActiveJobsGraph({
     setPan({ x: 0, y: 0 });
     setCustomPositions({});
     setCustomSizes({});
+    setViewportHeight(STAGE_H);
     try {
       localStorage.removeItem(POSITIONS_STORAGE_KEY);
       localStorage.removeItem(SIZES_STORAGE_KEY);
+      localStorage.removeItem(HEIGHT_STORAGE_KEY);
     } catch {
       // ignore
     }
@@ -628,10 +659,11 @@ export function ActiveJobsGraph({
       ref={viewportRef}
       onPointerDown={(e) => {
         if (e.button !== 0) return;
-        if ((e.target as HTMLElement).closest('[data-graph-control],[data-node-id]')) return;
+        if ((e.target as HTMLElement).closest('[data-graph-control],[data-node-id],[data-viewport-resize]')) return;
         dragRef.current = { kind: 'pan', startClientX: e.clientX, startClientY: e.clientY, origPan: pan };
       }}
-      className="relative h-[540px] w-full cursor-grab overflow-hidden select-none active:cursor-grabbing"
+      style={{ height: viewportHeight }}
+      className="relative w-full cursor-grab overflow-hidden select-none active:cursor-grabbing"
     >
       <style>{`
         @keyframes squisharrViseLeft {
@@ -875,6 +907,20 @@ export function ActiveJobsGraph({
             </div>
           );
         })}
+      </div>
+
+      {/* Bottom vertical resize handle for the entire graph viewport */}
+      <div
+        data-viewport-resize="true"
+        onPointerDown={(e) => {
+          if (e.button !== 0) return;
+          e.stopPropagation();
+          dragRef.current = { kind: 'viewport', startClientY: e.clientY, origHeight: viewportHeight };
+        }}
+        title="Drag to resize Active Jobs graph height"
+        className="group/vresize absolute inset-x-0 bottom-0 z-20 flex h-3 cursor-ns-resize items-center justify-center bg-gradient-to-t from-neutral-900/80 to-transparent hover:from-sky-950/70"
+      >
+        <div className="h-1 w-12 rounded-full bg-neutral-700 transition-colors group-hover/vresize:bg-sky-400" />
       </div>
     </div>
   );
