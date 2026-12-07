@@ -17,9 +17,9 @@ Declarative media transcoder with GPU/CPU/I/O worker pools, distributed remote `
 ## Quick Start (Docker Compose)
 
 1. Review [docker-compose.yml](docker-compose.yml) and adjust the `./sample-media:/media` volume mount to point at your media library.
-2. Build and start the container:
+2. Pull and start the container:
    ```bash
-   docker compose up -d --build
+   docker compose up -d
    ```
 3. Open the web UI at **http://localhost:8484**.
 

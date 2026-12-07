@@ -1,7 +1,6 @@
 services:
   squisharr:
-    build: .
-    image: squisharr:latest
+    image: ghcr.io/crocokyle/squisharr:latest
     container_name: squisharr
     restart: unless-stopped
     ports:
