@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react';
-import { AlertTriangle, FolderOpen, FolderPlus, Trash2, Pencil, Plus, RefreshCw, Save } from 'lucide-react';
+import { AlertTriangle, FolderOpen, FolderPlus, LayoutGrid, Trash2, Pencil, Plus, RefreshCw, Save } from 'lucide-react';
 import { api, Library, TargetProfile } from '../api';
 import { FileBrowserModal } from './FileBrowserModal';
+import { LibraryTreemap } from './LibraryTreemap';
 
 export function SetupWizard({ section = 'all' }: { section?: 'profiles' | 'libraries' | 'all' }) {
   const [profiles, setProfiles] = useState<TargetProfile[]>([]);
@@ -51,6 +52,7 @@ export function SetupWizard({ section = 'all' }: { section?: 'profiles' | 'libra
   const [libEnabled, setLibEnabled] = useState(true);
   const [libThoroughHealthCheck, setLibThoroughHealthCheck] = useState(false);
   const [rescanningLib, setRescanningLib] = useState(false);
+  const [treemapLibraryId, setTreemapLibraryId] = useState<number | null>(null);
 
   // Auto-delete confirmation modal
   const [confirmAutoDeleteLib, setConfirmAutoDeleteLib] = useState<Library | null>(null);
@@ -859,6 +861,18 @@ export function SetupWizard({ section = 'all' }: { section?: 'profiles' | 'libra
                     <div className="flex items-center gap-1.5">
                       <button
                         type="button"
+                        onClick={() => setTreemapLibraryId((cur) => (cur === lib.id ? null : lib.id))}
+                        className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs ${
+                          treemapLibraryId === lib.id
+                            ? 'bg-emerald-500/20 text-emerald-300'
+                            : 'bg-neutral-800 text-neutral-300 hover:bg-neutral-700'
+                        }`}
+                        title="View WinDirStat-style Storage Map"
+                      >
+                        <LayoutGrid className="h-3 w-3" /> Storage Map
+                      </button>
+                      <button
+                        type="button"
                         onClick={() => startRenameLibrary(lib)}
                         className="rounded-md bg-neutral-800 px-2.5 py-1 text-xs text-neutral-300 hover:bg-neutral-700"
                       >
@@ -887,6 +901,13 @@ export function SetupWizard({ section = 'all' }: { section?: 'profiles' | 'libra
             ))}
           </div>
         </div>
+
+        {treemapLibraryId !== null && (() => {
+          const tLib = libraries.find((l) => l.id === treemapLibraryId);
+          return tLib ? (
+            <LibraryTreemap library={tLib} onClose={() => setTreemapLibraryId(null)} />
+          ) : null;
+        })()}
 
         <div>
           {showLibraryEditor && (

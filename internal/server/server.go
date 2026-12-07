@@ -301,6 +301,7 @@ func (s *Server) Handler() http.Handler {
 	api.HandleFunc("PUT /api/libraries/{id}", s.handleUpdateLibrary)
 	api.HandleFunc("DELETE /api/libraries/{id}", s.handleDeleteLibrary)
 	api.HandleFunc("POST /api/libraries/{id}/scan", s.handleScanLibrary)
+	api.HandleFunc("GET /api/libraries/{id}/treemap", s.handleGetLibraryTreemap)
 	api.HandleFunc("GET /api/libraries/scan-status", s.handleGetScanStatus)
 	api.HandleFunc("GET /api/fs/browse", s.handleBrowseFS)
 
@@ -742,6 +743,60 @@ func (s *Server) handleGetScanStatus(w http.ResponseWriter, r *http.Request) {
 		st = ScanState{}
 	}
 	writeJSON(w, http.StatusOK, st)
+}
+
+func (s *Server) handleGetLibraryTreemap(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid id"})
+		return
+	}
+	lib, err := s.store.GetLibrary(id)
+	if err != nil {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "library not found"})
+		return
+	}
+	files, err := s.store.ListLibraryTreemapFiles(id)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	var totalBytes int64
+	codecBytes := make(map[string]int64)
+	normRoots := make([]string, 0, len(lib.Paths))
+	for _, rp := range lib.Paths {
+		nr := strings.TrimRight(strings.ReplaceAll(strings.TrimSpace(rp), "\\", "/"), "/")
+		if nr != "" {
+			normRoots = append(normRoots, nr)
+		}
+	}
+	for i := range files {
+		totalBytes += files[i].SizeBytes
+		c := files[i].Codec
+		if c == "" {
+			c = "unknown"
+		}
+		codecBytes[c] += files[i].SizeBytes
+		np := strings.ReplaceAll(files[i].Path, "\\", "/")
+		for _, nr := range normRoots {
+			if strings.HasPrefix(np, nr+"/") {
+				np = strings.TrimPrefix(np, nr+"/")
+				break
+			}
+		}
+		files[i].Path = np
+	}
+	if files == nil {
+		files = []db.TreemapFileEntry{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"library_id":  lib.ID,
+		"name":        lib.Name,
+		"total_bytes": totalBytes,
+		"file_count":  len(files),
+		"codec_bytes": codecBytes,
+		"files":       files,
+	})
 }
 
 func (s *Server) handleBrowseFS(w http.ResponseWriter, r *http.Request) {

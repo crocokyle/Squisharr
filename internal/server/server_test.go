@@ -1409,3 +1409,61 @@ func TestNodeUploadBinaryEndpoint(t *testing.T) {
 		t.Fatalf("expected exact binary payload on disk, got %x err=%v", got, err)
 	}
 }
+
+func TestLibraryTreemapEndpoint(t *testing.T) {
+	t.Setenv("SQUISHARR_DISABLE_UPDATE_CHECK", "1")
+	cfg := config.Config{ConfigDir: t.TempDir(), CacheDir: t.TempDir()}
+	store, err := db.Open(filepath.Join(cfg.ConfigDir, "test.db"))
+	if err != nil {
+		t.Fatalf("db.Open: %v", err)
+	}
+	defer store.Close()
+
+	prof, _ := store.CreateProfile("P", "{}")
+	lib, err := store.CreateLibrary("Movies", []string{"/media/Movies"}, prof.ID, true, false)
+	if err != nil {
+		t.Fatalf("CreateLibrary: %v", err)
+	}
+	_ = store.UpsertMediaFile(&db.MediaFile{
+		LibraryID:   lib.ID,
+		Path:        "/media/Movies/Action/Big.mkv",
+		SizeBytes:   5_000_000_000,
+		Status:      db.FileStatusCompliant,
+		FFprobeJSON: `{"streams":[{"codec_type":"video","codec_name":"hevc","width":3840,"height":2160}]}`,
+	})
+	_ = store.UpsertMediaFile(&db.MediaFile{
+		LibraryID:   lib.ID,
+		Path:        "/media/Movies/Small.mkv",
+		SizeBytes:   1_000_000_000,
+		Status:      db.FileStatusQueued,
+		FFprobeJSON: `{"streams":[{"codec_type":"video","codec_name":"h264","width":1920,"height":1080}]}`,
+	})
+
+	logStore, _ := logs.NewStore(t.TempDir())
+	sched := scheduler.New(store, logStore, cfg, compiler.CPUProvider{}, "ffmpeg", "ffprobe")
+	srv := New(cfg, store, logStore, sched, compiler.CPUProvider{})
+
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, fmt.Sprintf("/api/libraries/%d/treemap", lib.ID), nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var body struct {
+		TotalBytes int64                 `json:"total_bytes"`
+		FileCount  int                   `json:"file_count"`
+		CodecBytes map[string]int64      `json:"codec_bytes"`
+		Files      []db.TreemapFileEntry `json:"files"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if body.TotalBytes != 6_000_000_000 || body.FileCount != 2 {
+		t.Fatalf("unexpected totals: %+v", body)
+	}
+	if body.CodecBytes["hevc"] != 5_000_000_000 || body.CodecBytes["h264"] != 1_000_000_000 {
+		t.Fatalf("unexpected codec_bytes: %+v", body.CodecBytes)
+	}
+	if body.Files[0].Path != "Action/Big.mkv" || body.Files[0].Codec != "hevc" || body.Files[0].Width != 3840 {
+		t.Fatalf("expected stripped relative path and video metadata, got %+v", body.Files[0])
+	}
+}

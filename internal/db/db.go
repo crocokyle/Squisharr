@@ -675,6 +675,63 @@ func (d *DB) ListAllMediaFilesWithLibrary() ([]MediaFileWithLibrary, error) {
 	return out, rows.Err()
 }
 
+// TreemapFileEntry holds lightweight per-file size and codec metadata for the library WinDirStat treemap.
+type TreemapFileEntry struct {
+	ID        int64  `json:"id"`
+	Path      string `json:"path"`
+	SizeBytes int64  `json:"size_bytes"`
+	Status    string `json:"status"`
+	Codec     string `json:"codec"`
+	Width     int    `json:"width,omitempty"`
+	Height    int    `json:"height,omitempty"`
+}
+
+// ListLibraryTreemapFiles returns all media files for libraryID sorted largest-first with lightweight video metadata.
+func (d *DB) ListLibraryTreemapFiles(libraryID int64) ([]TreemapFileEntry, error) {
+	rows, err := d.sql.Query(
+		`SELECT id, path, size_bytes, status, ffprobe_json
+		 FROM media_files
+		 WHERE library_id = ?
+		 ORDER BY size_bytes DESC, id ASC`,
+		libraryID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []TreemapFileEntry
+	for rows.Next() {
+		var entry TreemapFileEntry
+		var probeRaw string
+		if err := rows.Scan(&entry.ID, &entry.Path, &entry.SizeBytes, &entry.Status, &probeRaw); err != nil {
+			return nil, err
+		}
+		if probeRaw != "" {
+			var parsed struct {
+				Streams []struct {
+					CodecType string `json:"codec_type"`
+					CodecName string `json:"codec_name"`
+					Width     int    `json:"width"`
+					Height    int    `json:"height"`
+				} `json:"streams"`
+			}
+			if json.Unmarshal([]byte(probeRaw), &parsed) == nil {
+				for _, st := range parsed.Streams {
+					if strings.EqualFold(st.CodecType, "video") {
+						entry.Codec = strings.ToLower(strings.TrimSpace(st.CodecName))
+						entry.Width = st.Width
+						entry.Height = st.Height
+						break
+					}
+				}
+			}
+		}
+		out = append(out, entry)
+	}
+	return out, rows.Err()
+}
+
 // ListPendingMediaFilesByLibrary returns only pending MediaFiles belonging to a library.
 func (d *DB) ListPendingMediaFilesByLibrary(libraryID int64) ([]MediaFile, error) {
 	return d.listMediaFilesQuery(

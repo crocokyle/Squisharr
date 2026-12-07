@@ -54,6 +54,25 @@ export interface EnrichedJob extends Job {
   priority?: number;
 }
 
+export interface TreemapFileEntry {
+  id: number;
+  path: string;
+  size_bytes: number;
+  status: string;
+  codec: string;
+  width?: number;
+  height?: number;
+}
+
+export interface LibraryTreemapResponse {
+  library_id: number;
+  name: string;
+  total_bytes: number;
+  file_count: number;
+  codec_bytes: Record<string, number>;
+  files: TreemapFileEntry[];
+}
+
 export interface Library {
   id: number;
   name: string;
@@ -219,6 +238,7 @@ export const api = {
     req<Library>(`/api/libraries/${lib.id}`, { method: 'PUT', body: JSON.stringify(lib) }),
   deleteLibrary: (id: number) => req(`/api/libraries/${id}`, { method: 'DELETE' }),
   scanLibrary: (id: number) => req<{ status: string; library_id: number }>(`/api/libraries/${id}/scan`, { method: 'POST' }),
+  libraryTreemap: (id: number) => req<LibraryTreemapResponse>(`/api/libraries/${id}/treemap`),
   getScanStatus: () => req<ScanStatus>('/api/libraries/scan-status'),
   browseFS: (nodeId = 'local', path = '') =>
     req<BrowseResult>(`/api/fs/browse?node_id=${encodeURIComponent(nodeId)}&path=${encodeURIComponent(path)}`),
