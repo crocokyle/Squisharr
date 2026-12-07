@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { HardDrive, Monitor, RotateCcw, Server, ZoomIn, ZoomOut } from 'lucide-react';
-import { api, EnrichedJob, RemoteNode, formatBytes } from '../api';
+import { api, EnrichedJob, RemoteNode, formatBytes, formatDurationSec } from '../api';
 
 type Point = { x: number; y: number };
 type Size = { w: number; h: number };
@@ -8,6 +8,7 @@ type Size = { w: number; h: number };
 const STAGE_W = 1000;
 const STAGE_H = 540;
 const POSITIONS_STORAGE_KEY = 'squisharr_graph_positions_v1';
+const SIZES_STORAGE_KEY = 'squisharr_graph_sizes_v1';
 
 function loadSavedPositions(): Record<string, Point> {
   try {
@@ -15,6 +16,18 @@ function loadSavedPositions(): Record<string, Point> {
     if (!raw) return {};
     const parsed = JSON.parse(raw);
     if (parsed && typeof parsed === 'object') return parsed as Record<string, Point>;
+  } catch {
+    // ignore storage errors
+  }
+  return {};
+}
+
+function loadSavedSizes(): Record<string, Size> {
+  try {
+    const raw = localStorage.getItem(SIZES_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === 'object') return parsed as Record<string, Size>;
   } catch {
     // ignore storage errors
   }
@@ -175,6 +188,7 @@ export function ActiveJobsGraph({
 }) {
   const [jobs, setJobs] = useState<EnrichedJob[]>([]);
   const [customPositions, setCustomPositions] = useState<Record<string, Point>>(loadSavedPositions);
+  const [customSizes, setCustomSizes] = useState<Record<string, Size>>(loadSavedSizes);
   const [nodeSizes, setNodeSizes] = useState<Record<string, Size>>({});
   const [zoom, setZoom] = useState(1);
   const [pan, setPan] = useState<Point>({ x: 0, y: 0 });
@@ -182,6 +196,7 @@ export function ActiveJobsGraph({
   const nodeElsRef = useRef<Record<string, HTMLDivElement | null>>({});
   const dragRef = useRef<
     | { kind: 'node'; id: string; startClientX: number; startClientY: number; origPos: Point; zoom: number }
+    | { kind: 'resize'; id: string; startClientX: number; startClientY: number; origPos: Point; origSize: Size; zoom: number }
     | { kind: 'pan'; startClientX: number; startClientY: number; origPan: Point }
     | null
   >(null);
@@ -229,7 +244,7 @@ export function ActiveJobsGraph({
     [measureNodeEl],
   );
 
-  // Persist custom positions
+  // Persist custom positions & sizes
   useEffect(() => {
     try {
       localStorage.setItem(POSITIONS_STORAGE_KEY, JSON.stringify(customPositions));
@@ -237,6 +252,14 @@ export function ActiveJobsGraph({
       // ignore storage errors
     }
   }, [customPositions]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(SIZES_STORAGE_KEY, JSON.stringify(customSizes));
+    } catch {
+      // ignore storage errors
+    }
+  }, [customSizes]);
 
   // Smooth wheel zoom centered on cursor
   useEffect(() => {
@@ -275,6 +298,22 @@ export function ActiveJobsGraph({
           [drag.id]: {
             x: Math.round(drag.origPos.x + dx / drag.zoom),
             y: Math.round(drag.origPos.y + dy / drag.zoom),
+          },
+        }));
+      } else if (drag.kind === 'resize') {
+        const nextW = Math.max(220, Math.min(760, Math.round(drag.origSize.w + dx / drag.zoom)));
+        const nextH = Math.max(96, Math.min(520, Math.round(drag.origSize.h + dy / drag.zoom)));
+        const dw = nextW - drag.origSize.w;
+        const dh = nextH - drag.origSize.h;
+        setCustomSizes((prev) => ({
+          ...prev,
+          [drag.id]: { w: nextW, h: nextH },
+        }));
+        setCustomPositions((prev) => ({
+          ...prev,
+          [drag.id]: {
+            x: Math.round(drag.origPos.x + dw / 2),
+            y: Math.round(drag.origPos.y + dh / 2),
           },
         }));
       } else {
@@ -464,7 +503,7 @@ export function ActiveJobsGraph({
 
   const startNodeDrag = (id: string, origPos: Point) => (e: React.PointerEvent<HTMLDivElement>) => {
     if (e.button !== 0) return;
-    if ((e.target as HTMLElement).closest('button')) return;
+    if ((e.target as HTMLElement).closest('button,[data-resize-handle]')) return;
     e.stopPropagation();
     dragRef.current = {
       kind: 'node',
@@ -472,6 +511,25 @@ export function ActiveJobsGraph({
       startClientX: e.clientX,
       startClientY: e.clientY,
       origPos,
+      zoom,
+    };
+  };
+
+  const startResize = (id: string, origPos: Point) => (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
+    e.stopPropagation();
+    const el = nodeElsRef.current[id];
+    const origSize: Size = {
+      w: customSizes[id]?.w ?? el?.offsetWidth ?? 256,
+      h: customSizes[id]?.h ?? el?.offsetHeight ?? 140,
+    };
+    dragRef.current = {
+      kind: 'resize',
+      id,
+      startClientX: e.clientX,
+      startClientY: e.clientY,
+      origPos,
+      origSize,
       zoom,
     };
   };
@@ -495,14 +553,16 @@ export function ActiveJobsGraph({
     setZoom(1);
     setPan({ x: 0, y: 0 });
     setCustomPositions({});
+    setCustomSizes({});
     try {
       localStorage.removeItem(POSITIONS_STORAGE_KEY);
+      localStorage.removeItem(SIZES_STORAGE_KEY);
     } catch {
       // ignore
     }
   };
 
-  const renderJobChip = (job: EnrichedJob) => {
+  const renderJobChip = (job: EnrichedJob, cardWidth: number) => {
     const ratio = job.compression_ratio;
     const pct = Math.max(0, Math.min(100, job.progress_percent || 0));
     const st = (job.stage || '').toLowerCase();
@@ -511,6 +571,17 @@ export function ActiveJobsGraph({
       st.includes('transcod') ||
       st.includes('encoding') ||
       (typeof ratio === 'number' && ratio > 0);
+    const showFPS = cardWidth >= 320;
+    const showETA = cardWidth >= 390;
+    const showStage = cardWidth >= 460;
+    const showSize = cardWidth >= 530;
+    const fpsText =
+      job.fps && job.fps > 0
+        ? `${Math.round(job.fps)} fps`
+        : job.speed && job.speed.trim() !== ''
+          ? job.speed
+          : '';
+    const etaText = job.eta_sec && job.eta_sec > 0 ? formatDurationSec(job.eta_sec) : '';
     return (
       <button
         key={job.id}
@@ -528,11 +599,23 @@ export function ActiveJobsGraph({
           className={`pointer-events-none absolute inset-y-0 left-0 transition-[width] duration-500 ${progressFillClass(job)}`}
           style={{ width: `${pct}%` }}
         />
-        <span className="relative z-10 flex min-w-0 items-center gap-1.5">
+        <span className="relative z-10 flex min-w-0 flex-1 items-center gap-1.5">
           <span className={`h-2 w-2 shrink-0 rounded-full ${workerDotClass(job)}`} />
           <span className="truncate font-medium text-neutral-100">{baseName(job.file_path)}</span>
         </span>
-        <span className="relative z-10 flex shrink-0 items-center gap-1.5 font-mono text-[10px]">
+        <span className="relative z-10 flex shrink-0 items-center gap-2 font-mono text-[10px]">
+          {showStage && job.stage ? (
+            <span className="max-w-[7rem] truncate text-neutral-400">{job.stage}</span>
+          ) : null}
+          {showFPS && fpsText ? (
+            <span className="w-14 text-right text-neutral-300">{fpsText}</span>
+          ) : null}
+          {showETA && etaText ? (
+            <span className="w-14 text-right text-neutral-400">{etaText}</span>
+          ) : null}
+          {showSize && job.original_size_bytes > 0 ? (
+            <span className="w-16 text-right text-neutral-400">{formatBytes(job.original_size_bytes)}</span>
+          ) : null}
           {isTranscoding ? <ViseCompressionBadge ratio={ratio} /> : null}
           <span className="min-w-[2.2rem] text-right font-semibold text-neutral-200">{pct.toFixed(0)}%</span>
         </span>
@@ -686,10 +769,15 @@ export function ActiveJobsGraph({
           ref={setNodeRef('local')}
           data-node-id="local"
           onPointerDown={startNodeDrag('local', serverPos)}
-          className="absolute -translate-x-1/2 -translate-y-1/2 w-64 cursor-grab rounded-xl border border-neutral-700/90 bg-neutral-950/95 p-3 shadow-xl active:cursor-grabbing"
-          style={{ left: serverPos.x, top: serverPos.y }}
+          className="group absolute -translate-x-1/2 -translate-y-1/2 flex cursor-grab flex-col rounded-xl border border-neutral-700/90 bg-neutral-950/95 p-3 shadow-xl active:cursor-grabbing"
+          style={{
+            left: serverPos.x,
+            top: serverPos.y,
+            width: customSizes.local?.w ?? 256,
+            height: customSizes.local?.h,
+          }}
         >
-          <div className="mb-2 flex items-center justify-between gap-2">
+          <div className="mb-2 flex shrink-0 items-center justify-between gap-2">
             <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-white">
               <Server className="h-3.5 w-3.5 text-sky-400" />
               Server
@@ -699,8 +787,24 @@ export function ActiveJobsGraph({
           {serverJobs.length === 0 ? (
             <p className="text-[11px] text-neutral-500">Idle</p>
           ) : (
-            <div className="max-h-40 space-y-1.5 overflow-y-auto pr-0.5">{serverJobs.map(renderJobChip)}</div>
+            <div
+              className={`${
+                customSizes.local?.h ? 'min-h-0 flex-1' : 'max-h-40'
+              } space-y-1.5 overflow-y-auto pr-0.5`}
+            >
+              {serverJobs.map((j) => renderJobChip(j, customSizes.local?.w ?? 256))}
+            </div>
           )}
+          <div
+            data-resize-handle="true"
+            onPointerDown={startResize('local', serverPos)}
+            title="Drag to resize node card"
+            className="absolute bottom-0.5 right-0.5 h-4 w-4 cursor-nwse-resize text-neutral-600 transition-colors hover:text-sky-400"
+          >
+            <svg viewBox="0 0 12 12" className="h-full w-full" aria-hidden="true">
+              <path d="M10 4L4 10M10 7.5L7.5 10" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+            </svg>
+          </div>
         </div>
 
         {/* Bottom Library Disk Node */}
@@ -727,16 +831,18 @@ export function ActiveJobsGraph({
           const pos = remotePositions[rn.id];
           if (!pos) return null;
           const rJobs = nodeJobs[rn.id] ?? [];
+          const rWidth = customSizes[rn.id]?.w ?? 256;
+          const rHeight = customSizes[rn.id]?.h;
           return (
             <div
               key={rn.id}
               ref={setNodeRef(rn.id)}
               data-node-id={rn.id}
               onPointerDown={startNodeDrag(rn.id, pos)}
-              className="absolute -translate-x-1/2 -translate-y-1/2 w-64 cursor-grab rounded-xl border border-neutral-800 bg-neutral-950/95 p-3 shadow-xl active:cursor-grabbing"
-              style={{ left: pos.x, top: pos.y }}
+              className="group absolute -translate-x-1/2 -translate-y-1/2 flex cursor-grab flex-col rounded-xl border border-neutral-800 bg-neutral-950/95 p-3 shadow-xl active:cursor-grabbing"
+              style={{ left: pos.x, top: pos.y, width: rWidth, height: rHeight }}
             >
-              <div className="mb-2 flex items-center justify-between gap-2">
+              <div className="mb-2 flex shrink-0 items-center justify-between gap-2">
                 <span className="inline-flex min-w-0 items-center gap-1.5 text-xs font-semibold text-white">
                   <Monitor className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
                   <span className="truncate">{rn.label}</span>
@@ -748,8 +854,24 @@ export function ActiveJobsGraph({
               {rJobs.length === 0 ? (
                 <p className="text-[11px] text-neutral-500">{rn.paused ? 'Paused' : 'Idle'}</p>
               ) : (
-                <div className="max-h-40 space-y-1.5 overflow-y-auto pr-0.5">{rJobs.map(renderJobChip)}</div>
+                <div
+                  className={`${
+                    rHeight ? 'min-h-0 flex-1' : 'max-h-40'
+                  } space-y-1.5 overflow-y-auto pr-0.5`}
+                >
+                  {rJobs.map((j) => renderJobChip(j, rWidth))}
+                </div>
               )}
+              <div
+                data-resize-handle="true"
+                onPointerDown={startResize(rn.id, pos)}
+                title="Drag to resize node card"
+                className="absolute bottom-0.5 right-0.5 h-4 w-4 cursor-nwse-resize text-neutral-600 transition-colors hover:text-sky-400"
+              >
+                <svg viewBox="0 0 12 12" className="h-full w-full" aria-hidden="true">
+                  <path d="M10 4L4 10M10 7.5L7.5 10" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+                </svg>
+              </div>
             </div>
           );
         })}
