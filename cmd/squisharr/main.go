@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net"
 	"net/http"
@@ -26,6 +27,9 @@ import (
 )
 
 func main() {
+	serverLogBuf := logs.NewRingBuffer(2 << 20)
+	log.SetOutput(io.MultiWriter(os.Stderr, serverLogBuf))
+
 	cfg := config.Load()
 	log.Printf("Starting Squisharr v%s (http=:%d, grpc=:%d, config=%s, db=%s, cache=%s, logs=%s)",
 		version.Version, cfg.Port, cfg.GRPCPort, cfg.ConfigDir, cfg.DBPath, cfg.CacheDir, cfg.LogsDir)
@@ -147,6 +151,7 @@ func main() {
 	}
 
 	apiSrv := server.New(cfg, store, logStore, sched, enc, hub)
+	apiSrv.SetServerLogBuffer(serverLogBuf)
 	if fw != nil {
 		apiSrv.SetOnLibrariesChanged(func() {
 			if libs, err := store.ListLibraries(); err == nil {

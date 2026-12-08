@@ -163,12 +163,14 @@ type FileChunk struct {
 	EOF       bool   `json:"eof"`
 }
 
-// BrowseMessage carries a filesystem browse request or response over BrowseFS.
+// BrowseMessage carries a filesystem browse or node-log request/response over BrowseFS.
 type BrowseMessage struct {
 	NodeID    string                 `json:"node_id,omitempty"`
 	RequestID string                 `json:"request_id,omitempty"`
+	Action    string                 `json:"action,omitempty"` // "" = browse, "logs" = fetch buffered node logs
 	Path      string                 `json:"path,omitempty"`
 	Result    *fsbrowse.BrowseResult `json:"result,omitempty"`
+	LogsText  string                 `json:"logs_text,omitempty"`
 	Error     string                 `json:"error,omitempty"`
 }
 

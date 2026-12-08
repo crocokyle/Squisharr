@@ -1,6 +1,26 @@
 import { useEffect, useState } from 'react';
-import { FileText, Save } from 'lucide-react';
-import { api, formatBytes, LoggingSettings } from '../api';
+import { Download, FileText, Monitor, Save, Server } from 'lucide-react';
+import { api, formatBytes, LoggingSettings, RemoteNode } from '../api';
+
+async function downloadTextEndpoint(url: string, fallbackFilename: string) {
+  const res = await fetch(url);
+  if (!res.ok) {
+    const body = await res.json().catch(() => ({}));
+    throw new Error(body.error || `HTTP ${res.status}`);
+  }
+  const blob = await res.blob();
+  const disp = res.headers.get('Content-Disposition') || '';
+  const match = disp.match(/filename="([^"]+)"/i);
+  const filename = match?.[1] || fallbackFilename;
+  const href = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = href;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(href);
+}
 
 export function LoggingView() {
   const [settings, setSettings] = useState<LoggingSettings | null>(null);
@@ -8,6 +28,12 @@ export function LoggingView() {
   const [saving, setSaving] = useState(false);
   const [statusMsg, setStatusMsg] = useState('');
   const [errMsg, setErrMsg] = useState('');
+
+  const [nodes, setNodes] = useState<RemoteNode[]>([]);
+  const [selectedNodeId, setSelectedNodeId] = useState<string>('local');
+  const [exportingServer, setExportingServer] = useState(false);
+  const [exportingNode, setExportingNode] = useState(false);
+  const [exportErr, setExportErr] = useState('');
 
   useEffect(() => {
     api
@@ -19,6 +45,19 @@ export function LoggingView() {
       .catch((err) => {
         setErrMsg(err instanceof Error ? err.message : 'Failed to load logging settings');
       });
+
+    api
+      .listNodes()
+      .then((list) => {
+        setNodes(list);
+        const firstOnlineRemote = list.find((n) => !n.is_local && n.online);
+        if (firstOnlineRemote) {
+          setSelectedNodeId(firstOnlineRemote.node_id);
+        } else if (list.length > 0) {
+          setSelectedNodeId(list[0].node_id);
+        }
+      })
+      .catch(() => {});
   }, []);
 
   const handleSave = async (e: React.FormEvent) => {
@@ -44,6 +83,33 @@ export function LoggingView() {
       setErrMsg(err instanceof Error ? err.message : 'Failed to save logging settings');
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleExportServer = async () => {
+    setExportingServer(true);
+    setExportErr('');
+    try {
+      await downloadTextEndpoint('/api/logs/server/export', 'squisharr-server-logs.txt');
+    } catch (err) {
+      setExportErr(err instanceof Error ? err.message : 'Failed to export server logs');
+    } finally {
+      setExportingServer(false);
+    }
+  };
+
+  const handleExportNode = async () => {
+    setExportingNode(true);
+    setExportErr('');
+    try {
+      await downloadTextEndpoint(
+        `/api/logs/node/export?node_id=${encodeURIComponent(selectedNodeId)}`,
+        `squisharr-node-${selectedNodeId}-logs.txt`,
+      );
+    } catch (err) {
+      setExportErr(err instanceof Error ? err.message : 'Failed to export node logs');
+    } finally {
+      setExportingNode(false);
     }
   };
 
@@ -109,6 +175,78 @@ export function LoggingView() {
             </button>
           </div>
         </form>
+      </section>
+
+      <section className="rounded-xl border border-neutral-800/80 bg-neutral-950 p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-4">
+          <div className="flex items-start gap-3">
+            <div className="rounded-lg bg-sky-500/15 p-2 text-sky-300">
+              <Server className="h-4 w-4" />
+            </div>
+            <div>
+              <h2 className="text-sm font-semibold text-white">Export Server Logs</h2>
+              <p className="mt-0.5 text-xs text-neutral-400">
+                Download recent live console logs captured from the Squisharr server process (up to 2 MiB).
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={handleExportServer}
+            disabled={exportingServer}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-sky-500/20 px-3.5 py-2 text-xs font-medium text-sky-300 hover:bg-sky-500/30 disabled:opacity-50"
+          >
+            <Download className="h-3.5 w-3.5" />
+            {exportingServer ? 'Exporting...' : 'Export Server Logs'}
+          </button>
+        </div>
+      </section>
+
+      <section className="rounded-xl border border-neutral-800/80 bg-neutral-950 p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-4">
+          <div className="flex items-start gap-3">
+            <div className="rounded-lg bg-emerald-500/15 p-2 text-emerald-300">
+              <Monitor className="h-4 w-4" />
+            </div>
+            <div>
+              <h2 className="text-sm font-semibold text-white">Export Node Logs</h2>
+              <p className="mt-0.5 text-xs text-neutral-400">
+                Fetch and download recent live logs directly from an online worker node.
+              </p>
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <select
+              aria-label="Select node for log export"
+              value={selectedNodeId}
+              onChange={(e) => setSelectedNodeId(e.target.value)}
+              className="rounded-lg border border-neutral-800 bg-black px-3 py-2 text-xs text-neutral-200 focus:border-sky-500 focus:outline-none"
+            >
+              {nodes.length === 0 ? (
+                <option value="local">Host (local)</option>
+              ) : (
+                nodes.map((n) => (
+                  <option key={n.node_id} value={n.node_id}>
+                    {n.is_local ? `Host (${n.hostname || 'local'})` : n.hostname || n.node_id}
+                    {!n.online ? ' (offline)' : ''}
+                  </option>
+                ))
+              )}
+            </select>
+            <button
+              type="button"
+              onClick={handleExportNode}
+              disabled={exportingNode}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-500/20 px-3.5 py-2 text-xs font-medium text-emerald-300 hover:bg-emerald-500/30 disabled:opacity-50"
+            >
+              <Download className="h-3.5 w-3.5" />
+              {exportingNode ? 'Exporting...' : 'Export Node Logs'}
+            </button>
+          </div>
+        </div>
+        {exportErr && (
+          <p className="rounded-lg bg-rose-500/15 px-3 py-2 text-xs text-rose-300">{exportErr}</p>
+        )}
       </section>
     </div>
   );

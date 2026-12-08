@@ -81,6 +81,7 @@ type Server struct {
 	updateState  updateCheckState
 	devSigMu     sync.Mutex
 	devSigStatus DevSignatureStatus
+	serverLogBuf *logs.RingBuffer
 }
 
 // ScanState describes the current or recently completed background library scan.
@@ -98,6 +99,11 @@ type ScanState struct {
 	Done        bool      `json:"done,omitempty"`
 	Error       string    `json:"error,omitempty"`
 	UpdatedAt   time.Time `json:"updated_at"`
+}
+
+// SetServerLogBuffer wires the in-memory ring buffer capturing server log output.
+func (s *Server) SetServerLogBuffer(buf *logs.RingBuffer) {
+	s.serverLogBuf = buf
 }
 
 // SetOnLibrariesChanged registers a callback invoked whenever libraries are created, updated, or deleted.
@@ -342,6 +348,8 @@ func (s *Server) Handler() http.Handler {
 	api.HandleFunc("POST /api/dev/autoscale/reset", s.handleDevAutoScaleReset)
 	api.HandleFunc("GET /api/settings/logging", s.handleGetLoggingSettings)
 	api.HandleFunc("PUT /api/settings/logging", s.handleUpdateLoggingSettings)
+	api.HandleFunc("GET /api/logs/server/export", s.handleExportServerLogs)
+	api.HandleFunc("GET /api/logs/node/export", s.handleExportNodeLogs)
 	api.HandleFunc("GET /api/test-mode/signatures", s.handleTestModeSignatures)
 	api.HandleFunc("POST /api/test-mode/run", s.handleTestModeRun)
 	api.HandleFunc("POST /api/test-mode/stop", s.handleTestModeStop)
@@ -2716,6 +2724,47 @@ func (s *Server) handleUpdateLoggingSettings(w http.ResponseWriter, r *http.Requ
 		"log_count":         count,
 		"log_total_bytes":   totalBytes,
 	})
+}
+
+func (s *Server) handleExportServerLogs(w http.ResponseWriter, _ *http.Request) {
+	text := ""
+	if s.serverLogBuf != nil {
+		text = s.serverLogBuf.String()
+	}
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.Header().Set("Content-Disposition", `attachment; filename="squisharr-server-logs.txt"`)
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write([]byte(text))
+}
+
+func (s *Server) handleExportNodeLogs(w http.ResponseWriter, r *http.Request) {
+	nodeID := strings.TrimSpace(r.URL.Query().Get("node_id"))
+	if nodeID == "" || nodeID == "local" {
+		s.handleExportServerLogs(w, r)
+		return
+	}
+	if s.hub == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "remote node hub unavailable"})
+		return
+	}
+	text, err := s.hub.FetchRemoteNodeLogs(r.Context(), nodeID)
+	if err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
+		return
+	}
+	safeName := strings.Map(func(c rune) rune {
+		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' {
+			return c
+		}
+		return '-'
+	}, nodeID)
+	if safeName == "" {
+		safeName = "remote"
+	}
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="squisharr-node-%s-logs.txt"`, safeName))
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write([]byte(text))
 }
 
 func writeJSON(w http.ResponseWriter, status int, payload any) {

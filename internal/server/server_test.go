@@ -1467,3 +1467,38 @@ func TestLibraryTreemapEndpoint(t *testing.T) {
 		t.Fatalf("expected stripped relative path and video metadata, got %+v", body.Files[0])
 	}
 }
+
+func TestExportServerAndNodeLogsEndpoints(t *testing.T) {
+	t.Setenv("SQUISHARR_DISABLE_UPDATE_CHECK", "1")
+	cfg := config.Config{ConfigDir: t.TempDir(), CacheDir: t.TempDir()}
+	store, err := db.Open(filepath.Join(cfg.ConfigDir, "test.db"))
+	if err != nil {
+		t.Fatalf("db.Open: %v", err)
+	}
+	defer store.Close()
+
+	logStore, _ := logs.NewStore(t.TempDir())
+	sched := scheduler.New(store, logStore, cfg, compiler.CPUProvider{}, "ffmpeg", "ffprobe")
+	srv := New(cfg, store, logStore, sched, compiler.CPUProvider{})
+	buf := logs.NewRingBuffer(1024)
+	_, _ = buf.Write([]byte("2026/12/07 server boot ok\n"))
+	srv.SetServerLogBuffer(buf)
+
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/logs/server/export", nil))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "server boot ok") {
+		t.Fatalf("unexpected server log export: code=%d body=%q", rec.Code, rec.Body.String())
+	}
+
+	localNodeRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(localNodeRec, httptest.NewRequest(http.MethodGet, "/api/logs/node/export?node_id=local", nil))
+	if localNodeRec.Code != http.StatusOK || !strings.Contains(localNodeRec.Body.String(), "server boot ok") {
+		t.Fatalf("unexpected local node log export: code=%d body=%q", localNodeRec.Code, localNodeRec.Body.String())
+	}
+
+	missingNodeRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(missingNodeRec, httptest.NewRequest(http.MethodGet, "/api/logs/node/export?node_id=offline-node", nil))
+	if missingNodeRec.Code != http.StatusServiceUnavailable && missingNodeRec.Code != http.StatusBadGateway {
+		t.Fatalf("expected 502/503 for offline remote node log export, got %d", missingNodeRec.Code)
+	}
+}

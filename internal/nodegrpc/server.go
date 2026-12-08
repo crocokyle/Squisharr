@@ -1130,18 +1130,18 @@ func (h *Hub) BrowseFS(stream grpc.BidiStreamingServer[BrowseMessage, BrowseMess
 	}
 }
 
-// BrowseRemoteNode lists subdirectories at path on a connected remote node.
-func (h *Hub) BrowseRemoteNode(ctx context.Context, nodeID, path string) (fsbrowse.BrowseResult, error) {
+func (h *Hub) sendBrowseStreamRequest(ctx context.Context, nodeID string, msg BrowseMessage) (BrowseMessage, error) {
 	h.browseMu.Lock()
 	sess := h.browseStreams[nodeID]
 	h.browseMu.Unlock()
 	if sess == nil {
-		return fsbrowse.BrowseResult{}, fmt.Errorf("remote node %q does not have an active filesystem browser stream", nodeID)
+		return BrowseMessage{}, fmt.Errorf("remote node %q does not have an active stream connection", nodeID)
 	}
 
 	b := make([]byte, 8)
 	_, _ = rand.Read(b)
 	reqID := hex.EncodeToString(b)
+	msg.RequestID = reqID
 
 	ch := make(chan BrowseMessage, 1)
 	sess.pendMu.Lock()
@@ -1155,11 +1155,11 @@ func (h *Hub) BrowseRemoteNode(ctx context.Context, nodeID, path string) (fsbrow
 	}
 
 	sess.sendMu.Lock()
-	sendErr := sess.stream.Send(&BrowseMessage{RequestID: reqID, Path: path})
+	sendErr := sess.stream.Send(&msg)
 	sess.sendMu.Unlock()
 	if sendErr != nil {
 		cleanup()
-		return fsbrowse.BrowseResult{}, sendErr
+		return BrowseMessage{}, sendErr
 	}
 
 	waitCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
@@ -1167,19 +1167,37 @@ func (h *Hub) BrowseRemoteNode(ctx context.Context, nodeID, path string) (fsbrow
 	select {
 	case <-waitCtx.Done():
 		cleanup()
-		return fsbrowse.BrowseResult{}, waitCtx.Err()
+		return BrowseMessage{}, waitCtx.Err()
 	case resp, ok := <-ch:
 		if !ok {
-			return fsbrowse.BrowseResult{}, fmt.Errorf("remote node %q disconnected during browse", nodeID)
+			return BrowseMessage{}, fmt.Errorf("remote node %q disconnected during request", nodeID)
 		}
 		if resp.Error != "" {
-			return fsbrowse.BrowseResult{}, fmt.Errorf("%s", resp.Error)
+			return BrowseMessage{}, fmt.Errorf("%s", resp.Error)
 		}
-		if resp.Result == nil {
-			return fsbrowse.BrowseResult{}, fmt.Errorf("empty browse response from %q", nodeID)
-		}
-		return *resp.Result, nil
+		return resp, nil
 	}
+}
+
+// BrowseRemoteNode lists subdirectories at path on a connected remote node.
+func (h *Hub) BrowseRemoteNode(ctx context.Context, nodeID, path string) (fsbrowse.BrowseResult, error) {
+	resp, err := h.sendBrowseStreamRequest(ctx, nodeID, BrowseMessage{Path: path})
+	if err != nil {
+		return fsbrowse.BrowseResult{}, err
+	}
+	if resp.Result == nil {
+		return fsbrowse.BrowseResult{}, fmt.Errorf("empty browse response from %q", nodeID)
+	}
+	return *resp.Result, nil
+}
+
+// FetchRemoteNodeLogs retrieves recent buffered log output from a connected remote node.
+func (h *Hub) FetchRemoteNodeLogs(ctx context.Context, nodeID string) (string, error) {
+	resp, err := h.sendBrowseStreamRequest(ctx, nodeID, BrowseMessage{Action: "logs"})
+	if err != nil {
+		return "", err
+	}
+	return resp.LogsText, nil
 }
 
 type browseStreamWrapper struct {

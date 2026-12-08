@@ -20,6 +20,7 @@ import (
 
 	"github.com/crocokyle/Squisharr/internal/compiler"
 	"github.com/crocokyle/Squisharr/internal/fsbrowse"
+	"github.com/crocokyle/Squisharr/internal/logs"
 	"github.com/crocokyle/Squisharr/internal/metrics"
 	"github.com/crocokyle/Squisharr/internal/nodegrpc"
 	"github.com/crocokyle/Squisharr/internal/progress"
@@ -31,6 +32,9 @@ import (
 )
 
 func main() {
+	nodeLogBuf := logs.NewRingBuffer(2 << 20)
+	log.SetOutput(io.MultiWriter(os.Stderr, nodeLogBuf))
+
 	if exePath, err := os.Executable(); err == nil {
 		_ = os.Remove(exePath + ".old")
 	}
@@ -150,7 +154,7 @@ func main() {
 	deliverySem := make(chan struct{}, 1)
 	pendingDeliveries := 0
 
-	go runBrowseStreamLoop(ctx, conn, nodeID)
+	go runBrowseStreamLoop(ctx, conn, nodeID, nodeLogBuf)
 
 	for {
 		select {
@@ -362,7 +366,7 @@ func buildHTTPStreamURL(serverAddr, streamPath string, httpPort int) string {
 	return fmt.Sprintf("http://%s:%d%s", host, httpPort, streamPath)
 }
 
-func runBrowseStreamLoop(ctx context.Context, conn *grpc.ClientConn, nodeID string) {
+func runBrowseStreamLoop(ctx context.Context, conn *grpc.ClientConn, nodeID string, nodeLogBuf *logs.RingBuffer) {
 	for {
 		if ctx.Err() != nil {
 			return
@@ -394,12 +398,18 @@ func runBrowseStreamLoop(ctx context.Context, conn *grpc.ClientConn, nodeID stri
 			if err := stream.RecvMsg(&msg); err != nil {
 				break
 			}
-			res, bErr := fsbrowse.Browse(msg.Path)
 			reply := &nodegrpc.BrowseMessage{RequestID: msg.RequestID}
-			if bErr != nil {
-				reply.Error = bErr.Error()
+			if msg.Action == "logs" {
+				if nodeLogBuf != nil {
+					reply.LogsText = nodeLogBuf.String()
+				}
 			} else {
-				reply.Result = &res
+				res, bErr := fsbrowse.Browse(msg.Path)
+				if bErr != nil {
+					reply.Error = bErr.Error()
+				} else {
+					reply.Result = &res
+				}
 			}
 			if err := stream.SendMsg(reply); err != nil {
 				break
