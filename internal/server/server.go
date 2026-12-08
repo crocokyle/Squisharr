@@ -1177,9 +1177,9 @@ func (s *Server) handleJobsByStatus(status db.JobStatus, isTest bool) http.Handl
 		var jobs []db.EnrichedJob
 		var err error
 		if status == db.JobStatusQueued && s.sched != nil && !s.sched.GetIntelligentQueuing() {
-			jobs, err = s.store.ListEnrichedQueuedJobsSortedFiltered(isTest, 200, s.sched.GetQueueSort(), q)
+			jobs, err = s.store.ListEnrichedQueuedJobsSortedFiltered(isTest, 10000, s.sched.GetQueueSort(), q)
 		} else {
-			jobs, err = s.store.ListEnrichedJobsByStatusFiltered(status, isTest, 200, q)
+			jobs, err = s.store.ListEnrichedJobsByStatusFiltered(status, isTest, 10000, q)
 			if err == nil && status == db.JobStatusQueued && s.sched != nil && s.sched.GetIntelligentQueuing() {
 				jobs = s.sched.PrioritizeEnrichedJobs(jobs)
 			}
@@ -1230,7 +1230,7 @@ func (s *Server) applyLiveProgress(jobs []db.EnrichedJob) {
 func (s *Server) handleCompleteEntries(isTest bool) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		q := strings.TrimSpace(r.URL.Query().Get("q"))
-		jobs, err := s.store.ListCompleteEntries(isTest, 200, q)
+		jobs, err := s.store.ListCompleteEntries(isTest, 10000, q)
 		if err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 			return

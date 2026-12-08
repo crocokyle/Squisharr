@@ -317,7 +317,7 @@ func (d *DB) ListEnrichedQueuedJobsSortedFiltered(isTest bool, limit int, sortKe
 		return d.ListEnrichedJobsByStatusFiltered(JobStatusQueued, isTest, limit, search)
 	}
 	if limit <= 0 {
-		limit = 200
+		limit = 10000
 	}
 	jobs, err := d.ListEnrichedJobsByStatusFiltered(JobStatusQueued, isTest, 100000, search)
 	if err != nil || len(jobs) <= 1 {

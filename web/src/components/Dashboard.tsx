@@ -439,17 +439,17 @@ export function Dashboard({
             </div>
           </div>
 
-          <div className="relative min-h-[16rem] w-full flex-1">
+          <div className="relative h-64 min-h-[12rem] w-full flex-1">
             {stats === null ? (
-              <div className="flex h-full min-h-[16rem] w-full items-center justify-center rounded-lg border border-dashed border-neutral-800/80 text-xs text-neutral-500">
+              <div className="flex h-full min-h-[12rem] w-full items-center justify-center rounded-lg border border-dashed border-neutral-800/80 text-xs text-neutral-500">
                 Loading job history...
               </div>
             ) : (stats.throughput?.length ?? 0) === 0 ? (
-              <div className="flex h-full min-h-[16rem] w-full items-center justify-center rounded-lg border border-dashed border-neutral-800/80 text-xs text-neutral-500">
+              <div className="flex h-full min-h-[12rem] w-full items-center justify-center rounded-lg border border-dashed border-neutral-800/80 text-xs text-neutral-500">
                 No completed transcodes yet
               </div>
             ) : (
-              <ResponsiveContainer width="100%" height="100%">
+              <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={192}>
                 <LineChart data={stats?.throughput ?? []} margin={{ top: 8, right: 8, bottom: 4, left: 0 }}>
                   <CartesianGrid strokeDasharray="3 3" stroke="#171717" />
                   <XAxis dataKey="bucket" stroke="#737373" fontSize={12} />

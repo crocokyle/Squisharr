@@ -1225,7 +1225,7 @@ func (d *DB) ListEnrichedJobsByStatus(status JobStatus, isTest bool, limit int) 
 // ListEnrichedJobsByStatusFiltered returns jobs filtered by optional case-insensitive file path substring.
 func (d *DB) ListEnrichedJobsByStatusFiltered(status JobStatus, isTest bool, limit int, search string) ([]EnrichedJob, error) {
 	if limit <= 0 {
-		limit = 200
+		limit = 10000
 	}
 	filterClause := `WHERE j.status = ? AND j.is_test = ?`
 	args := []any{string(status), boolToInt(isTest)}
