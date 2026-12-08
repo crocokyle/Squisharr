@@ -1308,8 +1308,9 @@ func (p *slotPool) tryAcquire(jobID string, slotType db.WorkerType, limits Worke
 	if p.inFlight[jobID] {
 		return false
 	}
-	// Backpressure: pause new GPU/CPU dispatches while a finished output is already awaiting/in delivery.
-	if slotType != db.WorkerIO && p.pendingDeliveries >= 1 {
+	// Backpressure: allow 1 finished output to be delivering while starting the next job;
+	// pause new GPU/CPU dispatches once 2+ outputs are backed up awaiting/in delivery.
+	if slotType != db.WorkerIO && p.pendingDeliveries >= 2 {
 		return false
 	}
 	limit := limits.IO
@@ -1838,10 +1839,20 @@ func (s *Scheduler) ClaimRemoteJob(_ context.Context, req *nodegrpc.ClaimJobRequ
 		if slot == db.WorkerGPU && !req.HasNVENC {
 			return false
 		}
-		// Backpressure: pause new GPU/CPU claims while a finished output is already awaiting/in delivery,
-		// or if the server's dedicated delivery queue already has 3+ remote outputs pending verification/move.
-		if slot != db.WorkerIO && (req.PendingDeliveries >= 1 || s.remoteDeliveryPending.Load() >= 3) {
-			return false
+		// Backpressure: allow 1 local delivery in flight, pause at 2+ pending node deliveries.
+		// On the server delivery queue, pause completely at 4+ pending, and softly ramp up
+		// (1 active GPU/CPU job per node) when draining through 2-3 pending deliveries.
+		if slot != db.WorkerIO {
+			if req.PendingDeliveries >= 2 {
+				return false
+			}
+			srvPending := s.remoteDeliveryPending.Load()
+			if srvPending >= 4 {
+				return false
+			}
+			if srvPending >= 2 && (req.ActiveWorkers.GPU+req.ActiveWorkers.CPU) >= 1 {
+				return false
+			}
 		}
 		if effectiveLimits != nil {
 			switch slot {

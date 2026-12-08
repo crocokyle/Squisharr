@@ -990,39 +990,23 @@ func TestClaimRemoteJobDeliveryBackpressure(t *testing.T) {
 	sched := New(store, nil, cfg, compiler.CPUProvider{}, "ffmpeg", "ffprobe")
 	sched.SetIntelligentQueuing(false)
 
-	// When PendingDeliveries >= 1, GPU/CPU claims are paused so Waiting for I/O does not pile up.
+	// When PendingDeliveries >= 2, GPU/CPU claims pause so Waiting for I/O does not pile up.
 	blockedResp, err := sched.ClaimRemoteJob(context.Background(), &nodegrpc.ClaimJobRequest{
 		NodeID:            "KYLES-PC",
 		HasNVENC:          true,
 		ActiveWorkers:     nodegrpc.NodeWorkers{GPU: 0, CPU: 0, IO: 0},
 		MaxWorkers:        &nodegrpc.NodeWorkers{GPU: 1, CPU: 2, IO: 1},
-		PendingDeliveries: 1,
+		PendingDeliveries: 2,
 	})
 	if err != nil {
 		t.Fatalf("ClaimRemoteJob (backpressure): %v", err)
 	}
 	if blockedResp.HasJob {
-		t.Fatalf("expected GPU/CPU claims to pause when PendingDeliveries=1, got %+v", blockedResp)
+		t.Fatalf("expected GPU/CPU claims to pause when PendingDeliveries=2, got %+v", blockedResp)
 	}
 
-	// Once PendingDeliveries drops to 0, claiming resumes.
-	okResp, err := sched.ClaimRemoteJob(context.Background(), &nodegrpc.ClaimJobRequest{
-		NodeID:            "KYLES-PC",
-		HasNVENC:          true,
-		ActiveWorkers:     nodegrpc.NodeWorkers{GPU: 0, CPU: 0, IO: 0},
-		MaxWorkers:        &nodegrpc.NodeWorkers{GPU: 1, CPU: 2, IO: 1},
-		PendingDeliveries: 0,
-	})
-	if err != nil {
-		t.Fatalf("ClaimRemoteJob (drained): %v", err)
-	}
-	if !okResp.HasJob || okResp.JobID != "bp-gpu-job" {
-		t.Fatalf("expected job to be claimed once PendingDeliveries=0, got %+v", okResp)
-	}
-
-	// Server-side delivery backpressure: if 3+ remote outputs are pending verification/move on the server,
-	// new GPU/CPU claims pause even if the requesting node has PendingDeliveries=0.
-	sched.remoteDeliveryPending.Store(3)
+	// Server-side delivery backpressure: at 4+ pending, GPU/CPU claims pause completely.
+	sched.remoteDeliveryPending.Store(4)
 	srvBlocked, err := sched.ClaimRemoteJob(context.Background(), &nodegrpc.ClaimJobRequest{
 		NodeID:            "Anuhea",
 		HasNVENC:          true,
@@ -1034,7 +1018,38 @@ func TestClaimRemoteJobDeliveryBackpressure(t *testing.T) {
 		t.Fatalf("ClaimRemoteJob (server delivery backpressure): %v", err)
 	}
 	if srvBlocked.HasJob {
-		t.Fatalf("expected GPU/CPU claims to pause when server remoteDeliveryPending=3, got %+v", srvBlocked)
+		t.Fatalf("expected GPU/CPU claims to pause when server remoteDeliveryPending=4, got %+v", srvBlocked)
+	}
+
+	// Soft ramp-up: when server queue drains to 2-3, an idle node can claim 1 job (and 2nd active waits).
+	sched.remoteDeliveryPending.Store(2)
+	secondBlocked, err := sched.ClaimRemoteJob(context.Background(), &nodegrpc.ClaimJobRequest{
+		NodeID:            "Anuhea",
+		HasNVENC:          true,
+		ActiveWorkers:     nodegrpc.NodeWorkers{GPU: 1, CPU: 0, IO: 0},
+		MaxWorkers:        &nodegrpc.NodeWorkers{GPU: 2, CPU: 2, IO: 1},
+		PendingDeliveries: 0,
+	})
+	if err != nil {
+		t.Fatalf("ClaimRemoteJob (soft ramp cap): %v", err)
+	}
+	if secondBlocked.HasJob {
+		t.Fatalf("expected 2nd active job to wait during remoteDeliveryPending=2 soft ramp, got %+v", secondBlocked)
+	}
+
+	// Once PendingDeliveries drops to 1 and server delivery queue drains to 2, claiming resumes.
+	okResp, err := sched.ClaimRemoteJob(context.Background(), &nodegrpc.ClaimJobRequest{
+		NodeID:            "KYLES-PC",
+		HasNVENC:          true,
+		ActiveWorkers:     nodegrpc.NodeWorkers{GPU: 0, CPU: 0, IO: 0},
+		MaxWorkers:        &nodegrpc.NodeWorkers{GPU: 1, CPU: 2, IO: 1},
+		PendingDeliveries: 1,
+	})
+	if err != nil {
+		t.Fatalf("ClaimRemoteJob (drained): %v", err)
+	}
+	if !okResp.HasJob || okResp.JobID != "bp-gpu-job" {
+		t.Fatalf("expected job to be claimed once PendingDeliveries=1 and remoteDeliveryPending=2, got %+v", okResp)
 	}
 }
 
