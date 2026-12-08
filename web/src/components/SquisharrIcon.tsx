@@ -9,15 +9,15 @@ export function SquisharrIcon({ className = 'h-6 w-6' }: { className?: string })
       <style>{`
         @keyframes squisharrLogoLeft {
           0%, 100% { transform: translateX(0px); }
-          50% { transform: translateX(0.9px); }
+          50% { transform: translateX(4.2px); }
         }
         @keyframes squisharrLogoRight {
           0%, 100% { transform: translateX(0px); }
-          50% { transform: translateX(-0.9px); }
+          50% { transform: translateX(-4.2px); }
         }
         @keyframes squisharrLogoFile {
           0%, 100% { transform: scaleX(1) scaleY(1); }
-          50% { transform: scaleX(0.9) scaleY(1.06); }
+          50% { transform: scaleX(0.24) scaleY(1.22); }
         }
         .sq-jaw-l { animation: squisharrLogoLeft 1.6s ease-in-out infinite; }
         .sq-jaw-r { animation: squisharrLogoRight 1.6s ease-in-out infinite; }

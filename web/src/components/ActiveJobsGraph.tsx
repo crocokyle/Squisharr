@@ -668,15 +668,15 @@ export function ActiveJobsGraph({
       <style>{`
         @keyframes squisharrViseLeft {
           0%, 100% { transform: translateX(0px); }
-          50% { transform: translateX(0.9px); }
+          50% { transform: translateX(4.2px); }
         }
         @keyframes squisharrViseRight {
           0%, 100% { transform: translateX(0px); }
-          50% { transform: translateX(-0.9px); }
+          50% { transform: translateX(-4.2px); }
         }
         @keyframes squisharrViseFile {
           0%, 100% { transform: scaleX(1) scaleY(1); }
-          50% { transform: scaleX(0.9) scaleY(1.06); }
+          50% { transform: scaleX(0.24) scaleY(1.22); }
         }
         .vise-jaw-left { animation: squisharrViseLeft 1.6s ease-in-out infinite; }
         .vise-jaw-right { animation: squisharrViseRight 1.6s ease-in-out infinite; }
