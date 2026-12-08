@@ -175,8 +175,9 @@ export function JobTable({ tab, mode = 'live', refreshKey = 0, searchQuery = '',
   const [jobs, setJobs] = useState<EnrichedJob[]>([]);
   const [loading, setLoading] = useState(true);
   const [pageIndex, setPageIndex] = useState(0);
-  const [sortKey, setSortKey] = useState<SortKey | null>(null);
-  const [sortDir, setSortDir] = useState<'asc' | 'desc'>('asc');
+  const isTimeSortedTab = (t: TableProps['tab']) => t === 'success' || t === 'failures' || t === 'complete';
+  const [sortKey, setSortKey] = useState<SortKey | null>(() => (isTimeSortedTab(tab) ? 'time' : null));
+  const [sortDir, setSortDir] = useState<'asc' | 'desc'>(() => (isTimeSortedTab(tab) ? 'desc' : 'asc'));
   const [deleteTarget, setDeleteTarget] = useState<EnrichedJob | null>(null);
   const [deleteErr, setDeleteErr] = useState('');
   const [statusTooltipHover, setStatusTooltipHover] = useState(false);
@@ -187,7 +188,8 @@ export function JobTable({ tab, mode = 'live', refreshKey = 0, searchQuery = '',
   const fetchSeqRef = useRef(0);
   const headerRowRef = useRef<HTMLTableRowElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
-  const prevTabModeRef = useRef(`${tab}:${mode}`);
+  const prevTabModeRef = useRef(`${tab}:${mode}:${searchQuery}`);
+  const prevTabOnlyRef = useRef(`${tab}:${mode}`);
   const preservedHeightRef = useRef(0);
   const [colWidths, setColWidths] = useState<Record<string, number>>(() => {
     try {
@@ -376,11 +378,22 @@ export function JobTable({ tab, mode = 'live', refreshKey = 0, searchQuery = '',
 
   useEffect(() => {
     const key = `${tab}:${mode}:${searchQuery}`;
+    const tabKey = `${tab}:${mode}`;
     const tabChanged = prevTabModeRef.current !== key;
+    const switchedTabOrMode = prevTabOnlyRef.current !== tabKey;
     prevTabModeRef.current = key;
+    prevTabOnlyRef.current = tabKey;
     if (tabChanged) {
       preservedHeightRef.current = containerRef.current?.offsetHeight ?? 0;
       setPageIndex(0);
+    }
+    if (switchedTabOrMode) {
+      if (isTimeSortedTab(tab)) {
+        setSortKey('time');
+        setSortDir('desc');
+      } else if (tab === 'active') {
+        setSortKey(null);
+      }
     }
     if (tab === 'queue') {
       const mapped = queueSortToHeaderSort(queueSort);
