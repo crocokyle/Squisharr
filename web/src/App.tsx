@@ -267,9 +267,7 @@ export default function App() {
             }}
             className="flex items-center gap-3 rounded-lg transition-opacity hover:opacity-85 focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-500"
           >
-            <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-sky-500/20 text-sky-400">
-              <SquisharrIcon className="h-5 w-5" />
-            </div>
+            <SquisharrIcon className="h-8 w-11 shrink-0" />
             <div className="flex items-center gap-2">
               <h1 className="text-base font-bold tracking-tight text-white">Squisharr</h1>
               {appVersion && (
