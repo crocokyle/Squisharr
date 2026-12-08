@@ -183,7 +183,7 @@ export function NodeSettingsModal({
       className={
         inline
           ? 'space-y-4'
-          : 'w-full max-w-md space-y-4 rounded-xl border border-neutral-800 bg-neutral-950 p-5 shadow-2xl'
+          : 'w-full max-w-md max-h-[90vh] overflow-y-auto space-y-4 rounded-xl border border-neutral-800 bg-neutral-950 p-5 shadow-2xl'
       }
     >
       <div className="flex items-center justify-between">
@@ -446,7 +446,7 @@ export function NodeSettingsModal({
           {formBody}
         </section>
       ) : (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4" role="dialog" aria-modal="true" aria-label="Node Settings">
+        <div className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto bg-black/70 p-4" role="dialog" aria-modal="true" aria-label="Node Settings">
           {formBody}
         </div>
       )}
