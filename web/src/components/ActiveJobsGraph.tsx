@@ -806,7 +806,7 @@ export function ActiveJobsGraph({
             left: serverPos.x,
             top: serverPos.y,
             width: customSizes.local?.w ?? 256,
-            height: customSizes.local?.h,
+            minHeight: customSizes.local?.h,
           }}
         >
           <div className="mb-2 flex shrink-0 items-center justify-between gap-2">
@@ -819,11 +819,7 @@ export function ActiveJobsGraph({
           {serverJobs.length === 0 ? (
             <p className="text-[11px] text-neutral-500">Idle</p>
           ) : (
-            <div
-              className={`${
-                customSizes.local?.h ? 'min-h-0 flex-1' : 'max-h-40'
-              } space-y-1.5 overflow-y-auto pr-0.5`}
-            >
+            <div className="max-h-80 space-y-1.5 overflow-y-auto pr-0.5">
               {serverJobs.map((j) => renderJobChip(j, customSizes.local?.w ?? 256))}
             </div>
           )}
@@ -872,7 +868,7 @@ export function ActiveJobsGraph({
               data-node-id={rn.id}
               onPointerDown={startNodeDrag(rn.id, pos)}
               className="group absolute -translate-x-1/2 -translate-y-1/2 flex cursor-grab flex-col rounded-xl border border-neutral-800 bg-neutral-950/95 p-3 shadow-xl active:cursor-grabbing"
-              style={{ left: pos.x, top: pos.y, width: rWidth, height: rHeight }}
+              style={{ left: pos.x, top: pos.y, width: rWidth, minHeight: rHeight }}
             >
               <div className="mb-2 flex shrink-0 items-center justify-between gap-2">
                 <span className="inline-flex min-w-0 items-center gap-1.5 text-xs font-semibold text-white">
@@ -886,11 +882,7 @@ export function ActiveJobsGraph({
               {rJobs.length === 0 ? (
                 <p className="text-[11px] text-neutral-500">{rn.paused ? 'Paused' : 'Idle'}</p>
               ) : (
-                <div
-                  className={`${
-                    rHeight ? 'min-h-0 flex-1' : 'max-h-40'
-                  } space-y-1.5 overflow-y-auto pr-0.5`}
-                >
+                <div className="max-h-80 space-y-1.5 overflow-y-auto pr-0.5">
                   {rJobs.map((j) => renderJobChip(j, rWidth))}
                 </div>
               )}
