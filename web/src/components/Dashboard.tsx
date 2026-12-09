@@ -290,6 +290,22 @@ export function Dashboard({
                           Auto Scaling
                         </span>
                       )}
+                      {node.schedule_state === 'scheduled_off' && (
+                        <span
+                          title="Node is currently in a scheduled off/drain window and will not claim new jobs"
+                          className="inline-flex items-center rounded bg-neutral-800 px-1.5 py-0.5 text-[10px] font-medium text-neutral-300"
+                        >
+                          Scheduled Off
+                        </span>
+                      )}
+                      {node.schedule_state === 'throttled' && (
+                        <span
+                          title="Node worker limits are currently throttled by its active schedule"
+                          className="inline-flex items-center rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-300"
+                        >
+                          Scheduled Limit
+                        </span>
+                      )}
                     </div>
                   </div>
                 </div>

@@ -1649,3 +1649,41 @@ func TestForceScanReevaluatesSuccessFilesForBitrateGating(t *testing.T) {
 	jobs, _ := store.ListJobsByStatus(db.JobStatusQueued, 10)
 	t.Fatalf("expected Force Rescan to re-evaluate and queue high-bitrate FileStatusSuccess file, got queued=%+v", jobs)
 }
+
+func TestSetNodeScheduleEndpoint(t *testing.T) {
+	t.Setenv("SQUISHARR_DISABLE_UPDATE_CHECK", "1")
+	cfg := config.Config{ConfigDir: t.TempDir(), CacheDir: t.TempDir()}
+	store, err := db.Open(filepath.Join(cfg.ConfigDir, "test.db"))
+	if err != nil {
+		t.Fatalf("db.Open: %v", err)
+	}
+	defer store.Close()
+
+	logStore, _ := logs.NewStore(t.TempDir())
+	sched := scheduler.New(store, logStore, cfg, compiler.CPUProvider{}, "ffmpeg", "ffprobe")
+	srv := New(cfg, store, logStore, sched, compiler.CPUProvider{})
+
+	now := time.Now()
+	s := db.NormalizeNodeSchedule(db.NodeSchedule{Enabled: true})
+	s.Days[int(now.Weekday())][now.Hour()] = db.NodeScheduleSlot{Mode: db.ScheduleOff}
+	body, _ := json.Marshal(s)
+
+	putRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(putRec, httptest.NewRequest(http.MethodPut, "/api/nodes/local/schedule", bytes.NewReader(body)))
+	if putRec.Code != http.StatusOK {
+		t.Fatalf("PUT /api/nodes/local/schedule failed: %d %s", putRec.Code, putRec.Body.String())
+	}
+
+	getRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(getRec, httptest.NewRequest(http.MethodGet, "/api/nodes", nil))
+	if getRec.Code != http.StatusOK {
+		t.Fatalf("GET /api/nodes failed: %d", getRec.Code)
+	}
+	var nodes []nodegrpc.RemoteNode
+	if err := json.Unmarshal(getRec.Body.Bytes(), &nodes); err != nil {
+		t.Fatalf("decode /api/nodes: %v", err)
+	}
+	if len(nodes) == 0 || nodes[0].Schedule == nil || !nodes[0].Schedule.Enabled || nodes[0].ScheduleState != "scheduled_off" {
+		t.Fatalf("expected local node schedule_state=scheduled_off, got %+v", nodes)
+	}
+}

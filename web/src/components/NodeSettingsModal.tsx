@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react';
 import { AlertTriangle, ArrowUpCircle, FolderOpen, Trash2, X } from 'lucide-react';
-import { api, RemoteNode } from '../api';
+import { api, NodeSchedule, RemoteNode } from '../api';
 import { FileBrowserModal } from './FileBrowserModal';
+import { NodeScheduleGrid, normalizeSchedule } from './NodeScheduleGrid';
 
 interface NodeSettingsModalProps {
   node: RemoteNode | null;
@@ -31,6 +32,7 @@ export function NodeSettingsModal({
   const [allowCPUForGPUDraft, setAllowCPUForGPUDraft] = useState(false);
   const [allowGPUForCPUDraft, setAllowGPUForCPUDraft] = useState(false);
   const [autoWorkersDraft, setAutoWorkersDraft] = useState(true);
+  const [scheduleDraft, setScheduleDraft] = useState<NodeSchedule>(() => normalizeSchedule(null));
   const [iqFetched, setIqFetched] = useState(false);
   const [browsingCache, setBrowsingCache] = useState(false);
   const [settingsErr, setSettingsErr] = useState('');
@@ -49,6 +51,7 @@ export function NodeSettingsModal({
     setAllowCPUForGPUDraft(Boolean(node.allow_cpu_for_gpu));
     setAllowGPUForCPUDraft((node.capabilities ? node.capabilities.includes('gpu') : node.has_nvenc) && Boolean(node.allow_gpu_for_cpu));
     setAutoWorkersDraft(node.auto_workers !== false);
+    setScheduleDraft(normalizeSchedule(node.schedule));
     if (intelligentQueuingProp === undefined) {
       api.getWorkers().then((w) => setIqFetched(Boolean(w.intelligent_queuing))).catch(() => {});
     }
@@ -100,6 +103,7 @@ export function NodeSettingsModal({
       let nextAllowGPUForCPU = Boolean(node.allow_gpu_for_cpu);
       let nextAutoWorkers = node.auto_workers !== false;
       let nextEffectiveAuto = intelligentQueuing || nextAutoWorkers;
+      let nextSchedule = node.schedule;
 
       if (trimmedName !== (node.hostname || node.node_id)) {
         const res = await api.renameNode(node.node_id, trimmedName);
@@ -145,6 +149,10 @@ export function NodeSettingsModal({
         nextAutoWorkers = res.auto_workers;
         nextEffectiveAuto = res.effective_auto_workers;
       }
+      if (JSON.stringify(scheduleDraft) !== JSON.stringify(normalizeSchedule(node.schedule))) {
+        const res = await api.setNodeSchedule(node.node_id, scheduleDraft);
+        nextSchedule = res.schedule;
+      }
 
       onSaved({
         ...node,
@@ -158,6 +166,7 @@ export function NodeSettingsModal({
         allow_gpu_for_cpu: nextAllowGPUForCPU,
         auto_workers: nextAutoWorkers,
         effective_auto_workers: nextEffectiveAuto,
+        schedule: nextSchedule,
       });
       onClose();
     } catch (err) {
@@ -183,7 +192,7 @@ export function NodeSettingsModal({
       className={
         inline
           ? 'space-y-4'
-          : 'w-full max-w-md max-h-[90vh] overflow-y-auto space-y-4 rounded-xl border border-neutral-800 bg-neutral-950 p-5 shadow-2xl'
+          : `w-full ${scheduleDraft.enabled ? 'max-w-2xl' : 'max-w-md'} max-h-[90vh] overflow-y-auto space-y-4 rounded-xl border border-neutral-800 bg-neutral-950 p-5 shadow-2xl`
       }
     >
       <div className="flex items-center justify-between">
@@ -395,6 +404,12 @@ export function NodeSettingsModal({
               </div>
             )}
           </div>
+          <NodeScheduleGrid
+            value={scheduleDraft}
+            baseCaps={node.workers}
+            hasGPU={hasGPU}
+            onChange={setScheduleDraft}
+          />
           {updateStatus && <p className="rounded-lg bg-emerald-500/15 px-3 py-2 text-xs text-emerald-300">{updateStatus}</p>}
           {settingsErr && <p className="rounded-lg bg-rose-500/15 px-3 py-2 text-xs text-rose-300">{settingsErr}</p>}
           <div className="flex items-center justify-between pt-2">

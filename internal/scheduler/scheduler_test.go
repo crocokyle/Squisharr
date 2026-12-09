@@ -1438,3 +1438,70 @@ func TestLearnedIOCapPreventsOscillation(t *testing.T) {
 		t.Fatalf("expected learned server IO remote cap to reset after TTL, got %d", got)
 	}
 }
+
+func TestEvaluateNodeScheduleAndClaimRemoteJobRespectsSchedule(t *testing.T) {
+	base := WorkerCounts{GPU: 4, CPU: 8, IO: 6}
+	now := time.Now()
+	day := int(now.Weekday())
+	hour := now.Hour()
+
+	// Disabled schedule -> full caps
+	disabled := db.NormalizeNodeSchedule(db.NodeSchedule{Enabled: false})
+	disabled.Days[day][hour] = db.NodeScheduleSlot{Mode: db.ScheduleOff}
+	decDisabled := EvaluateNodeSchedule(disabled, base, now)
+	if !decDisabled.Allowed || decDisabled.State != "active" || decDisabled.Caps != base {
+		t.Fatalf("expected disabled schedule to allow full caps, got %+v", decDisabled)
+	}
+
+	// Off slot -> disallowed (graceful drain)
+	offSched := db.NormalizeNodeSchedule(db.NodeSchedule{Enabled: true})
+	offSched.Days[day][hour] = db.NodeScheduleSlot{Mode: db.ScheduleOff}
+	decOff := EvaluateNodeSchedule(offSched, base, now)
+	if decOff.Allowed || decOff.State != "scheduled_off" {
+		t.Fatalf("expected off slot to disallow new claims, got %+v", decOff)
+	}
+
+	// Custom slot -> clamped to baseCaps and marked throttled
+	customSched := db.NormalizeNodeSchedule(db.NodeSchedule{Enabled: true})
+	customSched.Days[day][hour] = db.NodeScheduleSlot{Mode: db.ScheduleCustom, GPU: 1, CPU: 2, IO: 10}
+	decCustom := EvaluateNodeSchedule(customSched, base, now)
+	if !decCustom.Allowed || decCustom.State != "throttled" || decCustom.Caps != (WorkerCounts{GPU: 1, CPU: 2, IO: 6}) {
+		t.Fatalf("expected throttled caps {1,2,6}, got %+v", decCustom)
+	}
+
+	// End-to-end ClaimRemoteJob check: scheduled_off blocks claiming new jobs.
+	cfg := config.Config{ConfigDir: t.TempDir(), CacheDir: t.TempDir()}
+	store, err := db.Open(filepath.Join(cfg.ConfigDir, "test.db"))
+	if err != nil {
+		t.Fatalf("db.Open: %v", err)
+	}
+	defer store.Close()
+
+	prof, _ := store.CreateProfile("Balanced", `{"container":{"mode":"any_of","target":"mkv"},"video":{"mode":"any_of","codecs":["hevc"],"quality_preset":"balanced"}}`)
+	lib, _ := store.CreateLibrary("Movies", []string{t.TempDir()}, prof.ID, true, false)
+	mf := &db.MediaFile{
+		LibraryID: lib.ID, Path: "/movies/sched.mkv", SizeBytes: 1000, MtimeNS: 1,
+		FFprobeJSON: `{"format":{"format_name":"matroska","duration":"100"},"streams":[{"index":0,"codec_type":"video","codec_name":"h264","width":1920,"height":1080}]}`,
+		Status:      db.FileStatusQueued,
+	}
+	_ = store.UpsertMediaFile(mf)
+	_ = store.CreateJob(&db.Job{
+		ID: "sched-job-1", FileID: mf.ID, LibraryID: lib.ID, WorkerType: db.WorkerGPU,
+		ProfileVersion: prof.Version, TaskDiffJSON: "[]", Status: db.JobStatusQueued,
+		OriginalSizeBytes: 1000, QueuedAt: now.UTC(),
+	})
+	_ = store.UpsertRemoteNode(db.RemoteNodeRecord{NodeID: "sched-node", Hostname: "SCHED-NODE", CPUCores: 8})
+	_ = store.SetNodeSchedule("sched-node", offSched)
+
+	sched := New(store, nil, cfg, compiler.CPUProvider{}, "ffmpeg", "ffprobe")
+	resp, err := sched.ClaimRemoteJob(context.Background(), &nodegrpc.ClaimJobRequest{
+		NodeID: "sched-node", HasNVENC: true, AutoWorkers: false,
+		MaxWorkers: &nodegrpc.NodeWorkers{GPU: 4, CPU: 8, IO: 6},
+	})
+	if err != nil {
+		t.Fatalf("ClaimRemoteJob: %v", err)
+	}
+	if resp.HasJob {
+		t.Fatalf("expected scheduled_off node not to claim job, got %+v", resp)
+	}
+}

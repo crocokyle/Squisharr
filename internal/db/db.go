@@ -217,6 +217,7 @@ CREATE TABLE IF NOT EXISTS remote_nodes (
 	_, _ = d.sql.Exec(`ALTER TABLE remote_nodes ADD COLUMN allow_cpu_for_gpu INTEGER NOT NULL DEFAULT 0;`)
 	_, _ = d.sql.Exec(`ALTER TABLE remote_nodes ADD COLUMN allow_gpu_for_cpu INTEGER NOT NULL DEFAULT 0;`)
 	_, _ = d.sql.Exec(`ALTER TABLE remote_nodes ADD COLUMN auto_workers INTEGER NOT NULL DEFAULT 1;`)
+	_, _ = d.sql.Exec(`ALTER TABLE remote_nodes ADD COLUMN schedule_json TEXT NOT NULL DEFAULT '';`)
 	_, _ = d.sql.Exec(`ALTER TABLE libraries ADD COLUMN thorough_health_check INTEGER NOT NULL DEFAULT 0;`)
 	_, _ = d.sql.Exec(`ALTER TABLE media_files ADD COLUMN duration_sec REAL NOT NULL DEFAULT 0;`)
 	_, _ = d.sql.Exec(`ALTER TABLE media_files ADD COLUMN video_codec TEXT NOT NULL DEFAULT '';`)

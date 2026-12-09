@@ -196,6 +196,15 @@ func (s *Scheduler) ClaimRemoteJob(ctx context.Context, req *nodegrpc.ClaimJobRe
 	activeCPU := max(req.ActiveWorkers.CPU, serverActive.CPU)
 	activeIO := max(req.ActiveWorkers.IO, serverActive.IO)
 
+	schedBase := WorkerCounts{GPU: 100, CPU: 100, IO: 100}
+	if req.MaxWorkers != nil {
+		schedBase = WorkerCounts{GPU: req.MaxWorkers.GPU, CPU: req.MaxWorkers.CPU, IO: req.MaxWorkers.IO}
+	}
+	schedDec := s.GetNodeScheduleDecision(req.NodeID, schedBase, time.Now())
+	if !schedDec.Allowed {
+		return &nodegrpc.ClaimJobResponse{HasJob: false}, nil
+	}
+
 	var bnCtx BottleneckContext
 	var effectiveLimits *WorkerCounts
 	if effectiveAuto {
@@ -205,7 +214,7 @@ func (s *Scheduler) ClaimRemoteJob(ctx context.Context, req *nodegrpc.ClaimJobRe
 			queued = prioritizeQueuedJobsForNode(queued, bnCtx, req.NodeID, req.HasNVENC, otherNVENC)
 		}
 		if req.MaxWorkers != nil {
-			cap := WorkerCounts{GPU: req.MaxWorkers.GPU, CPU: req.MaxWorkers.CPU, IO: req.MaxWorkers.IO}
+			cap := schedDec.Caps
 			active := WorkerCounts{GPU: activeGPU, CPU: activeCPU, IO: activeIO}
 			srvIOWait := s.GetServerIOWait()
 			effectiveIOWait := req.IOWaitPercent
@@ -282,11 +291,11 @@ func (s *Scheduler) ClaimRemoteJob(ctx context.Context, req *nodegrpc.ClaimJobRe
 		}
 		switch slot {
 		case db.WorkerGPU:
-			return activeGPU < req.MaxWorkers.GPU
+			return activeGPU < schedDec.Caps.GPU
 		case db.WorkerCPU:
-			return activeCPU < req.MaxWorkers.CPU
+			return activeCPU < schedDec.Caps.CPU
 		case db.WorkerIO:
-			return activeIO < req.MaxWorkers.IO
+			return activeIO < schedDec.Caps.IO
 		}
 		return false
 	}

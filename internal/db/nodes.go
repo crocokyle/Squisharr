@@ -6,6 +6,66 @@ import (
 	"time"
 )
 
+// ScheduleSlotMode controls how a node operates during a specific 1-hour slot.
+type ScheduleSlotMode string
+
+const (
+	ScheduleFull   ScheduleSlotMode = "full"
+	ScheduleOff    ScheduleSlotMode = "off"
+	ScheduleCustom ScheduleSlotMode = "custom"
+)
+
+// NodeScheduleSlot represents one hour in a 7x24 weekly schedule.
+type NodeScheduleSlot struct {
+	Mode ScheduleSlotMode `json:"mode"`
+	GPU  int              `json:"gpu,omitempty"`
+	CPU  int              `json:"cpu,omitempty"`
+	IO   int              `json:"io,omitempty"`
+}
+
+// NodeSchedule stores a 7-day x 24-hour weekly schedule for a node.
+// Days[0] = Sunday .. Days[6] = Saturday (matching Go's time.Weekday).
+type NodeSchedule struct {
+	Enabled bool                    `json:"enabled"`
+	Days    [7][24]NodeScheduleSlot `json:"days"`
+}
+
+// NormalizeNodeSchedule ensures all 7x24 slots have a valid mode and non-negative worker counts.
+func NormalizeNodeSchedule(s NodeSchedule) NodeSchedule {
+	for d := 0; d < 7; d++ {
+		for h := 0; h < 24; h++ {
+			slot := &s.Days[d][h]
+			switch slot.Mode {
+			case ScheduleOff:
+				slot.GPU, slot.CPU, slot.IO = 0, 0, 0
+			case ScheduleCustom:
+				if slot.GPU < 0 {
+					slot.GPU = 0
+				}
+				if slot.CPU < 0 {
+					slot.CPU = 0
+				}
+				if slot.IO < 0 {
+					slot.IO = 0
+				}
+			default:
+				slot.Mode = ScheduleFull
+				slot.GPU, slot.CPU, slot.IO = 0, 0, 0
+			}
+		}
+	}
+	return s
+}
+
+// ParseNodeSchedule parses JSON into a normalized NodeSchedule.
+func ParseNodeSchedule(raw string) NodeSchedule {
+	var s NodeSchedule
+	if raw != "" {
+		_ = json.Unmarshal([]byte(raw), &s)
+	}
+	return NormalizeNodeSchedule(s)
+}
+
 // RemoteNodeRecord represents a persisted remote node and its live worker/pause configuration.
 type RemoteNodeRecord struct {
 	NodeID         string
@@ -24,6 +84,7 @@ type RemoteNodeRecord struct {
 	AllowCPUForGPU bool
 	AllowGPUForCPU bool
 	AutoWorkers    bool
+	ScheduleJSON   string
 	LastHeartbeat  time.Time
 }
 
@@ -151,10 +212,47 @@ func (d *DB) SetAppSetting(key, value string) error {
 	return err
 }
 
+// GetNodeSchedule returns the normalized 7x24 schedule for "local" or a remote node.
+func (d *DB) GetNodeSchedule(nodeID string) (NodeSchedule, error) {
+	if nodeID == "" || nodeID == "local" {
+		raw, err := d.GetAppSetting("local_node_schedule")
+		if err != nil {
+			return NormalizeNodeSchedule(NodeSchedule{}), nil
+		}
+		return ParseNodeSchedule(raw), nil
+	}
+	var raw string
+	err := d.sql.QueryRow(`SELECT schedule_json FROM remote_nodes WHERE node_id = ?`, nodeID).Scan(&raw)
+	if err != nil {
+		return NormalizeNodeSchedule(NodeSchedule{}), err
+	}
+	return ParseNodeSchedule(raw), nil
+}
+
+// SetNodeSchedule persists the 7x24 schedule for "local" or a remote node.
+func (d *DB) SetNodeSchedule(nodeID string, sched NodeSchedule) error {
+	norm := NormalizeNodeSchedule(sched)
+	data, err := json.Marshal(norm)
+	if err != nil {
+		return err
+	}
+	if nodeID == "" || nodeID == "local" {
+		return d.SetAppSetting("local_node_schedule", string(data))
+	}
+	res, err := d.sql.Exec(`UPDATE remote_nodes SET schedule_json = ? WHERE node_id = ?`, string(data), nodeID)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return sql.ErrNoRows
+	}
+	return nil
+}
+
 // ListRemoteNodes returns all persisted remote nodes.
 func (d *DB) ListRemoteNodes() ([]RemoteNodeRecord, error) {
 	rows, err := d.sql.Query(
-		`SELECT node_id, hostname, cpu_cores, has_nvenc, nvenc_codecs_json, cache_dir, paused, gpu_workers, cpu_workers, io_workers, auto_update, run_on_startup, run_mode, allow_cpu_for_gpu, allow_gpu_for_cpu, auto_workers, last_heartbeat
+		`SELECT node_id, hostname, cpu_cores, has_nvenc, nvenc_codecs_json, cache_dir, paused, gpu_workers, cpu_workers, io_workers, auto_update, run_on_startup, run_mode, allow_cpu_for_gpu, allow_gpu_for_cpu, auto_workers, schedule_json, last_heartbeat
 		 FROM remote_nodes ORDER BY node_id ASC`,
 	)
 	if err != nil {
@@ -168,7 +266,7 @@ func (d *DB) ListRemoteNodes() ([]RemoteNodeRecord, error) {
 		var codecsJSON string
 		if err := rows.Scan(
 			&r.NodeID, &r.Hostname, &r.CPUCores, &hasNV, &codecsJSON, &r.CacheDir,
-			&paused, &r.GPUWorkers, &r.CPUWorkers, &r.IOWorkers, &autoUpd, &runStartup, &r.RunMode, &allowCPU, &allowGPU, &autoWorkers, &r.LastHeartbeat,
+			&paused, &r.GPUWorkers, &r.CPUWorkers, &r.IOWorkers, &autoUpd, &runStartup, &r.RunMode, &allowCPU, &allowGPU, &autoWorkers, &r.ScheduleJSON, &r.LastHeartbeat,
 		); err != nil {
 			return nil, err
 		}

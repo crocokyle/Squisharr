@@ -1392,4 +1392,62 @@ test.describe('Squisharr Web UI', () => {
 
     expect(errors).toEqual([]);
   });
+
+  test('Node Settings 7x24 schedule grid paints, saves, and shows Scheduled Off badge on Dashboard', async ({ page }) => {
+    const errors = trackErrors(page);
+    let savedSchedule: any = null;
+
+    await page.route('**/api/nodes/*/schedule', async (route) => {
+      savedSchedule = route.request().postDataJSON();
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ status: 'ok', node_id: 'local', schedule: savedSchedule }),
+      });
+    });
+
+    await page.goto('/');
+    await page.getByRole('button', { name: /^Settings for / }).first().click();
+    const dialog = page.getByRole('dialog', { name: 'Node Settings' });
+    await expect(dialog).toBeVisible();
+
+    await dialog.getByLabel('Enable Node Schedule').check();
+    await expect(dialog.getByRole('button', { name: 'Active (Full)' })).toBeVisible();
+    await expect(dialog.getByRole('button', { name: 'Off (Drain)' })).toBeVisible();
+    await expect(dialog.getByRole('button', { name: 'Custom Limit' })).toBeVisible();
+
+    // Paint Monday 14:00 as Off (Drain) and Tuesday 20:00 as Custom Limit
+    await dialog.getByRole('button', { name: 'Off (Drain)' }).click();
+    await dialog.getByRole('button', { name: 'Mon 14:00' }).click();
+    await dialog.getByRole('button', { name: 'Custom Limit' }).click();
+    await dialog.getByRole('button', { name: 'Tue 20:00' }).click();
+
+    await dialog.getByRole('button', { name: 'Save' }).click();
+    await expect(dialog).toHaveCount(0);
+
+    expect(savedSchedule).not.toBeNull();
+    expect(savedSchedule.enabled).toBe(true);
+    expect(savedSchedule.days[1][14].mode).toBe('off');
+    expect(savedSchedule.days[2][20].mode).toBe('custom');
+
+    // Verify Dashboard renders Scheduled Off badge when backend reports schedule_state='scheduled_off'
+    await page.route('**/api/nodes', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify([
+          {
+            node_id: 'local', hostname: 'Server', is_local: true, online: true, paused: false,
+            cpu_cores: 8, has_nvenc: false, cache_free_bytes: 0, network_mbps: 0,
+            workers: { gpu: 0, cpu: 4, io: 4 }, last_heartbeat: new Date().toISOString(),
+            schedule_state: 'scheduled_off',
+          },
+        ]),
+      });
+    });
+    await page.reload();
+    await expect(page.getByText('Scheduled Off')).toBeVisible();
+
+    expect(errors).toEqual([]);
+  });
 });

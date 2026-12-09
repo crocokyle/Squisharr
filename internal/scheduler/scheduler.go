@@ -1073,6 +1073,8 @@ func (s *Scheduler) Start(ctx context.Context) {
 				continue
 			}
 			baseCaps := s.GetWorkerCounts()
+			schedDec := s.GetNodeScheduleDecision("local", baseCaps, time.Now())
+			baseCaps = schedDec.Caps
 			limits := baseCaps
 			hasNVENC := s.encoder != nil && s.encoder.Name() == "nvenc"
 			cpuPct, ioWaitPct := s.cpuSampler.SampleBreakdown()
@@ -1082,6 +1084,9 @@ func (s *Scheduler) Start(ctx context.Context) {
 				smoothedIOWait = 0.3*ioWaitPct + 0.7*prevIOWait
 			}
 			s.serverIOWaitBits.Store(math.Float64bits(smoothedIOWait))
+			if !schedDec.Allowed {
+				continue
+			}
 
 			var bnCtx BottleneckContext
 			var localHR NodeHeadroom

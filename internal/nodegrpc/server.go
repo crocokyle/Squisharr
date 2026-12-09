@@ -46,7 +46,9 @@ type RemoteNode struct {
 	AllowGPUForCPU        bool         `json:"allow_gpu_for_cpu"`
 	AutoWorkers           bool         `json:"auto_workers"`
 	EffectiveAutoWorkers  bool         `json:"effective_auto_workers"`
-	EffectiveWorkers      *NodeWorkers `json:"effective_workers,omitempty"`
+	EffectiveWorkers      *NodeWorkers     `json:"effective_workers,omitempty"`
+	Schedule              *db.NodeSchedule `json:"schedule,omitempty"`
+	ScheduleState         string           `json:"schedule_state,omitempty"`
 	UpdatePending         bool        `json:"update_pending,omitempty"`
 	pendingUpdateFilename string
 	IsLocal               bool        `json:"is_local"`

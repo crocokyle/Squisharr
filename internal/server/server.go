@@ -229,6 +229,7 @@ func (s *Server) Handler() http.Handler {
 	api.HandleFunc("PUT /api/nodes/{id}/auto-workers", s.handleSetNodeAutoWorkers)
 	api.HandleFunc("PUT /api/nodes/{id}/launch-settings", s.handleSetNodeLaunchSettings)
 	api.HandleFunc("PUT /api/nodes/{id}/overflow", s.handleSetNodeOverflow)
+	api.HandleFunc("PUT /api/nodes/{id}/schedule", s.handleSetNodeSchedule)
 	api.HandleFunc("POST /api/nodes/{id}/update", s.handlePushNodeUpdate)
 	api.HandleFunc("GET /api/downloads", s.handleListDownloads)
 	api.HandleFunc("GET /api/downloads/{filename}", s.handleDownloadBinary)

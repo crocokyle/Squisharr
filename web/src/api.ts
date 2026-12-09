@@ -322,6 +322,14 @@ export const api = {
         body: JSON.stringify(payload),
       },
     ),
+  setNodeSchedule: (id: string, payload: NodeSchedule) =>
+    req<{ status: string; node_id: string; schedule: NodeSchedule }>(
+      `/api/nodes/${encodeURIComponent(id)}/schedule`,
+      {
+        method: 'PUT',
+        body: JSON.stringify(payload),
+      },
+    ),
   pushNodeUpdate: (id: string) =>
     req<{ status: string; node_id: string; target_version: string; filename: string }>(
       `/api/nodes/${encodeURIComponent(id)}/update`,
@@ -352,6 +360,29 @@ export interface LoggingSettingsUpdateResponse extends LoggingSettings {
   pruned: number;
 }
 
+export type ScheduleSlotMode = 'full' | 'off' | 'custom';
+
+export interface NodeScheduleSlot {
+  mode: ScheduleSlotMode;
+  gpu?: number;
+  cpu?: number;
+  io?: number;
+}
+
+export interface NodeSchedule {
+  enabled: boolean;
+  days: NodeScheduleSlot[][];
+}
+
+export function createDefaultNodeSchedule(): NodeSchedule {
+  return {
+    enabled: false,
+    days: Array.from({ length: 7 }, () =>
+      Array.from({ length: 24 }, (): NodeScheduleSlot => ({ mode: 'full' })),
+    ),
+  };
+}
+
 export interface RemoteNode {
   node_id: string;
   hostname: string;
@@ -367,6 +398,8 @@ export interface RemoteNode {
   auto_workers?: boolean;
   effective_auto_workers?: boolean;
   effective_workers?: WorkerCounts;
+  schedule?: NodeSchedule;
+  schedule_state?: 'active' | 'scheduled_off' | 'throttled' | string;
   update_pending?: boolean;
   is_local: boolean;
   cpu_cores: number;

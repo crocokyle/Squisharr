@@ -1000,3 +1000,41 @@ func TestGetThroughputStats10MinuteBuckets(t *testing.T) {
 		t.Fatalf("unexpected 10m buckets: %+v", pts)
 	}
 }
+
+func TestNodeSchedulePersistence(t *testing.T) {
+	store, err := Open(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer store.Close()
+
+	// Local node schedule round-trip
+	sched := NormalizeNodeSchedule(NodeSchedule{Enabled: true})
+	sched.Days[1][14] = NodeScheduleSlot{Mode: ScheduleOff}
+	sched.Days[2][20] = NodeScheduleSlot{Mode: ScheduleCustom, GPU: 1, CPU: 2, IO: 3}
+	if err := store.SetNodeSchedule("local", sched); err != nil {
+		t.Fatalf("SetNodeSchedule(local): %v", err)
+	}
+	gotLocal, err := store.GetNodeSchedule("local")
+	if err != nil {
+		t.Fatalf("GetNodeSchedule(local): %v", err)
+	}
+	if !gotLocal.Enabled || gotLocal.Days[1][14].Mode != ScheduleOff || gotLocal.Days[2][20].Mode != ScheduleCustom || gotLocal.Days[2][20].GPU != 1 {
+		t.Fatalf("unexpected local schedule: %+v", gotLocal)
+	}
+
+	// Remote node schedule round-trip
+	if err := store.UpsertRemoteNode(RemoteNodeRecord{NodeID: "win-1", Hostname: "WIN-1", CPUCores: 8}); err != nil {
+		t.Fatalf("UpsertRemoteNode: %v", err)
+	}
+	if err := store.SetNodeSchedule("win-1", sched); err != nil {
+		t.Fatalf("SetNodeSchedule(win-1): %v", err)
+	}
+	gotRemote, err := store.GetNodeSchedule("win-1")
+	if err != nil {
+		t.Fatalf("GetNodeSchedule(win-1): %v", err)
+	}
+	if !gotRemote.Enabled || gotRemote.Days[1][14].Mode != ScheduleOff || gotRemote.Days[2][20].CPU != 2 {
+		t.Fatalf("unexpected remote schedule: %+v", gotRemote)
+	}
+}

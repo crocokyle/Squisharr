@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/crocokyle/Squisharr/internal/db"
 	"github.com/crocokyle/Squisharr/internal/nodegrpc"
 	"github.com/crocokyle/Squisharr/internal/scheduler"
 	"github.com/crocokyle/Squisharr/internal/version"
@@ -42,7 +43,10 @@ func (s *Server) handleListNodes(w http.ResponseWriter, r *http.Request) {
 		gpuWorkers = 0
 		allowGPU = false
 	}
-	effLocal := s.sched.GetEffectiveNodeWorkers("local", counts, localAuto, hasNVENC)
+	now := time.Now()
+	localSched, _ := s.store.GetNodeSchedule("local")
+	localSchedDec := s.sched.GetNodeScheduleDecision("local", counts, now)
+	effLocal := s.sched.GetEffectiveNodeWorkers("local", localSchedDec.Caps, localAuto, hasNVENC)
 	localNode := nodegrpc.RemoteNode{
 		NodeID:               "local",
 		Hostname:             s.localNodeDisplayName(),
@@ -59,6 +63,8 @@ func (s *Server) handleListNodes(w http.ResponseWriter, r *http.Request) {
 			CPU: effLocal.CPU,
 			IO:  effLocal.IO,
 		},
+		Schedule:      &localSched,
+		ScheduleState: localSchedDec.State,
 		IsLocal:      true,
 		CPUCores:     runtime.NumCPU(),
 		HasNVENC:     hasNVENC,
@@ -77,17 +83,22 @@ func (s *Server) handleListNodes(w http.ResponseWriter, r *http.Request) {
 	nodes := []nodegrpc.RemoteNode{localNode}
 	if s.hub != nil {
 		for _, rn := range s.hub.ListNodes() {
-			effRemote := s.sched.GetEffectiveNodeWorkers(rn.NodeID, scheduler.WorkerCounts{
+			rBase := scheduler.WorkerCounts{
 				GPU: rn.Workers.GPU,
 				CPU: rn.Workers.CPU,
 				IO:  rn.Workers.IO,
-			}, rn.AutoWorkers, rn.HasNVENC)
+			}
+			rSched, _ := s.store.GetNodeSchedule(rn.NodeID)
+			rSchedDec := s.sched.GetNodeScheduleDecision(rn.NodeID, rBase, now)
+			effRemote := s.sched.GetEffectiveNodeWorkers(rn.NodeID, rSchedDec.Caps, rn.AutoWorkers, rn.HasNVENC)
 			rn.EffectiveAutoWorkers = smart || rn.AutoWorkers
 			rn.EffectiveWorkers = &nodegrpc.NodeWorkers{
 				GPU: effRemote.GPU,
 				CPU: effRemote.CPU,
 				IO:  effRemote.IO,
 			}
+			rn.Schedule = &rSched
+			rn.ScheduleState = rSchedDec.State
 			nodes = append(nodes, rn)
 		}
 	}
@@ -456,6 +467,35 @@ func (s *Server) handleSetNodeOverflow(w http.ResponseWriter, r *http.Request) {
 		"node_id":           id,
 		"allow_cpu_for_gpu": req.AllowCPUForGPU,
 		"allow_gpu_for_cpu": req.AllowGPUForCPU,
+	})
+}
+
+func (s *Server) handleSetNodeSchedule(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	var req db.NodeSchedule
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json"})
+		return
+	}
+	norm := db.NormalizeNodeSchedule(req)
+	if id != "local" {
+		if s.hub == nil {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "node hub unavailable"})
+			return
+		}
+		if _, ok := s.hub.GetNode(id); !ok {
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": "node not found"})
+			return
+		}
+	}
+	if err := s.store.SetNodeSchedule(id, norm); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status":   "ok",
+		"node_id":  id,
+		"schedule": norm,
 	})
 }
 
