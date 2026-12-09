@@ -9,6 +9,10 @@ import (
 	"runtime"
 )
 
+func ensureLightweightInstall() {
+	// Config persistence is handled by resolveNodeRuntimeConfig in ~/.config/squisharr.
+}
+
 func setStartupEnabled(enabled bool) error {
 	if _, err := os.Stat("/.dockerenv"); err == nil {
 		return nil

@@ -4,10 +4,12 @@ package main
 
 import (
 	"fmt"
+	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"sync"
 	"syscall"
 	"unsafe"
@@ -117,13 +119,51 @@ var (
 	trayOnQuit func()
 )
 
-func setStartupEnabled(enabled bool) error {
+func installedNodeExePath() string {
+	return filepath.Join(nodeInstallDir(), "squisharr-node.exe")
+}
+
+// ensureLightweightInstall copies squisharr-node into %LocalAppData%\squisharr\squisharr-node.exe
+// when launched from Downloads or another temporary folder so startup entries persist cleanly.
+func ensureLightweightInstall() {
 	exePath, err := os.Executable()
 	if err != nil {
-		return err
+		return
 	}
 	if resolved, err := filepath.EvalSymlinks(exePath); err == nil {
 		exePath = resolved
+	}
+	if strings.HasSuffix(strings.ToLower(exePath), ".test.exe") {
+		return
+	}
+	target := installedNodeExePath()
+	if strings.EqualFold(filepath.Clean(exePath), filepath.Clean(target)) {
+		return
+	}
+	srcInfo, err := os.Stat(exePath)
+	if err != nil {
+		return
+	}
+	if dstInfo, err := os.Stat(target); err == nil && dstInfo.Size() == srcInfo.Size() {
+		return
+	}
+	if err := copyFileAtomic(exePath, target); err != nil {
+		log.Printf("lightweight install warning (%s): %v", target, err)
+		return
+	}
+	log.Printf("Installed squisharr-node to %s", target)
+}
+
+func setStartupEnabled(enabled bool) error {
+	exePath := installedNodeExePath()
+	if _, err := os.Stat(exePath); err != nil {
+		exePath, err = os.Executable()
+		if err != nil {
+			return err
+		}
+		if resolved, err := filepath.EvalSymlinks(exePath); err == nil {
+			exePath = resolved
+		}
 	}
 	if enabled {
 		cmd := exec.Command("reg", "add", windowsRunRegKey, "/v", windowsRunRegValue, "/t", "REG_SZ", "/d", fmt.Sprintf(`"%s"`, exePath), "/f")

@@ -39,22 +39,18 @@ func main() {
 		_ = os.Remove(exePath + ".old")
 	}
 
-	serverAddr := os.Getenv("SERVER_URL")
-	if serverAddr == "" {
-		serverAddr = "localhost:9494"
-	}
-	cacheDir := os.Getenv("SQUISHARR_CACHE_DIR")
-	if cacheDir == "" {
-		cacheDir = "./node-cache"
-	}
+	hostname, _ := os.Hostname()
+	installDir := nodeInstallDir()
+	ensureLightweightInstall()
+	serverAddr, nodeID, cacheDir := resolveNodeRuntimeConfig(
+		installDir,
+		os.Getenv("SERVER_URL"),
+		os.Getenv("NODE_ID"),
+		os.Getenv("SQUISHARR_CACHE_DIR"),
+		hostname,
+	)
 	_ = os.MkdirAll(cacheDir, 0o755)
 	purgeNodeCacheDir(cacheDir)
-
-	hostname, _ := os.Hostname()
-	nodeID := os.Getenv("NODE_ID")
-	if nodeID == "" {
-		nodeID = hostname
-	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
