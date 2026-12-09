@@ -1,16 +1,24 @@
 export function ViseCompressionBadge({ ratio }: { ratio?: number }) {
   const hasRatio = typeof ratio === 'number' && ratio > 0;
-  const pctText = hasRatio ? `${(ratio * 100).toFixed(0)}%` : '…';
+  const shrunk = hasRatio && ratio <= 1;
+  const squishedPct = hasRatio ? Math.round((1 - ratio) * 100) : 0;
+  const grewPct = hasRatio ? Math.round((ratio - 1) * 100) : 0;
+  const pctText = !hasRatio ? '…' : shrunk ? `${squishedPct}%` : `+${grewPct}%`;
   const ratioColor = !hasRatio
     ? 'text-neutral-300'
-    : ratio <= 1
+    : shrunk
       ? 'text-emerald-400'
       : 'text-amber-400';
+  const titleText = !hasRatio
+    ? 'Measuring live space saved'
+    : shrunk
+      ? `Live space saved: ${squishedPct}% squished (${Math.round(ratio * 100)}% of original size)`
+      : `Live size increase: +${grewPct}% larger (${Math.round(ratio * 100)}% of original size)`;
 
   return (
     <span
       className="inline-flex shrink-0 items-center gap-1 rounded bg-black/55 px-1.5 py-0.5 ring-1 ring-white/10"
-      title={hasRatio ? `Live compression ratio: ${pctText} of original size` : 'Measuring live compression ratio'}
+      title={titleText}
     >
       <svg viewBox="0 0 36 26" className="h-4 w-5 shrink-0" aria-hidden="true">
         <style>{`

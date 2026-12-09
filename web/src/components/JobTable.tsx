@@ -303,9 +303,9 @@ export function JobTable({ tab, mode = 'live', refreshKey = 0, searchQuery = '',
         case 'output':
           return dir * ((a.output_size_bytes ?? a.original_size_bytes) - (b.output_size_bytes ?? b.original_size_bytes));
         case 'ratio': {
-          const ra = a.output_size_bytes && a.original_size_bytes > 0 ? a.output_size_bytes / a.original_size_bytes : Number.MAX_SAFE_INTEGER;
-          const rb = b.output_size_bytes && b.original_size_bytes > 0 ? b.output_size_bytes / b.original_size_bytes : Number.MAX_SAFE_INTEGER;
-          return dir * (ra - rb);
+          const sa = a.output_size_bytes && a.original_size_bytes > 0 ? 1 - a.output_size_bytes / a.original_size_bytes : -Number.MAX_SAFE_INTEGER;
+          const sb = b.output_size_bytes && b.original_size_bytes > 0 ? 1 - b.output_size_bytes / b.original_size_bytes : -Number.MAX_SAFE_INTEGER;
+          return dir * (sa - sb);
         }
         case 'time':
           return dir * (new Date(a.finished_at || a.queued_at).getTime() - new Date(b.finished_at || b.queued_at).getTime());
@@ -851,17 +851,31 @@ export function JobTable({ tab, mode = 'live', refreshKey = 0, searchQuery = '',
                   {job.output_size_bytes ? formatBytes(job.output_size_bytes) : '—'}
                 </td>
               )}
-              {tab === 'success' && (
-                <td className={`px-4 py-3 font-mono text-xs ${
-                  job.output_size_bytes && job.original_size_bytes > 0 && job.output_size_bytes > job.original_size_bytes
-                    ? 'text-amber-400'
-                    : 'text-emerald-400'
-                }`}>
-                  {job.output_size_bytes && job.original_size_bytes > 0
-                    ? `${((job.output_size_bytes / job.original_size_bytes) * 100).toFixed(1)}%`
-                    : '—'}
-                </td>
-              )}
+              {tab === 'success' && (() => {
+                const hasSizes = Boolean(job.output_size_bytes && job.original_size_bytes > 0);
+                const r = hasSizes ? job.output_size_bytes! / job.original_size_bytes : 1;
+                const shrunk = r <= 1;
+                const pctStr = !hasSizes
+                  ? '—'
+                  : shrunk
+                    ? `${((1 - r) * 100).toFixed(1)}%`
+                    : `+${((r - 1) * 100).toFixed(1)}%`;
+                const ratioTitle = !hasSizes
+                  ? undefined
+                  : shrunk
+                    ? `Space saved: ${((1 - r) * 100).toFixed(1)}% squished (${(r * 100).toFixed(1)}% of original)`
+                    : `Size increased: +${((r - 1) * 100).toFixed(1)}% larger (${(r * 100).toFixed(1)}% of original)`;
+                return (
+                  <td
+                    title={ratioTitle}
+                    className={`px-4 py-3 font-mono text-xs ${
+                      !hasSizes ? 'text-neutral-500' : shrunk ? 'text-emerald-400' : 'text-amber-400'
+                    }`}
+                  >
+                    {pctStr}
+                  </td>
+                );
+              })()}
               {(tab === 'success' || tab === 'failures' || tab === 'complete') && (
                 <td className="whitespace-nowrap px-4 py-3 text-xs text-neutral-400">
                   {new Date(job.finished_at || job.queued_at).toLocaleString()}

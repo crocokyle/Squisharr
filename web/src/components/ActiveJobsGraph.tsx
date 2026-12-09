@@ -626,7 +626,7 @@ export function ActiveJobsGraph({
           onClick={() => onOpenHistory(job.file_id, job.file_path)}
           title={`${job.file_path} — ${job.stage || 'Running'}${
             ratio && ratio > 0
-              ? ` (projected ~${formatBytes(job.projected_size_bytes ?? 0)} vs ${formatBytes(job.original_size_bytes)})`
+              ? ` (${ratio <= 1 ? `${Math.round((1 - ratio) * 100)}% squished` : `+${Math.round((ratio - 1) * 100)}% larger`} · projected ~${formatBytes(job.projected_size_bytes ?? 0)} vs ${formatBytes(job.original_size_bytes)})`
               : ''
           }`}
           className="relative flex min-w-0 flex-1 items-center justify-between gap-2 overflow-hidden rounded-lg border border-neutral-800/90 bg-black/85 px-2.5 py-1.5 text-left text-[11px] transition-colors hover:border-neutral-600"
