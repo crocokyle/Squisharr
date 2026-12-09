@@ -7,6 +7,8 @@ type Size = { w: number; h: number };
 
 const STAGE_W = 1000;
 const STAGE_H = 540;
+const DEFAULT_NODE_WIDTH = 340;
+const DEFAULT_LIST_MAX_H = 118; // ~3 visible job rows with scrollbar past 3
 const POSITIONS_STORAGE_KEY = 'squisharr_graph_positions_v1';
 const SIZES_STORAGE_KEY = 'squisharr_graph_sizes_v1';
 const HEIGHT_STORAGE_KEY = 'squisharr_graph_height_v1';
@@ -436,10 +438,17 @@ export function ActiveJobsGraph({
       map[diskNodes[0].id] = { x: 500, y: 470 };
       return map;
     }
+    if (count === 2) {
+      map[diskNodes[0].id] = { x: 375, y: 470 };
+      map[diskNodes[1].id] = { x: 625, y: 470 };
+      return map;
+    }
+    const span = Math.min(720, (count - 1) * 230);
+    const startX = 500 - span / 2;
     diskNodes.forEach((dn, idx) => {
       const frac = idx / (count - 1);
       map[dn.id] = {
-        x: Math.round(180 + frac * 640),
+        x: Math.round(startX + frac * span),
         y: 470,
       };
     });
@@ -463,8 +472,8 @@ export function ActiveJobsGraph({
       return map;
     }
     if (count === 2) {
-      map[remoteNodes[0].id] = { x: 185, y: 120 };
-      map[remoteNodes[1].id] = { x: 815, y: 120 };
+      map[remoteNodes[0].id] = { x: 205, y: 120 };
+      map[remoteNodes[1].id] = { x: 795, y: 120 };
       return map;
     }
     const rx = 355;
@@ -493,7 +502,7 @@ export function ActiveJobsGraph({
   const getSize = useCallback(
     (id: string): Size => {
       if (nodeSizes[id]) return nodeSizes[id];
-      return id === 'disk' || id.startsWith('disk:') ? { w: 192, h: 64 } : { w: 256, h: 96 };
+      return id === 'disk' || id.startsWith('disk:') ? { w: 192, h: 64 } : { w: DEFAULT_NODE_WIDTH, h: 96 };
     },
     [nodeSizes],
   );
@@ -605,7 +614,7 @@ export function ActiveJobsGraph({
     e.stopPropagation();
     const el = nodeElsRef.current[id];
     const origSize: Size = {
-      w: customSizes[id]?.w ?? el?.offsetWidth ?? 256,
+      w: customSizes[id]?.w ?? el?.offsetWidth ?? DEFAULT_NODE_WIDTH,
       h: customSizes[id]?.h ?? el?.offsetHeight ?? 140,
     };
     dragRef.current = {
@@ -670,43 +679,48 @@ export function ActiveJobsGraph({
           : '';
     const etaText = job.eta_sec && job.eta_sec > 0 ? formatDurationSec(job.eta_sec) : '';
     return (
-      <button
-        key={job.id}
-        type="button"
-        onClick={() => onOpenHistory(job.file_id, job.file_path)}
-        title={`${job.file_path} — ${job.stage || 'Running'}${
-          ratio && ratio > 0
-            ? ` (projected ~${formatBytes(job.projected_size_bytes ?? 0)} vs ${formatBytes(job.original_size_bytes)})`
-            : ''
-        }`}
-        className="relative flex w-full items-center justify-between gap-2 overflow-hidden rounded-lg border border-neutral-800/90 bg-black/85 px-2.5 py-1.5 text-left text-[11px] transition-colors hover:border-neutral-600"
-      >
-        <div
-          aria-hidden="true"
-          className={`pointer-events-none absolute inset-y-0 left-0 transition-[width] duration-500 ${progressFillClass(job)}`}
-          style={{ width: `${pct}%` }}
-        />
-        <span className="relative z-10 flex min-w-0 flex-1 items-center gap-1.5">
-          <span className={`h-2 w-2 shrink-0 rounded-full ${workerDotClass(job)}`} />
-          <span className="truncate font-medium text-neutral-100">{baseName(job.file_path)}</span>
-        </span>
-        <span className="relative z-10 flex shrink-0 items-center gap-2 font-mono text-[10px]">
-          {showStage && job.stage ? (
-            <span className="max-w-[7rem] truncate text-neutral-400">{job.stage}</span>
-          ) : null}
-          {showFPS && fpsText ? (
-            <span className="w-14 text-right text-neutral-300">{fpsText}</span>
-          ) : null}
-          {showETA && etaText ? (
-            <span className="w-14 text-right text-neutral-400">{etaText}</span>
-          ) : null}
-          {showSize && job.original_size_bytes > 0 ? (
-            <span className="w-16 text-right text-neutral-400">{formatBytes(job.original_size_bytes)}</span>
-          ) : null}
-          {isTranscoding ? <ViseCompressionBadge ratio={ratio} /> : null}
-          <span className="min-w-[2.2rem] text-right font-semibold text-neutral-200">{pct.toFixed(0)}%</span>
-        </span>
-      </button>
+      <div key={job.id} className="flex items-stretch gap-1.5">
+        {isTranscoding ? (
+          <div className="flex shrink-0 items-center">
+            <ViseCompressionBadge ratio={ratio} />
+          </div>
+        ) : null}
+        <button
+          type="button"
+          onClick={() => onOpenHistory(job.file_id, job.file_path)}
+          title={`${job.file_path} — ${job.stage || 'Running'}${
+            ratio && ratio > 0
+              ? ` (projected ~${formatBytes(job.projected_size_bytes ?? 0)} vs ${formatBytes(job.original_size_bytes)})`
+              : ''
+          }`}
+          className="relative flex min-w-0 flex-1 items-center justify-between gap-2 overflow-hidden rounded-lg border border-neutral-800/90 bg-black/85 px-2.5 py-1.5 text-left text-[11px] transition-colors hover:border-neutral-600"
+        >
+          <div
+            aria-hidden="true"
+            className={`pointer-events-none absolute inset-y-0 left-0 transition-[width] duration-500 ${progressFillClass(job)}`}
+            style={{ width: `${pct}%` }}
+          />
+          <span className="relative z-10 flex min-w-0 flex-1 items-center gap-1.5">
+            <span className={`h-2 w-2 shrink-0 rounded-full ${workerDotClass(job)}`} />
+            <span className="truncate font-medium text-neutral-100">{baseName(job.file_path)}</span>
+          </span>
+          <span className="relative z-10 flex shrink-0 items-center gap-2 font-mono text-[10px]">
+            {showStage && job.stage ? (
+              <span className="max-w-[7rem] truncate text-neutral-400">{job.stage}</span>
+            ) : null}
+            {showFPS && fpsText ? (
+              <span className="w-14 text-right text-neutral-300">{fpsText}</span>
+            ) : null}
+            {showETA && etaText ? (
+              <span className="w-14 text-right text-neutral-400">{etaText}</span>
+            ) : null}
+            {showSize && job.original_size_bytes > 0 ? (
+              <span className="w-16 text-right text-neutral-400">{formatBytes(job.original_size_bytes)}</span>
+            ) : null}
+            <span className="min-w-[2.2rem] text-right font-semibold text-neutral-200">{pct.toFixed(0)}%</span>
+          </span>
+        </button>
+      </div>
     );
   };
 
@@ -882,7 +896,7 @@ export function ActiveJobsGraph({
           style={{
             left: serverPos.x,
             top: serverPos.y,
-            width: customSizes.local?.w ?? 256,
+            width: customSizes.local?.w ?? DEFAULT_NODE_WIDTH,
             minHeight: customSizes.local?.h,
           }}
         >
@@ -896,8 +910,13 @@ export function ActiveJobsGraph({
           {serverJobs.length === 0 ? (
             <p className="text-[11px] text-neutral-500">Idle</p>
           ) : (
-            <div className="max-h-80 space-y-1.5 overflow-y-auto pr-0.5">
-              {serverJobs.map((j) => renderJobChip(j, customSizes.local?.w ?? 256))}
+            <div
+              className="space-y-1.5 overflow-y-auto pr-0.5"
+              style={{
+                maxHeight: customSizes.local?.h ? Math.max(DEFAULT_LIST_MAX_H, customSizes.local.h - 48) : DEFAULT_LIST_MAX_H,
+              }}
+            >
+              {serverJobs.map((j) => renderJobChip(j, customSizes.local?.w ?? DEFAULT_NODE_WIDTH))}
             </div>
           )}
           <div
@@ -942,7 +961,7 @@ export function ActiveJobsGraph({
           const pos = remotePositions[rn.id];
           if (!pos) return null;
           const rJobs = nodeJobs[rn.id] ?? [];
-          const rWidth = customSizes[rn.id]?.w ?? 256;
+          const rWidth = customSizes[rn.id]?.w ?? DEFAULT_NODE_WIDTH;
           const rHeight = customSizes[rn.id]?.h;
           return (
             <div
@@ -965,7 +984,12 @@ export function ActiveJobsGraph({
               {rJobs.length === 0 ? (
                 <p className="text-[11px] text-neutral-500">{rn.paused ? 'Paused' : 'Idle'}</p>
               ) : (
-                <div className="max-h-80 space-y-1.5 overflow-y-auto pr-0.5">
+                <div
+                  className="space-y-1.5 overflow-y-auto pr-0.5"
+                  style={{
+                    maxHeight: rHeight ? Math.max(DEFAULT_LIST_MAX_H, rHeight - 48) : DEFAULT_LIST_MAX_H,
+                  }}
+                >
                   {rJobs.map((j) => renderJobChip(j, rWidth))}
                 </div>
               )}
