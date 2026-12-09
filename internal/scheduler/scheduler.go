@@ -67,7 +67,7 @@ type Scheduler struct {
 	liveLogMu     sync.RWMutex
 	liveLogs              map[string]string
 	activeWG              sync.WaitGroup
-	remoteDeliverySem     chan struct{}
+	deliveryPool          *deliveryLimiter
 	remoteDeliveryPending atomic.Int32
 }
 
@@ -119,7 +119,7 @@ func New(store *db.DB, logStore *logs.Store, cfg config.Config, encoder compiler
 		autoScale:          make(map[string]*nodeAutoScaleState),
 		activeCancels:      make(map[string]context.CancelFunc),
 		liveLogs:           make(map[string]string),
-		remoteDeliverySem:  make(chan struct{}, 1),
+		deliveryPool:       newDeliveryLimiter(),
 	}
 	s.loadAutoScaleState()
 	return s
@@ -1840,17 +1840,23 @@ func (s *Scheduler) ClaimRemoteJob(_ context.Context, req *nodegrpc.ClaimJobRequ
 			return false
 		}
 		// Backpressure: allow 1 local delivery in flight, pause at 2+ pending node deliveries.
-		// On the server delivery queue, pause completely at 4+ pending, and softly ramp up
-		// (1 active GPU/CPU job per node) when draining through 2-3 pending deliveries.
+		// On the server delivery queue, scale backpressure dynamically with the adaptive delivery concurrency
+		// (hard pause at max(4, 2*delivTarget), soft ramp at max(2, delivTarget)).
 		if slot != db.WorkerIO {
 			if req.PendingDeliveries >= 2 {
 				return false
 			}
+			delivTarget := 1
+			if s.deliveryPool != nil {
+				delivTarget = s.deliveryPool.Target(s.GetWorkerCounts().IO)
+			}
+			hardPauseAt := int32(max(4, delivTarget*2))
+			softRampAt := int32(max(2, delivTarget))
 			srvPending := s.remoteDeliveryPending.Load()
-			if srvPending >= 4 {
+			if srvPending >= hardPauseAt {
 				return false
 			}
-			if srvPending >= 2 && (req.ActiveWorkers.GPU+req.ActiveWorkers.CPU) >= 1 {
+			if srvPending >= softRampAt && (req.ActiveWorkers.GPU+req.ActiveWorkers.CPU) >= 1 {
 				return false
 			}
 		}
@@ -2063,16 +2069,25 @@ func (s *Scheduler) CompleteRemoteJob(ctx context.Context, req *nodegrpc.Complet
 		if s.Tracker != nil {
 			defer s.Tracker.Delete(j.ID)
 		}
-		sem := s.remoteDeliverySem
-		if sem == nil {
-			sem = make(chan struct{}, 1)
+		var fileSize int64
+		if st, err := os.Stat(rOut); err == nil {
+			fileSize = st.Size()
 		}
-		sem <- struct{}{}
-		defer func() { <-sem }()
-
+		conc := 1
+		if s.deliveryPool != nil {
+			conc, _ = s.deliveryPool.Acquire(context.Background(), func() int { return s.GetWorkerCounts().IO })
+		}
+		delivStart := time.Now()
 		_, _, _ = s.finalizeTranscode(
 			context.Background(), &j, m, l, requireSmaller, maxSizeRatio, rOut, targetExt, stageFn, copyBackFn,
 		)
+		if s.deliveryPool != nil {
+			if j.OutputSizeBytes != nil && *j.OutputSizeBytes > 0 {
+				fileSize = *j.OutputSizeBytes
+			}
+			_, ioWait := s.cpuSampler.SampleBreakdown()
+			s.deliveryPool.Release(conc, fileSize, time.Since(delivStart), ioWait, s.GetWorkerCounts().IO, time.Now())
+		}
 		_ = s.store.UpdateJobCompletion(&j)
 		if j.LogPath != "" {
 			s.PruneFileLogs(m.ID)

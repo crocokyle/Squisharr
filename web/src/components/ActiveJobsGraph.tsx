@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { HardDrive, Monitor, RotateCcw, Server, ZoomIn, ZoomOut } from 'lucide-react';
-import { api, EnrichedJob, RemoteNode, formatBytes, formatDurationSec } from '../api';
+import { api, EnrichedJob, Library, RemoteNode, formatBytes, formatDurationSec } from '../api';
 
 type Point = { x: number; y: number };
 type Size = { w: number; h: number };
@@ -184,7 +184,8 @@ type EdgeFlow = {
   from: Point;
   to: Point;
   t: number; // 0..1 along border-clipped segment
-  label: string;
+  fileLabel: string;
+  pctLabel: string;
 };
 
 export function ActiveJobsGraph({
@@ -201,6 +202,7 @@ export function ActiveJobsGraph({
   onOpenHistory: (fileId: number, filePath: string) => void;
 }) {
   const [jobs, setJobs] = useState<EnrichedJob[]>([]);
+  const [libraries, setLibraries] = useState<Library[]>([]);
   const [customPositions, setCustomPositions] = useState<Record<string, Point>>(loadSavedPositions);
   const [customSizes, setCustomSizes] = useState<Record<string, Size>>(loadSavedSizes);
   const [viewportHeight, setViewportHeight] = useState<number>(loadSavedHeight);
@@ -373,6 +375,12 @@ export function ActiveJobsGraph({
         })
         .catch(() => {});
     };
+    api
+      .listLibraries()
+      .then((libs) => {
+        if (!cancelled) setLibraries(libs.filter((l) => l.enabled));
+      })
+      .catch(() => {});
     load();
     const timer = setInterval(load, 2000);
     return () => {
@@ -409,7 +417,42 @@ export function ActiveJobsGraph({
   }, [nodes, filteredJobs, nodeFilter, mode]);
 
   const defaultServerPos: Point = { x: 500, y: 280 };
-  const defaultDiskPos: Point = { x: 500, y: 470 };
+
+  const diskNodes = useMemo(() => {
+    if (libraries.length === 0) {
+      return [{ id: 'disk', libraryId: 0, label: 'Library Disk' }];
+    }
+    return libraries.map((l) => ({
+      id: `disk:${l.id}`,
+      libraryId: l.id,
+      label: l.name,
+    }));
+  }, [libraries]);
+
+  const defaultDiskPositions = useMemo(() => {
+    const count = diskNodes.length;
+    const map: Record<string, Point> = {};
+    if (count === 1) {
+      map[diskNodes[0].id] = { x: 500, y: 470 };
+      return map;
+    }
+    diskNodes.forEach((dn, idx) => {
+      const frac = idx / (count - 1);
+      map[dn.id] = {
+        x: Math.round(180 + frac * 640),
+        y: 470,
+      };
+    });
+    return map;
+  }, [diskNodes]);
+
+  const diskPositions = useMemo(() => {
+    const map: Record<string, Point> = {};
+    for (const dn of diskNodes) {
+      map[dn.id] = customPositions[dn.id] ?? defaultDiskPositions[dn.id];
+    }
+    return map;
+  }, [diskNodes, customPositions, defaultDiskPositions]);
 
   const defaultRemotePositions = useMemo(() => {
     const count = remoteNodes.length;
@@ -438,7 +481,6 @@ export function ActiveJobsGraph({
   }, [remoteNodes]);
 
   const serverPos = customPositions.local ?? defaultServerPos;
-  const diskPos = customPositions.disk ?? defaultDiskPos;
 
   const remotePositions = useMemo(() => {
     const map: Record<string, Point> = {};
@@ -451,15 +493,20 @@ export function ActiveJobsGraph({
   const getSize = useCallback(
     (id: string): Size => {
       if (nodeSizes[id]) return nodeSizes[id];
-      return id === 'disk' ? { w: 192, h: 64 } : { w: 256, h: 96 };
+      return id === 'disk' || id.startsWith('disk:') ? { w: 192, h: 64 } : { w: 256, h: 96 };
     },
     [nodeSizes],
   );
 
-  const serverDiskEdge = useMemo(
-    () => clipSegmentToBorders(serverPos, getSize('local'), diskPos, getSize('disk')),
-    [serverPos, diskPos, getSize],
-  );
+  const diskEdges = useMemo(() => {
+    const map: Record<string, { start: Point; end: Point }> = {};
+    for (const dn of diskNodes) {
+      const pos = diskPositions[dn.id];
+      if (!pos) continue;
+      map[dn.id] = clipSegmentToBorders(serverPos, getSize('local'), pos, getSize(dn.id));
+    }
+    return map;
+  }, [diskNodes, diskPositions, serverPos, getSize]);
 
   const remoteEdges = useMemo(() => {
     const map: Record<string, { start: Point; end: Point }> = {};
@@ -480,18 +527,25 @@ export function ActiveJobsGraph({
       const nid = j.node_id || 'local';
       const st = (j.stage || '').toLowerCase();
       const pct = Math.max(0.05, Math.min(0.95, (j.progress_percent || 0) / 100));
+      const pctLabel = `${Math.round(j.progress_percent || 0)}%`;
+      const fileLabel = baseName(j.file_path);
 
       if (st.includes('move to library')) {
-        flows.push({
-          job: j,
-          fromId: 'local',
-          toId: 'disk',
-          from: serverDiskEdge.start,
-          to: serverDiskEdge.end,
-          t: pct,
-          label: `${baseName(j.file_path)} (${Math.round(j.progress_percent || 0)}%)`,
-        });
-        continue;
+        const targetDisk = diskNodes.find((dn) => dn.libraryId === j.library_id) ?? diskNodes[0];
+        const seg = targetDisk ? diskEdges[targetDisk.id] : undefined;
+        if (targetDisk && seg) {
+          flows.push({
+            job: j,
+            fromId: 'local',
+            toId: targetDisk.id,
+            from: seg.start,
+            to: seg.end,
+            t: pct,
+            fileLabel,
+            pctLabel,
+          });
+          continue;
+        }
       }
 
       if (st.includes('sending to server') && nid !== 'local' && remoteEdges[nid]) {
@@ -502,7 +556,8 @@ export function ActiveJobsGraph({
           from: remoteEdges[nid].end,
           to: remoteEdges[nid].start,
           t: pct,
-          label: `${baseName(j.file_path)} (${Math.round(j.progress_percent || 0)}%)`,
+          fileLabel,
+          pctLabel,
         });
         continue;
       }
@@ -515,7 +570,8 @@ export function ActiveJobsGraph({
           from: remoteEdges[nid].start,
           to: remoteEdges[nid].end,
           t: pct,
-          label: `${baseName(j.file_path)} (${Math.round(j.progress_percent || 0)}%)`,
+          fileLabel,
+          pctLabel,
         });
         continue;
       }
@@ -528,7 +584,7 @@ export function ActiveJobsGraph({
       }
     }
     return { serverJobs: srv, nodeJobs: byNode, edgeFlows: flows };
-  }, [filteredJobs, serverDiskEdge, remoteEdges]);
+  }, [filteredJobs, diskNodes, diskEdges, remoteEdges]);
 
   const startNodeDrag = (id: string, origPos: Point) => (e: React.PointerEvent<HTMLDivElement>) => {
     if (e.button !== 0) return;
@@ -742,16 +798,24 @@ export function ActiveJobsGraph({
             `}</style>
           </defs>
 
-          {/* Server <-> Library Disk edge (clipped to card borders) */}
-          <line
-            x1={serverDiskEdge.start.x}
-            y1={serverDiskEdge.start.y}
-            x2={serverDiskEdge.end.x}
-            y2={serverDiskEdge.end.y}
-            stroke={edgeFlows.some((f) => f.toId === 'disk') ? '#38bdf8' : '#262626'}
-            strokeWidth={edgeFlows.some((f) => f.toId === 'disk') ? 2.5 : 1.75}
-            className={edgeFlows.some((f) => f.toId === 'disk') ? 'flow-line' : ''}
-          />
+          {/* Server <-> Library Disk edges (clipped to card borders) */}
+          {diskNodes.map((dn) => {
+            const seg = diskEdges[dn.id];
+            if (!seg) return null;
+            const activeOnEdge = edgeFlows.some((f) => f.toId === dn.id);
+            return (
+              <line
+                key={dn.id}
+                x1={seg.start.x}
+                y1={seg.start.y}
+                x2={seg.end.x}
+                y2={seg.end.y}
+                stroke={activeOnEdge ? '#38bdf8' : '#262626'}
+                strokeWidth={activeOnEdge ? 2.5 : 1.75}
+                className={activeOnEdge ? 'flow-line' : ''}
+              />
+            );
+          })}
 
           {/* Server <-> Remote Node edges (clipped to card borders) */}
           {remoteNodes.map((rn) => {
@@ -776,6 +840,7 @@ export function ActiveJobsGraph({
           {edgeFlows.map((f, idx) => {
             const x = f.from.x + (f.to.x - f.from.x) * f.t;
             const y = f.from.y + (f.to.y - f.from.y) * f.t;
+            const yOffset = idx % 2 === 0 ? 0 : 12;
             return (
               <g key={f.job.id} style={{ transition: 'transform 0.5s ease' }}>
                 <circle cx={x} cy={y} r={9} fill="#0ea5e9" fillOpacity={0.22}>
@@ -783,13 +848,25 @@ export function ActiveJobsGraph({
                 </circle>
                 <circle cx={x} cy={y} r={5} fill="#38bdf8" stroke="#000" strokeWidth={1.5} />
                 <text
-                  x={x + 12}
-                  y={y + 4 + (idx % 2 === 0 ? 0 : 12)}
+                  x={x - 11}
+                  y={y + 4 + yOffset}
+                  textAnchor="end"
+                  fill="#38bdf8"
+                  fontSize="11"
+                  fontWeight="600"
+                  fontFamily="ui-monospace, monospace"
+                >
+                  {f.pctLabel}
+                </text>
+                <text
+                  x={x + 11}
+                  y={y + 4 + yOffset}
+                  textAnchor="start"
                   fill="#e5e5e5"
                   fontSize="11"
                   fontFamily="ui-monospace, monospace"
                 >
-                  {f.label.length > 34 ? f.label.slice(0, 33) + '…' : f.label}
+                  {f.fileLabel.length > 30 ? f.fileLabel.slice(0, 29) + '…' : f.fileLabel}
                 </text>
               </g>
             );
@@ -835,24 +912,30 @@ export function ActiveJobsGraph({
           </div>
         </div>
 
-        {/* Bottom Library Disk Node */}
-        <div
-          ref={setNodeRef('disk')}
-          data-node-id="disk"
-          onPointerDown={startNodeDrag('disk', diskPos)}
-          className="absolute -translate-x-1/2 -translate-y-1/2 w-48 cursor-grab rounded-xl border border-neutral-800 bg-neutral-950/95 px-3 py-2.5 text-center shadow-lg active:cursor-grabbing"
-          style={{ left: diskPos.x, top: diskPos.y }}
-        >
-          <div className="flex items-center justify-center gap-1.5 text-xs font-semibold text-neutral-200">
-            <HardDrive className="h-4 w-4 text-sky-400" />
-            Library Disk
-          </div>
-          <p className="mt-0.5 text-[10px] text-neutral-500">
-            {edgeFlows.filter((f) => f.toId === 'disk').length > 0
-              ? `${edgeFlows.filter((f) => f.toId === 'disk').length} moving to library`
-              : 'Ready'}
-          </p>
-        </div>
+        {/* Bottom Library Disk Nodes (one per enabled library) */}
+        {diskNodes.map((dn) => {
+          const pos = diskPositions[dn.id];
+          if (!pos) return null;
+          const movingCount = edgeFlows.filter((f) => f.toId === dn.id).length;
+          return (
+            <div
+              key={dn.id}
+              ref={setNodeRef(dn.id)}
+              data-node-id={dn.id}
+              onPointerDown={startNodeDrag(dn.id, pos)}
+              className="absolute -translate-x-1/2 -translate-y-1/2 w-48 cursor-grab rounded-xl border border-neutral-800 bg-neutral-950/95 px-3 py-2.5 text-center shadow-lg active:cursor-grabbing"
+              style={{ left: pos.x, top: pos.y }}
+            >
+              <div className="flex items-center justify-center gap-1.5 text-xs font-semibold text-neutral-200">
+                <HardDrive className="h-4 w-4 shrink-0 text-sky-400" />
+                <span className="truncate">{dn.label}</span>
+              </div>
+              <p className="mt-0.5 text-[10px] text-neutral-500">
+                {movingCount > 0 ? `${movingCount} moving to library` : 'Ready'}
+              </p>
+            </div>
+          );
+        })}
 
         {/* Remote Nodes */}
         {remoteNodes.map((rn) => {
