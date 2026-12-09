@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { HardDrive, Monitor, RotateCcw, Server, ZoomIn, ZoomOut } from 'lucide-react';
+import { HardDrive, Lock, Monitor, RotateCcw, Server, Unlock, ZoomIn, ZoomOut } from 'lucide-react';
 import { api, EnrichedJob, Library, RemoteNode, formatBytes, formatDurationSec } from '../api';
 import { ViseCompressionBadge } from './ViseCompressionBadge';
 
@@ -147,6 +147,7 @@ export function ActiveJobsGraph({
   const [nodeSizes, setNodeSizes] = useState<Record<string, Size>>({});
   const [zoom, setZoom] = useState(1);
   const [pan, setPan] = useState<Point>({ x: 0, y: 0 });
+  const [navUnlocked, setNavUnlocked] = useState(false);
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const nodeElsRef = useRef<Record<string, HTMLDivElement | null>>({});
   const dragRef = useRef<
@@ -225,8 +226,9 @@ export function ActiveJobsGraph({
     }
   }, [viewportHeight]);
 
-  // Smooth wheel zoom centered on cursor
+  // Smooth wheel zoom centered on cursor (only when pan & zoom are unlocked)
   useEffect(() => {
+    if (!navUnlocked) return;
     const vp = viewportRef.current;
     if (!vp) return;
     const onWheel = (e: WheelEvent) => {
@@ -247,7 +249,20 @@ export function ActiveJobsGraph({
     };
     vp.addEventListener('wheel', onWheel, { passive: false });
     return () => vp.removeEventListener('wheel', onWheel);
-  }, []);
+  }, [navUnlocked]);
+
+  // Lock pan & zoom again when clicking outside the graph viewport
+  useEffect(() => {
+    if (!navUnlocked) return;
+    const onDocPointerDown = (e: PointerEvent) => {
+      const vp = viewportRef.current;
+      if (vp && !vp.contains(e.target as Node)) {
+        setNavUnlocked(false);
+      }
+    };
+    document.addEventListener('pointerdown', onDocPointerDown);
+    return () => document.removeEventListener('pointerdown', onDocPointerDown);
+  }, [navUnlocked]);
 
   // Global pointer move/up for node dragging & viewport panning
   useEffect(() => {
@@ -666,10 +681,16 @@ export function ActiveJobsGraph({
       onPointerDown={(e) => {
         if (e.button !== 0) return;
         if ((e.target as HTMLElement).closest('[data-graph-control],[data-node-id],[data-viewport-resize]')) return;
+        if (!navUnlocked) {
+          setNavUnlocked(true);
+          return;
+        }
         dragRef.current = { kind: 'pan', startClientX: e.clientX, startClientY: e.clientY, origPan: pan };
       }}
       style={{ height: viewportHeight }}
-      className="relative w-full cursor-grab overflow-hidden select-none active:cursor-grabbing"
+      className={`relative w-full overflow-hidden select-none ${
+        navUnlocked ? 'cursor-grab active:cursor-grabbing ring-1 ring-inset ring-sky-500/25' : 'cursor-default'
+      }`}
     >
       <style>{`
         @keyframes squisharrViseLeft {
@@ -694,6 +715,20 @@ export function ActiveJobsGraph({
         data-graph-control="true"
         className="absolute right-3 top-3 z-20 inline-flex items-center gap-1 rounded-lg border border-neutral-800 bg-neutral-950/90 p-1 text-xs shadow-lg backdrop-blur"
       >
+        <button
+          type="button"
+          onClick={() => setNavUnlocked((v) => !v)}
+          title={navUnlocked ? 'Pan & zoom active (click to lock, or click outside graph)' : 'Pan & zoom locked (click to unlock, or click inside graph)'}
+          aria-label={navUnlocked ? 'Lock pan and zoom' : 'Unlock pan and zoom'}
+          className={`rounded p-1 transition-colors ${
+            navUnlocked
+              ? 'bg-sky-500/15 text-sky-400 hover:bg-sky-500/25'
+              : 'text-neutral-400 hover:bg-neutral-800 hover:text-white'
+          }`}
+        >
+          {navUnlocked ? <Unlock className="h-3.5 w-3.5" /> : <Lock className="h-3.5 w-3.5" />}
+        </button>
+        <div className="mx-0.5 h-3.5 w-px bg-neutral-800" />
         <button
           type="button"
           onClick={() => adjustZoom(1 / 1.15)}
