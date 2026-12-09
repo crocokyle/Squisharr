@@ -77,15 +77,13 @@ export function NodeScheduleGrid({ value, baseCaps, hasGPU, onChange }: NodeSche
     onChange({ ...value, days: nextDays });
   };
 
-  const applyPreset = (preset: 'all_active' | 'overnight_weekends' | 'all_off') => {
-    const nextDays = Array.from({ length: 7 }, (_, d) =>
+  const applyPreset = (preset: 'all_active' | 'nights' | 'all_off') => {
+    const nextDays = Array.from({ length: 7 }, () =>
       Array.from({ length: 24 }, (_, h): NodeScheduleSlot => {
         if (preset === 'all_active') return { mode: 'full' };
         if (preset === 'all_off') return { mode: 'off' };
-        // Overnight (23:00-07:59) & Sat/Sun All Day
-        const isWeekend = d === 0 || d === 6;
-        const isOvernight = h >= 23 || h < 8;
-        return isWeekend || isOvernight ? { mode: 'full' } : { mode: 'off' };
+        // Midnight to 5 AM (00:00 - 04:59)
+        return h >= 0 && h < 5 ? { mode: 'full' } : { mode: 'off' };
       }),
     );
     onChange({ ...value, days: nextDays });
@@ -102,11 +100,8 @@ export function NodeScheduleGrid({ value, baseCaps, hasGPU, onChange }: NodeSche
             aria-label="Enable Node Schedule"
           />
           <Clock className="h-3.5 w-3.5 text-sky-400" />
-          <span>Active Hours Schedule (7×24)</span>
+          <span>Node Scheduling</span>
         </label>
-        <span className="text-[10px] text-neutral-400">
-          Off hours drain gracefully (in-flight jobs finish).
-        </span>
       </div>
 
       {value.enabled && (
@@ -123,7 +118,7 @@ export function NodeScheduleGrid({ value, baseCaps, hasGPU, onChange }: NodeSche
                 }`}
               >
                 <span className="h-2 w-2 rounded-sm bg-emerald-400" />
-                Active (Full)
+                Active
               </button>
               <button
                 type="button"
@@ -135,7 +130,7 @@ export function NodeScheduleGrid({ value, baseCaps, hasGPU, onChange }: NodeSche
                 }`}
               >
                 <span className="h-2 w-2 rounded-sm bg-neutral-700" />
-                Off (Drain)
+                Off
               </button>
               <button
                 type="button"
@@ -161,10 +156,10 @@ export function NodeScheduleGrid({ value, baseCaps, hasGPU, onChange }: NodeSche
               </button>
               <button
                 type="button"
-                onClick={() => applyPreset('overnight_weekends')}
+                onClick={() => applyPreset('nights')}
                 className="rounded bg-neutral-900 px-2 py-1 text-[10px] text-neutral-300 hover:bg-neutral-800"
               >
-                Nights & Weekends
+                Nights
               </button>
               <button
                 type="button"
@@ -178,7 +173,7 @@ export function NodeScheduleGrid({ value, baseCaps, hasGPU, onChange }: NodeSche
 
           {brush === 'custom' && (
             <div className="flex flex-wrap items-center gap-3 rounded border border-amber-500/25 bg-amber-500/5 px-2.5 py-1.5 text-[11px] text-neutral-300">
-              <span className="font-medium text-amber-300">Custom Brush Limits:</span>
+              <span className="font-medium text-amber-300">Custom Worker Limits:</span>
               {hasGPU && (
                 <label className="inline-flex items-center gap-1">
                   GPU
@@ -238,10 +233,10 @@ export function NodeScheduleGrid({ value, baseCaps, hasGPU, onChange }: NodeSche
                           : 'bg-emerald-500/45 hover:bg-emerald-400/60 border-emerald-500/60';
                     const title =
                       slot.mode === 'off'
-                        ? `${label} ${String(hour).padStart(2, '0')}:00 — Off (Drain)`
+                        ? `${label} ${String(hour).padStart(2, '0')}:00 — Off`
                         : slot.mode === 'custom'
                           ? `${label} ${String(hour).padStart(2, '0')}:00 — Custom (${slot.gpu ?? 0}G / ${slot.cpu ?? 0}C / ${slot.io ?? 0}I)`
-                          : `${label} ${String(hour).padStart(2, '0')}:00 — Active (Full)`;
+                          : `${label} ${String(hour).padStart(2, '0')}:00 — Active`;
                     return (
                       <button
                         key={hour}

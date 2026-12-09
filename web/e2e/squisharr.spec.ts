@@ -1412,14 +1412,14 @@ test.describe('Squisharr Web UI', () => {
     await expect(dialog).toBeVisible();
 
     await dialog.getByLabel('Enable Node Schedule').check();
-    await expect(dialog.getByRole('button', { name: 'Active (Full)' })).toBeVisible();
-    await expect(dialog.getByRole('button', { name: 'Off (Drain)' })).toBeVisible();
-    await expect(dialog.getByRole('button', { name: 'Custom Limit' })).toBeVisible();
+    await expect(dialog.getByRole('button', { name: 'Active', exact: true })).toBeVisible();
+    await expect(dialog.getByRole('button', { name: 'Off', exact: true })).toBeVisible();
+    await expect(dialog.getByRole('button', { name: 'Custom Limit', exact: true })).toBeVisible();
 
-    // Paint Monday 14:00 as Off (Drain) and Tuesday 20:00 as Custom Limit
-    await dialog.getByRole('button', { name: 'Off (Drain)' }).click();
+    // Paint Monday 14:00 as Off and Tuesday 20:00 as Custom Limit
+    await dialog.getByRole('button', { name: 'Off', exact: true }).click();
     await dialog.getByRole('button', { name: 'Mon 14:00' }).click();
-    await dialog.getByRole('button', { name: 'Custom Limit' }).click();
+    await dialog.getByRole('button', { name: 'Custom Limit', exact: true }).click();
     await dialog.getByRole('button', { name: 'Tue 20:00' }).click();
 
     await dialog.getByRole('button', { name: 'Save' }).click();
