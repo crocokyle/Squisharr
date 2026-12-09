@@ -1322,3 +1322,77 @@ func TestReconcileRemoteNodeJobs(t *testing.T) {
 		t.Fatalf("expected active-job to remain running, got %s", st2)
 	}
 }
+
+func TestClaimRemoteJobEnforcesMaxWorkersServerSide(t *testing.T) {
+	cfg := config.Config{ConfigDir: t.TempDir(), CacheDir: t.TempDir()}
+	store, err := db.Open(filepath.Join(cfg.ConfigDir, "test.db"))
+	if err != nil {
+		t.Fatalf("db.Open: %v", err)
+	}
+	defer store.Close()
+
+	profJSON := `{"container":{"mode":"any_of","target":"mkv"},"video":{"mode":"any_of","codecs":["hevc"],"quality_preset":"balanced"}}`
+	prof, err := store.CreateProfile("Balanced", profJSON)
+	if err != nil {
+		t.Fatalf("CreateProfile: %v", err)
+	}
+	lib, err := store.CreateLibrary("Movies", []string{t.TempDir()}, prof.ID, false, false)
+	if err != nil {
+		t.Fatalf("CreateLibrary: %v", err)
+	}
+	lib.Enabled = true
+	if err := store.UpdateLibrary(lib); err != nil {
+		t.Fatalf("UpdateLibrary: %v", err)
+	}
+
+	probeJSON := `{"format":{"format_name":"matroska","duration":"100"},"streams":[{"index":0,"codec_type":"video","codec_name":"h264","width":1920,"height":1080},{"index":1,"codec_type":"audio","codec_name":"aac","channels":2,"tags":{"language":"eng"}}]}`
+	now := time.Now().UTC()
+	for i := 1; i <= 4; i++ {
+		mf := &db.MediaFile{
+			LibraryID: lib.ID, Path: filepath.Join("/movies", "movie_"+string(rune('0'+i))+".mkv"),
+			SizeBytes: 1000, MtimeNS: 1, FFprobeJSON: probeJSON, Status: db.FileStatusQueued,
+		}
+		if err := store.UpsertMediaFile(mf); err != nil {
+			t.Fatalf("UpsertMediaFile %d: %v", i, err)
+		}
+		if err := store.CreateJob(&db.Job{
+			ID: "maxw-job-" + string(rune('0'+i)), FileID: mf.ID, LibraryID: lib.ID,
+			WorkerType: db.WorkerGPU, ProfileVersion: prof.Version, TaskDiffJSON: "[]",
+			Status: db.JobStatusQueued, OriginalSizeBytes: mf.SizeBytes, QueuedAt: now.Add(time.Duration(i) * time.Second),
+		}); err != nil {
+			t.Fatalf("CreateJob %d: %v", i, err)
+		}
+	}
+
+	sched := New(store, nil, cfg, compiler.CPUProvider{}, "ffmpeg", "ffprobe")
+	sched.SetIntelligentQueuing(false)
+
+	// Even if a remote node keeps reporting ActiveWorkers={0,0,0} (e.g. lagged/retried polls),
+	// the server must enforce MaxWorkers.GPU = 2 using its own running job count for that node.
+	for i := 1; i <= 2; i++ {
+		resp, err := sched.ClaimRemoteJob(context.Background(), &nodegrpc.ClaimJobRequest{
+			NodeID: "remote-1", HasNVENC: true, AutoWorkers: false,
+			MaxWorkers:    &nodegrpc.NodeWorkers{GPU: 2, CPU: 2, IO: 2},
+			ActiveWorkers: nodegrpc.NodeWorkers{GPU: 0, CPU: 0, IO: 0},
+		})
+		if err != nil {
+			t.Fatalf("ClaimRemoteJob %d: %v", i, err)
+		}
+		if !resp.HasJob {
+			t.Fatalf("expected claim %d to succeed within MaxWorkers.GPU=2", i)
+		}
+	}
+
+	// 3rd claim while 2 GPU jobs are already running for remote-1 must be rejected.
+	resp3, err := sched.ClaimRemoteJob(context.Background(), &nodegrpc.ClaimJobRequest{
+		NodeID: "remote-1", HasNVENC: true, AutoWorkers: false,
+		MaxWorkers:    &nodegrpc.NodeWorkers{GPU: 2, CPU: 2, IO: 2},
+		ActiveWorkers: nodegrpc.NodeWorkers{GPU: 0, CPU: 0, IO: 0},
+	})
+	if err != nil {
+		t.Fatalf("ClaimRemoteJob 3: %v", err)
+	}
+	if resp3.HasJob {
+		t.Fatalf("expected 3rd claim to be blocked by server-side MaxWorkers.GPU=2 enforcement, got job %s", resp3.JobID)
+	}
+}

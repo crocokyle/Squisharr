@@ -2084,6 +2084,41 @@ func (s *Scheduler) ReconcileRemoteNodeJobs(nodeID string, activeJobIDs []string
 	}
 }
 
+// countRunningJobsForNode counts running jobs currently assigned to nodeID in SQLite,
+// excluding jobs already handed off to server-side delivery stages.
+func (s *Scheduler) countRunningJobsForNode(nodeID string) WorkerCounts {
+	var counts WorkerCounts
+	if s.store == nil || nodeID == "" {
+		return counts
+	}
+	running, err := s.store.ListJobsByStatus(db.JobStatusRunning, 500)
+	if err != nil {
+		return counts
+	}
+	for _, j := range running {
+		if j.NodeID != nodeID {
+			continue
+		}
+		if s.Tracker != nil {
+			if info, ok := s.Tracker.Get(j.ID); ok {
+				st := strings.ToLower(strings.TrimSpace(info.Stage))
+				if st == "queued for server" || strings.HasPrefix(st, "verifying output") || st == "move to library" {
+					continue
+				}
+			}
+		}
+		switch j.WorkerType {
+		case db.WorkerGPU:
+			counts.GPU++
+		case db.WorkerCPU:
+			counts.CPU++
+		case db.WorkerIO:
+			counts.IO++
+		}
+	}
+	return counts
+}
+
 // ClaimRemoteJob claims the next queued job compatible with the remote node's capabilities.
 // Pass 1 matches native worker types; Pass 2 uses PickOverflowSlot lookahead to saturate idle CPU/GPU slots.
 func (s *Scheduler) ClaimRemoteJob(ctx context.Context, req *nodegrpc.ClaimJobRequest) (*nodegrpc.ClaimJobResponse, error) {
@@ -2106,6 +2141,11 @@ func (s *Scheduler) ClaimRemoteJob(ctx context.Context, req *nodegrpc.ClaimJobRe
 	if err != nil || len(queued) == 0 {
 		return &nodegrpc.ClaimJobResponse{HasJob: false}, nil
 	}
+	serverActive := s.countRunningJobsForNode(req.NodeID)
+	activeGPU := max(req.ActiveWorkers.GPU, serverActive.GPU)
+	activeCPU := max(req.ActiveWorkers.CPU, serverActive.CPU)
+	activeIO := max(req.ActiveWorkers.IO, serverActive.IO)
+
 	var bnCtx BottleneckContext
 	var effectiveLimits *WorkerCounts
 	if effectiveAuto {
@@ -2116,7 +2156,7 @@ func (s *Scheduler) ClaimRemoteJob(ctx context.Context, req *nodegrpc.ClaimJobRe
 		}
 		if req.MaxWorkers != nil {
 			cap := WorkerCounts{GPU: req.MaxWorkers.GPU, CPU: req.MaxWorkers.CPU, IO: req.MaxWorkers.IO}
-			active := WorkerCounts{GPU: req.ActiveWorkers.GPU, CPU: req.ActiveWorkers.CPU, IO: req.ActiveWorkers.IO}
+			active := WorkerCounts{GPU: activeGPU, CPU: activeCPU, IO: activeIO}
 			srvIOWait := s.GetServerIOWait()
 			effectiveIOWait := req.IOWaitPercent
 			if srvIOWait >= 35 && srvIOWait > effectiveIOWait {
@@ -2159,13 +2199,13 @@ func (s *Scheduler) ClaimRemoteJob(ctx context.Context, req *nodegrpc.ClaimJobRe
 			if srvPending >= hardPauseAt {
 				return false
 			}
-			if srvPending >= softRampAt && (req.ActiveWorkers.GPU+req.ActiveWorkers.CPU) >= 1 {
+			remoteActive := activeGPU + activeCPU
+			if srvPending >= softRampAt && remoteActive >= 1 {
 				return false
 			}
 			// Server I/O wait backpressure: remote jobs stream source files from the server's disk.
 			// Hold off on adding more concurrent streams when server storage I/O wait is saturated.
 			srvIOWait := s.GetServerIOWait()
-			remoteActive := req.ActiveWorkers.GPU + req.ActiveWorkers.CPU
 			if srvIOWait >= 75 && remoteActive >= 1 {
 				return false
 			}
@@ -2176,11 +2216,11 @@ func (s *Scheduler) ClaimRemoteJob(ctx context.Context, req *nodegrpc.ClaimJobRe
 		if effectiveLimits != nil {
 			switch slot {
 			case db.WorkerGPU:
-				return req.ActiveWorkers.GPU < effectiveLimits.GPU
+				return activeGPU < effectiveLimits.GPU
 			case db.WorkerCPU:
-				return req.ActiveWorkers.CPU < effectiveLimits.CPU
+				return activeCPU < effectiveLimits.CPU
 			case db.WorkerIO:
-				return req.ActiveWorkers.IO < effectiveLimits.IO
+				return activeIO < effectiveLimits.IO
 			}
 			return false
 		}
@@ -2189,11 +2229,11 @@ func (s *Scheduler) ClaimRemoteJob(ctx context.Context, req *nodegrpc.ClaimJobRe
 		}
 		switch slot {
 		case db.WorkerGPU:
-			return req.ActiveWorkers.GPU < req.MaxWorkers.GPU
+			return activeGPU < req.MaxWorkers.GPU
 		case db.WorkerCPU:
-			return req.ActiveWorkers.CPU < req.MaxWorkers.CPU
+			return activeCPU < req.MaxWorkers.CPU
 		case db.WorkerIO:
-			return req.ActiveWorkers.IO < req.MaxWorkers.IO
+			return activeIO < req.MaxWorkers.IO
 		}
 		return false
 	}
