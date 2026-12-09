@@ -217,7 +217,7 @@ export function NodeScheduleGrid({ value, baseCaps, hasGPU, onChange }: NodeSche
               <div className="grid grid-cols-[36px_repeat(24,minmax(0,1fr))] gap-0.5 text-center text-[9px] text-neutral-500">
                 <span />
                 {Array.from({ length: 24 }, (_, h) => (
-                  <span key={h}>{h % 3 === 0 ? String(h).padStart(2, '0') : ''}</span>
+                  <span key={h}>{String(h).padStart(2, '0')}</span>
                 ))}
               </div>
               {DISPLAY_DAYS.map(({ label, weekday }) => (
