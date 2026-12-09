@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { HardDrive, Lock, Monitor, RotateCcw, Server, Unlock, ZoomIn, ZoomOut } from 'lucide-react';
 import { api, EnrichedJob, Library, RemoteNode, formatBytes, formatDurationSec } from '../api';
-import { ViseCompressionBadge } from './ViseCompressionBadge';
+import { ViseCompressionBadge, useMaxRatioByLibrary } from './ViseCompressionBadge';
 
 type Point = { x: number; y: number };
 type Size = { w: number; h: number };
@@ -141,6 +141,7 @@ export function ActiveJobsGraph({
 }) {
   const [jobs, setJobs] = useState<EnrichedJob[]>([]);
   const [libraries, setLibraries] = useState<Library[]>([]);
+  const maxRatioByLibrary = useMaxRatioByLibrary();
   const [customPositions, setCustomPositions] = useState<Record<string, Point>>(loadSavedPositions);
   const [customSizes, setCustomSizes] = useState<Record<string, Size>>(loadSavedSizes);
   const [viewportHeight, setViewportHeight] = useState<number>(loadSavedHeight);
@@ -633,7 +634,7 @@ export function ActiveJobsGraph({
       <div key={job.id} className="flex items-stretch gap-1.5">
         {isTranscoding ? (
           <div className="flex shrink-0 items-center">
-            <ViseCompressionBadge ratio={ratio} />
+            <ViseCompressionBadge ratio={ratio} maxRatio={maxRatioByLibrary[job.library_id]} />
           </div>
         ) : null}
         <button

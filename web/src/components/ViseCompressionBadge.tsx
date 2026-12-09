@@ -1,19 +1,111 @@
-export function ViseCompressionBadge({ ratio, pill = true }: { ratio?: number; pill?: boolean }) {
+import { useEffect, useState } from 'react';
+import { api } from '../api';
+
+const DEFAULT_MAX_RATIO = 0.98;
+const BEST_RATIO = 0.01; // 99% squished
+
+type RGB = [number, number, number];
+
+const HEATMAP_STOPS: { t: number; rgb: RGB }[] = [
+  { t: 0.0, rgb: [52, 211, 153] },  // emerald-400 (#34d399) at -99%
+  { t: 0.45, rgb: [250, 204, 21] }, // yellow-400 (#facc15)
+  { t: 0.75, rgb: [251, 146, 60] }, // orange-400 (#fb923c)
+  { t: 1.0, rgb: [248, 113, 113] }, // red-400 (#f87171) at >= max_size_ratio
+];
+
+export function computeSquishHeatmapColor(ratio: number, maxRatio = DEFAULT_MAX_RATIO): string {
+  const worst = maxRatio > BEST_RATIO ? maxRatio : DEFAULT_MAX_RATIO;
+  const denom = Math.max(0.01, worst - BEST_RATIO);
+  const t = Math.min(1, Math.max(0, (ratio - BEST_RATIO) / denom));
+
+  for (let i = 0; i < HEATMAP_STOPS.length - 1; i++) {
+    const a = HEATMAP_STOPS[i];
+    const b = HEATMAP_STOPS[i + 1];
+    if (t <= b.t) {
+      const u = (t - a.t) / (b.t - a.t);
+      const r = Math.round(a.rgb[0] + (b.rgb[0] - a.rgb[0]) * u);
+      const g = Math.round(a.rgb[1] + (b.rgb[1] - a.rgb[1]) * u);
+      const bl = Math.round(a.rgb[2] + (b.rgb[2] - a.rgb[2]) * u);
+      return `rgb(${r}, ${g}, ${bl})`;
+    }
+  }
+  const last = HEATMAP_STOPS[HEATMAP_STOPS.length - 1].rgb;
+  return `rgb(${last[0]}, ${last[1]}, ${last[2]})`;
+}
+
+let cachedMaxRatios: Record<number, number> = {};
+let cachedAt = 0;
+let inFlightMaxRatios: Promise<Record<number, number>> | null = null;
+
+export function useMaxRatioByLibrary(): Record<number, number> {
+  const [map, setMap] = useState<Record<number, number>>(cachedMaxRatios);
+
+  useEffect(() => {
+    const now = Date.now();
+    if (now - cachedAt < 30_000 && Object.keys(cachedMaxRatios).length > 0) {
+      setMap(cachedMaxRatios);
+      return;
+    }
+    if (!inFlightMaxRatios) {
+      inFlightMaxRatios = Promise.all([api.listLibraries(), api.listProfiles()])
+        .then(([libs, profs]) => {
+          const profMax: Record<number, number> = {};
+          for (const p of profs) {
+            try {
+              const cfg = JSON.parse(p.config_json || '{}');
+              const mr = cfg?.guardrail?.max_size_ratio;
+              if (typeof mr === 'number' && mr > 0) {
+                profMax[p.id] = mr;
+              }
+            } catch {
+              // ignore malformed profile JSON
+            }
+          }
+          const next: Record<number, number> = {};
+          for (const l of libs) {
+            next[l.id] = profMax[l.profile_id] ?? DEFAULT_MAX_RATIO;
+          }
+          cachedMaxRatios = next;
+          cachedAt = Date.now();
+          return next;
+        })
+        .catch(() => cachedMaxRatios)
+        .finally(() => {
+          inFlightMaxRatios = null;
+        });
+    }
+    let cancelled = false;
+    inFlightMaxRatios.then((res) => {
+      if (!cancelled) setMap(res);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  return map;
+}
+
+export function ViseCompressionBadge({
+  ratio,
+  maxRatio = DEFAULT_MAX_RATIO,
+  pill = true,
+}: {
+  ratio?: number;
+  maxRatio?: number;
+  pill?: boolean;
+}) {
   const hasRatio = typeof ratio === 'number' && ratio > 0;
   const shrunk = hasRatio && ratio <= 1;
   const squishedPct = hasRatio ? Math.round((1 - ratio) * 100) : 0;
   const grewPct = hasRatio ? Math.round((ratio - 1) * 100) : 0;
   const pctText = !hasRatio ? '…' : shrunk ? (squishedPct > 0 ? `-${squishedPct}%` : '0%') : `+${grewPct}%`;
-  const ratioColor = !hasRatio
-    ? 'text-neutral-300'
-    : shrunk
-      ? 'text-emerald-400'
-      : 'text-amber-400';
+  const pctColor = hasRatio ? computeSquishHeatmapColor(ratio, maxRatio) : undefined;
   const titleText = !hasRatio
     ? 'Measuring live space saved'
     : shrunk
-      ? `Live space saved: ${squishedPct}% squished (${Math.round(ratio * 100)}% of original size)`
-      : `Live size increase: +${grewPct}% larger (${Math.round(ratio * 100)}% of original size)`;
+      ? `Live space saved: ${squishedPct}% squished (${Math.round(ratio * 100)}% of original size · max ${Math.round(maxRatio * 100)}%)`
+      : `Live size increase: +${grewPct}% larger (${Math.round(ratio * 100)}% of original size · max ${Math.round(maxRatio * 100)}%)`;
 
   return (
     <span
@@ -81,7 +173,12 @@ export function ViseCompressionBadge({ ratio, pill = true }: { ratio?: number; p
           <path d="M20.8 7.8l-1.6 1 1.6 1" fill="none" stroke="#1e3a5f" strokeWidth="1" strokeLinecap="round" strokeLinejoin="round" />
         </g>
       </svg>
-      <span className={`font-mono font-semibold ${ratioColor}`}>{pctText}</span>
+      <span
+        className={`font-mono font-semibold ${hasRatio ? '' : 'text-neutral-300'}`}
+        style={pctColor ? { color: pctColor } : undefined}
+      >
+        {pctText}
+      </span>
     </span>
   );
 }

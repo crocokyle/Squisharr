@@ -1,7 +1,7 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import { RotateCcw, EyeOff, History, XCircle, Cpu, Zap, HardDrive, Trash2, ArrowUp, ArrowDown, ArrowUpDown, ArrowUpToLine, HelpCircle } from 'lucide-react';
 import { api, EnrichedJob, formatBytes, formatDurationSec } from '../api';
-import { ViseCompressionBadge } from './ViseCompressionBadge';
+import { ViseCompressionBadge, useMaxRatioByLibrary } from './ViseCompressionBadge';
 
 interface TableProps {
   tab: 'queue' | 'active' | 'success' | 'failures' | 'complete';
@@ -174,6 +174,7 @@ function queueSortToHeaderSort(qs?: string): { key: SortKey; dir: 'asc' | 'desc'
 
 export function JobTable({ tab, mode = 'live', refreshKey = 0, searchQuery = '', selectedIds, onToggleSelect, onToggleSelectAll, nodeFilter = 'all', nodeLabels = {}, queueSort, onQueueSortFromHeader, onOpenHistory }: TableProps) {
   const [jobs, setJobs] = useState<EnrichedJob[]>([]);
+  const maxRatioByLibrary = useMaxRatioByLibrary();
   const [loading, setLoading] = useState(true);
   const [pageIndex, setPageIndex] = useState(0);
   const isTimeSortedTab = (t: TableProps['tab']) => t === 'success' || t === 'failures' || t === 'complete';
@@ -761,7 +762,11 @@ export function JobTable({ tab, mode = 'live', refreshKey = 0, searchQuery = '',
               )}
               {tab === 'active' && (
                 <td className="w-16 bg-black px-2.5 py-1.5 font-mono text-xs whitespace-nowrap">
-                  {isTranscoding ? <ViseCompressionBadge ratio={job.compression_ratio} pill={false} /> : <span className="text-xs text-neutral-600">—</span>}
+                  {isTranscoding ? (
+                    <ViseCompressionBadge ratio={job.compression_ratio} maxRatio={maxRatioByLibrary[job.library_id]} pill={false} />
+                  ) : (
+                    <span className="text-xs text-neutral-600">—</span>
+                  )}
                 </td>
               )}
               {tab === 'success' && (() => {
@@ -769,7 +774,11 @@ export function JobTable({ tab, mode = 'live', refreshKey = 0, searchQuery = '',
                 const r = hasSizes ? job.output_size_bytes! / job.original_size_bytes : 1;
                 return (
                   <td className="w-16 px-2.5 py-3 font-mono whitespace-nowrap">
-                    {hasSizes ? <ViseCompressionBadge ratio={r} pill={false} /> : <span className="text-neutral-500">—</span>}
+                    {hasSizes ? (
+                      <ViseCompressionBadge ratio={r} maxRatio={maxRatioByLibrary[job.library_id]} pill={false} />
+                    ) : (
+                      <span className="text-neutral-500">—</span>
+                    )}
                   </td>
                 );
               })()}
