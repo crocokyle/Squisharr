@@ -390,11 +390,11 @@ export function ActiveJobsGraph({
       return map;
     }
     if (count === 2) {
-      map[diskNodes[0].id] = { x: 375, y: 470 };
-      map[diskNodes[1].id] = { x: 625, y: 470 };
+      map[diskNodes[0].id] = { x: 398, y: 470 };
+      map[diskNodes[1].id] = { x: 602, y: 470 };
       return map;
     }
-    const span = Math.min(720, (count - 1) * 230);
+    const span = Math.min(840, (count - 1) * 204);
     const startX = 500 - span / 2;
     diskNodes.forEach((dn, idx) => {
       const frac = idx / (count - 1);
