@@ -626,7 +626,7 @@ export function JobTable({ tab, mode = 'live', refreshKey = 0, searchQuery = '',
             {renderSortHeader(tab === 'complete' ? 'output' : 'original', tab === 'success' ? 'Original' : 'Size')}
             {tab === 'active' && renderSortHeader('progress', 'Progress')}
             {tab === 'success' && renderSortHeader('output', 'After')}
-            {tab === 'success' && renderSortHeader('ratio', 'Ratio')}
+            {tab === 'success' && renderSortHeader('ratio', 'Squished')}
             {(tab === 'success' || tab === 'failures' || tab === 'complete') && renderSortHeader('time', 'Time')}
             <th
               data-col-key={`${tab}:actions`}
@@ -871,25 +871,9 @@ export function JobTable({ tab, mode = 'live', refreshKey = 0, searchQuery = '',
               {tab === 'success' && (() => {
                 const hasSizes = Boolean(job.output_size_bytes && job.original_size_bytes > 0);
                 const r = hasSizes ? job.output_size_bytes! / job.original_size_bytes : 1;
-                const shrunk = r <= 1;
-                const pctStr = !hasSizes
-                  ? '—'
-                  : shrunk
-                    ? (r < 1 ? `-${((1 - r) * 100).toFixed(1)}%` : '0.0%')
-                    : `+${((r - 1) * 100).toFixed(1)}%`;
-                const ratioTitle = !hasSizes
-                  ? undefined
-                  : shrunk
-                    ? `Space saved: ${((1 - r) * 100).toFixed(1)}% squished (${(r * 100).toFixed(1)}% of original)`
-                    : `Size increased: +${((r - 1) * 100).toFixed(1)}% larger (${(r * 100).toFixed(1)}% of original)`;
                 return (
-                  <td
-                    title={ratioTitle}
-                    className={`px-4 py-3 font-mono text-xs ${
-                      !hasSizes ? 'text-neutral-500' : shrunk ? 'text-emerald-400' : 'text-amber-400'
-                    }`}
-                  >
-                    {pctStr}
+                  <td className="px-4 py-3 font-mono text-xs whitespace-nowrap">
+                    {hasSizes ? <ViseCompressionBadge ratio={r} pill={false} /> : <span className="text-neutral-500">—</span>}
                   </td>
                 );
               })()}
