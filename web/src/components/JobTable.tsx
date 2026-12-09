@@ -642,7 +642,7 @@ export function JobTable({ tab, mode = 'live', refreshKey = 0, searchQuery = '',
             {tab === 'active' && renderSortHeader('eta', 'ETA', 'w-px whitespace-nowrap px-2.5')}
             {tab === 'failures' && renderSortHeader('status', 'Status', '', statusHelpButton)}
             {renderSortHeader(tab === 'complete' ? 'output' : 'original', tab === 'success' ? 'Original' : 'Size', tab === 'active' ? 'w-px whitespace-nowrap px-2.5' : '')}
-            {tab === 'active' && renderSortHeader('progress', 'Progress', 'w-px whitespace-nowrap px-2.5')}
+            {tab === 'active' && renderSortHeader('progress', 'Done', 'w-px whitespace-nowrap px-2.5')}
             {tab === 'success' && renderSortHeader('output', 'After')}
             {tab === 'success' && renderSortHeader('ratio', 'Squished')}
             {(tab === 'success' || tab === 'failures' || tab === 'complete') && renderSortHeader('time', 'Time')}
