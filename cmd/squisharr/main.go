@@ -170,7 +170,7 @@ func main() {
 	hub.SetStore(store)
 	hub.SetJobCallbacks(sched.ClaimRemoteJob, sched.CompleteRemoteJob)
 	hub.SetProgressCallback(sched.ReportRemoteProgress)
-	go hub.MonitorHeartbeats(ctx, 20*time.Second)
+	go hub.MonitorHeartbeats(ctx, 45*time.Second)
 
 	grpcSrv := grpc.NewServer(
 		grpc.MaxRecvMsgSize(64*1024*1024),

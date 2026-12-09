@@ -161,48 +161,50 @@ func main() {
 
 	go runBrowseStreamLoop(ctx, conn, nodeID, nodeLogBuf)
 
-	for {
-		select {
-		case <-ctx.Done():
-			log.Println("Shutting down remote node...")
-			return
-		case <-hbTicker.C:
-			activeMu.Lock()
-			ids := make([]string, 0, len(activeJobIDs))
-			for id := range activeJobIDs {
-				ids = append(ids, id)
-			}
-			activeMu.Unlock()
-			cpuPct, ioWaitPct := cpuSampler.SampleBreakdown()
-			gpu := metrics.SampleGPU()
-			var hbResp nodegrpc.HeartbeatResponse
-			hbCtx, hbCancel := context.WithTimeout(ctx, 10*time.Second)
-			hbErr := conn.Invoke(hbCtx, "/"+nodegrpc.ServiceName+"/Heartbeat", &nodegrpc.HeartbeatRequest{
-				NodeID:         nodeID,
-				Version:        version.Version,
-				OS:             runtime.GOOS,
-				Arch:           runtime.GOARCH,
-				ActiveJobIDs:   ids,
-				CPUPercent:     cpuPct,
-				GPUPercent:     gpu.GPU,
-				EncoderPercent: gpu.Encoder,
-				DecoderPercent: gpu.Decoder,
-				IOWaitPercent:  ioWaitPct,
-			}, &hbResp)
-			hbCancel()
-			if err := hbErr; err != nil {
-				log.Printf("heartbeat warning: %v", err)
-				if status.Code(err) == codes.NotFound {
-					if rresp, rerr := register(); rerr == nil && rresp.Accepted {
-						log.Printf("Re-registered node %q with %s", nodeID, serverAddr)
-						if rresp.Workers != nil {
-							activeMu.Lock()
-							workers = *rresp.Workers
-							activeMu.Unlock()
+	// Dedicated heartbeat goroutine so ClaimJob loops or slow polls never delay heartbeats.
+	go func() {
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-hbTicker.C:
+				activeMu.Lock()
+				ids := make([]string, 0, len(activeJobIDs))
+				for id := range activeJobIDs {
+					ids = append(ids, id)
+				}
+				activeMu.Unlock()
+				cpuPct, ioWaitPct := cpuSampler.SampleBreakdown()
+				gpu := metrics.SampleGPU()
+				var hbResp nodegrpc.HeartbeatResponse
+				hbCtx, hbCancel := context.WithTimeout(ctx, 10*time.Second)
+				hbErr := conn.Invoke(hbCtx, "/"+nodegrpc.ServiceName+"/Heartbeat", &nodegrpc.HeartbeatRequest{
+					NodeID:         nodeID,
+					Version:        version.Version,
+					OS:             runtime.GOOS,
+					Arch:           runtime.GOARCH,
+					ActiveJobIDs:   ids,
+					CPUPercent:     cpuPct,
+					GPUPercent:     gpu.GPU,
+					EncoderPercent: gpu.Encoder,
+					DecoderPercent: gpu.Decoder,
+					IOWaitPercent:  ioWaitPct,
+				}, &hbResp)
+				hbCancel()
+				if err := hbErr; err != nil {
+					log.Printf("heartbeat warning: %v", err)
+					if status.Code(err) == codes.NotFound {
+						if rresp, rerr := register(); rerr == nil && rresp.Accepted {
+							log.Printf("Re-registered node %q with %s", nodeID, serverAddr)
+							if rresp.Workers != nil {
+								activeMu.Lock()
+								workers = *rresp.Workers
+								activeMu.Unlock()
+							}
 						}
 					}
+					continue
 				}
-			} else {
 				if hbResp.CacheDir != "" && hbResp.CacheDir != cacheDir {
 					if err := os.MkdirAll(hbResp.CacheDir, 0o755); err == nil {
 						cacheDir = hbResp.CacheDir
@@ -244,6 +246,14 @@ func main() {
 					}
 				}
 			}
+		}
+	}()
+
+	for {
+		select {
+		case <-ctx.Done():
+			log.Println("Shutting down remote node...")
+			return
 		case <-pollTicker.C:
 			for {
 				activeMu.Lock()
