@@ -4,6 +4,8 @@ Declarative media transcoder with GPU/CPU/I/O worker pools, distributed remote `
 
 ![Squisharr Dashboard](docs/dashboard.png)
 
+![Squisharr Active Jobs Table](docs/active-jobs-table.png)
+
 ![Squisharr Active Jobs Graph](docs/active-jobs-graph.png)
 
 ## Features
