@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log"
 	"os"
 	"os/exec"
@@ -191,6 +192,35 @@ func (s *Scheduler) GetLiveLog(jobID string) (string, bool) {
 	defer s.liveLogMu.RUnlock()
 	txt, ok := s.liveLogs[jobID]
 	return txt, ok
+}
+
+func (s *Scheduler) setLiveLog(jobID, txt string) {
+	s.liveLogMu.Lock()
+	s.liveLogs[jobID] = txt
+	s.liveLogMu.Unlock()
+}
+
+func (s *Scheduler) deleteLiveLog(jobID string) {
+	s.liveLogMu.Lock()
+	delete(s.liveLogs, jobID)
+	s.liveLogMu.Unlock()
+}
+
+type syncBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
 }
 
 // ReportRemoteProgress updates live progress and log buffer for an active remote job.
@@ -1030,6 +1060,8 @@ func (s *Scheduler) executeJob(ctx context.Context, job *db.Job, mf db.MediaFile
 
 	var logBuf strings.Builder
 	fmt.Fprintf(&logBuf, "[orchestration] job_id=%s node=%s worker=%s pipeline=%s\n", job.ID, job.NodeID, job.WorkerType, compiled.PipelineMode)
+	s.setLiveLog(job.ID, logBuf.String())
+	defer s.deleteLiveLog(job.ID)
 
 	// If compiled input points to a staged cache path, copy the source file there before running FFmpeg.
 	inputPath := ""
@@ -1047,6 +1079,7 @@ func (s *Scheduler) executeJob(ctx context.Context, job *db.Job, mf db.MediaFile
 			s.Tracker.SetStage(job.ID, "Copy to cache")
 		}
 		fmt.Fprintf(&logBuf, "[orchestration] staging_input=%s -> %s\n", mf.Path, stagedInput)
+		s.setLiveLog(job.ID, logBuf.String())
 		var copyErr error
 		copyRate, copyErr = CopyFileWithProgress(mf.Path, stagedInput, func(copied, total int64, rate float64) {
 			if s.Tracker == nil || total <= 0 {
@@ -1074,6 +1107,7 @@ func (s *Scheduler) executeJob(ctx context.Context, job *db.Job, mf db.MediaFile
 	}
 
 	fmt.Fprintf(&logBuf, "[orchestration] command=%s %s\n", s.ffmpegPath, strings.Join(compiled.Args, " "))
+	s.setLiveLog(job.ID, logBuf.String())
 
 	var totalDur float64
 	if mf.FFprobeJSON != "" {
@@ -1096,8 +1130,23 @@ func (s *Scheduler) executeJob(ctx context.Context, job *db.Job, mf db.MediaFile
 
 	cmd := exec.CommandContext(jobCtx, s.ffmpegPath, compiled.Args...)
 	var stdoutBuf, stderrBuf bytes.Buffer
-	cmd.Stdout = &stdoutBuf
-	cmd.Stderr = progress.NewStderrWriter(s.Tracker, job.ID, totalDur, &stderrBuf)
+	var liveStdout, liveStderr syncBuffer
+	cmd.Stdout = io.MultiWriter(&stdoutBuf, &liveStdout)
+	cmd.Stderr = io.MultiWriter(progress.NewStderrWriter(s.Tracker, job.ID, totalDur, &stderrBuf), &liveStderr)
+
+	buildLiveSnapshot := func() string {
+		var snap strings.Builder
+		snap.WriteString(logBuf.String())
+		if out := liveStdout.String(); out != "" {
+			snap.WriteString("--- FFMPEG STDOUT ---\n")
+			snap.WriteString(out)
+		}
+		if errOut := liveStderr.String(); errOut != "" {
+			snap.WriteString("\n--- FFMPEG STDERR ---\n")
+			snap.WriteString(errOut)
+		}
+		return snap.String()
+	}
 
 	if s.Tracker != nil {
 		s.Tracker.SetStage(job.ID, "Transcoding")
@@ -1112,6 +1161,20 @@ func (s *Scheduler) executeJob(ctx context.Context, job *db.Job, mf db.MediaFile
 		runErr = startErr
 	} else {
 		bnDone := make(chan struct{})
+		go func() {
+			t := time.NewTicker(1 * time.Second)
+			defer t.Stop()
+			for {
+				select {
+				case <-bnDone:
+					return
+				case <-jobCtx.Done():
+					return
+				case <-t.C:
+					s.setLiveLog(job.ID, buildLiveSnapshot())
+				}
+			}
+		}()
 		if s.Tracker != nil && cmd.Process != nil {
 			pid := cmd.Process.Pid
 			go func() {
@@ -1151,6 +1214,7 @@ func (s *Scheduler) executeJob(ctx context.Context, job *db.Job, mf db.MediaFile
 	logBuf.WriteString(stdoutBuf.String())
 	logBuf.WriteString("\n--- FFMPEG STDERR ---\n")
 	logBuf.WriteString(stderrBuf.String())
+	s.setLiveLog(job.ID, logBuf.String())
 
 	tempOutPath := compiled.Args[len(compiled.Args)-1]
 	finished := time.Now().UTC()
@@ -1214,6 +1278,8 @@ func (s *Scheduler) executeJob(ctx context.Context, job *db.Job, mf db.MediaFile
 		if relPath, logSize, err := s.logStore.WriteJobLog(job.ID, logBuf.String()); err == nil {
 			job.LogPath = relPath
 			job.LogSizeBytes = logSize
+		} else {
+			log.Printf("job %s WriteJobLog warning: %v", job.ID, err)
 		}
 	}
 

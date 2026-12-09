@@ -1235,9 +1235,10 @@ test.describe('Squisharr Web UI', () => {
 
     await page.goto('/');
     await page.locator('tbody tr').first().click();
-    await expect(page.getByRole('button', { name: 'Copy Command' })).toBeVisible();
-    await expect(page.getByRole('button', { name: 'Copy Logs' })).toBeVisible();
-    await expect(page.getByRole('button', { name: 'Copy Both' })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Copy All Logs', exact: true })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Copy Logs', exact: true })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Copy Command', exact: true })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Copy Both', exact: true })).toHaveCount(0);
 
     expect(errors).toEqual([]);
   });
