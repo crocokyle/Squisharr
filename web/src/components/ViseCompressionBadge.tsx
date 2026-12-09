@@ -19,12 +19,12 @@ export function ViseCompressionBadge({ ratio, pill = true }: { ratio?: number; p
     <span
       className={
         pill
-          ? 'inline-flex shrink-0 items-center gap-1.5 rounded bg-black/55 px-1.5 py-0.5 ring-1 ring-white/10'
+          ? 'inline-flex shrink-0 items-center gap-1 rounded bg-black/55 px-1.5 py-0.5 text-[11px] ring-1 ring-white/10'
           : 'inline-flex shrink-0 items-center gap-1.5'
       }
       title={titleText}
     >
-      <svg viewBox="0 0 36 26" className={pill ? 'h-[18px] w-[22px] shrink-0' : 'h-5 w-6 shrink-0'} aria-hidden="true">
+      <svg viewBox="0 0 36 26" className={pill ? 'h-4 w-5 shrink-0' : 'h-5 w-6 shrink-0'} aria-hidden="true">
         <style>{`
           @keyframes squisharrViseLeft {
             0%, 100% { transform: translateX(0px); }
