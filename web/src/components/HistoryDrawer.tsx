@@ -16,6 +16,7 @@ export function HistoryDrawer({ fileId, filePath, mode = 'live', onClose }: Prop
   const [expandedLogId, setExpandedLogId] = useState<string | null>(null);
   const [logsByJob, setLogsByJob] = useState<Record<string, string>>({});
   const [copiedKey, setCopiedKey] = useState<string>('');
+  const [copyingAll, setCopyingAll] = useState(false);
 
   useEffect(() => {
     if (fileId === null) return;
@@ -69,6 +70,32 @@ export function HistoryDrawer({ fileId, filePath, mode = 'live', onClose }: Prop
     }
   };
 
+  const handleCopyAll = async () => {
+    if (jobs.length === 0 || copyingAll) return;
+    setCopyingAll(true);
+    try {
+      const sections = await Promise.all(
+        jobs.map(async (job, idx) => {
+          const logText = await ensureJobLog(job.id);
+          const header = `=== Attempt #${idx + 1} (${job.status.toUpperCase()} · ${job.worker_type.toUpperCase()} · ${job.node_id} · Profile v${job.profile_version} · ${new Date(job.queued_at).toLocaleString()}) ===`;
+          const meta = `Original: ${formatBytes(job.original_size_bytes)} | Output: ${job.output_size_bytes ? formatBytes(job.output_size_bytes) : '—'} | Duration: ${(job.duration_ms / 1000).toFixed(1)}s | Exit Code: ${job.exit_code ?? '—'}`;
+          const parts = [header, meta];
+          if (job.error_summary) parts.push(`Error: ${job.error_summary}`);
+          if (job.ffmpeg_command) parts.push(`# FFmpeg Command\n${job.ffmpeg_command}`);
+          parts.push(`# Logs\n${logText}`);
+          return parts.join('\n\n');
+        }),
+      );
+      const fullText = `File: ${filePath}\n\n${sections.join('\n\n' + '-'.repeat(60) + '\n\n')}`;
+      if (await copyToClipboard(fullText)) {
+        setCopiedKey('all');
+        setTimeout(() => setCopiedKey((cur) => (cur === 'all' ? '' : cur)), 2000);
+      }
+    } finally {
+      setCopyingAll(false);
+    }
+  };
+
   return (
     <div
       onClick={onClose}
@@ -78,21 +105,42 @@ export function HistoryDrawer({ fileId, filePath, mode = 'live', onClose }: Prop
         onClick={(e) => e.stopPropagation()}
         className="flex h-full w-full max-w-2xl flex-col border-l border-neutral-800 bg-black shadow-2xl"
       >
-        <div className="flex items-center justify-between border-b border-neutral-800 px-6 py-4">
-          <div className="min-w-0">
+        <div className="flex items-center justify-between gap-3 border-b border-neutral-800 px-6 py-4">
+          <div className="min-w-0 flex-1">
             <h2 className="text-lg font-semibold text-white">
               {mode === 'test' ? 'Test Mode File Job History' : 'File Job History'}
             </h2>
             <p className="truncate text-xs text-slate-400" title={filePath}>{filePath}</p>
           </div>
-          <button
-            onClick={onClose}
-            aria-label="Close job history"
-            title="Close"
-            className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-800 hover:text-white"
-          >
-            <X className="h-5 w-5" />
-          </button>
+          <div className="flex shrink-0 items-center gap-2">
+            {!loading && jobs.length > 0 && (
+              <button
+                type="button"
+                onClick={handleCopyAll}
+                disabled={copyingAll}
+                title="Copy commands and logs for all job attempts"
+                className="inline-flex items-center gap-1.5 rounded-md border border-neutral-800 bg-neutral-900 px-2.5 py-1.5 text-[11px] font-medium text-neutral-200 hover:bg-neutral-800 disabled:opacity-50"
+              >
+                {copiedKey === 'all' ? (
+                  <>
+                    <Check className="h-3.5 w-3.5 text-emerald-400" /> Copied All
+                  </>
+                ) : (
+                  <>
+                    <Copy className="h-3.5 w-3.5" /> {copyingAll ? 'Copying...' : 'Copy All Logs & Commands'}
+                  </>
+                )}
+              </button>
+            )}
+            <button
+              onClick={onClose}
+              aria-label="Close job history"
+              title="Close"
+              className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-800 hover:text-white"
+            >
+              <X className="h-5 w-5" />
+            </button>
+          </div>
         </div>
 
         <div className="flex-1 space-y-3 overflow-y-auto p-6">
