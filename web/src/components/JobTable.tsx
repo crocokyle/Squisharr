@@ -632,6 +632,7 @@ export function JobTable({ tab, mode = 'live', refreshKey = 0, searchQuery = '',
                 Squish
               </th>
             )}
+            {tab === 'success' && renderSortHeader('ratio', 'Squish', 'w-16 px-2.5 whitespace-nowrap')}
             {renderSortHeader('file', 'File', tab === 'active' ? 'px-3 max-w-[220px]' : '')}
             {tab === 'queue' && renderSortHeader('library', 'Library')}
             {tab !== 'active' && renderSortHeader('codec', 'Codec')}
@@ -644,7 +645,6 @@ export function JobTable({ tab, mode = 'live', refreshKey = 0, searchQuery = '',
             {renderSortHeader(tab === 'complete' ? 'output' : 'original', tab === 'success' ? 'Original' : 'Size', tab === 'active' ? 'w-px whitespace-nowrap px-2.5' : '')}
             {tab === 'active' && renderSortHeader('progress', 'Done', 'w-px whitespace-nowrap px-2.5')}
             {tab === 'success' && renderSortHeader('output', 'After')}
-            {tab === 'success' && renderSortHeader('ratio', 'Squished')}
             {(tab === 'success' || tab === 'failures' || tab === 'complete') && renderSortHeader('time', 'Time')}
             <th
               data-col-key={`${tab}:actions`}
@@ -764,6 +764,15 @@ export function JobTable({ tab, mode = 'live', refreshKey = 0, searchQuery = '',
                   {isTranscoding ? <ViseCompressionBadge ratio={job.compression_ratio} pill={false} /> : <span className="text-xs text-neutral-600">—</span>}
                 </td>
               )}
+              {tab === 'success' && (() => {
+                const hasSizes = Boolean(job.output_size_bytes && job.original_size_bytes > 0);
+                const r = hasSizes ? job.output_size_bytes! / job.original_size_bytes : 1;
+                return (
+                  <td className="w-16 px-2.5 py-3 font-mono whitespace-nowrap">
+                    {hasSizes ? <ViseCompressionBadge ratio={r} pill={false} /> : <span className="text-neutral-500">—</span>}
+                  </td>
+                );
+              })()}
               <td className={`${hasCustomWidths ? 'overflow-hidden' : tab === 'active' ? 'max-w-[220px]' : 'max-w-xs'} ${tab === 'active' ? 'px-3 py-1.5' : 'px-4 py-3'} ${workerBorderClass} font-medium text-neutral-200`} title={job.file_path}>
                 <div className="flex items-center gap-2 min-w-0">
                   {tab === 'queue' && job.worker_type === 'gpu' && (
@@ -890,15 +899,6 @@ export function JobTable({ tab, mode = 'live', refreshKey = 0, searchQuery = '',
                   {job.output_size_bytes ? formatBytes(job.output_size_bytes) : '—'}
                 </td>
               )}
-              {tab === 'success' && (() => {
-                const hasSizes = Boolean(job.output_size_bytes && job.original_size_bytes > 0);
-                const r = hasSizes ? job.output_size_bytes! / job.original_size_bytes : 1;
-                return (
-                  <td className="px-4 py-3 font-mono whitespace-nowrap">
-                    {hasSizes ? <ViseCompressionBadge ratio={r} pill={false} /> : <span className="text-neutral-500">—</span>}
-                  </td>
-                );
-              })()}
               {(tab === 'success' || tab === 'failures' || tab === 'complete') && (
                 <td className="whitespace-nowrap px-4 py-3 text-xs text-neutral-400">
                   {new Date(job.finished_at || job.queued_at).toLocaleString()}
