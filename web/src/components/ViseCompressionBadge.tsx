@@ -3,7 +3,7 @@ export function ViseCompressionBadge({ ratio, pill = true }: { ratio?: number; p
   const shrunk = hasRatio && ratio <= 1;
   const squishedPct = hasRatio ? Math.round((1 - ratio) * 100) : 0;
   const grewPct = hasRatio ? Math.round((ratio - 1) * 100) : 0;
-  const pctText = !hasRatio ? '…' : shrunk ? `${squishedPct}%` : `+${grewPct}%`;
+  const pctText = !hasRatio ? '…' : shrunk ? (squishedPct > 0 ? `-${squishedPct}%` : '0%') : `+${grewPct}%`;
   const ratioColor = !hasRatio
     ? 'text-neutral-300'
     : shrunk
