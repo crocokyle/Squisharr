@@ -1242,4 +1242,154 @@ test.describe('Squisharr Web UI', () => {
 
     expect(errors).toEqual([]);
   });
+
+  test('Active Jobs defaults to Table with Squish heatmap, Graph has per-library disks & zoom lock, Success/Failures sort by time, and Storage Map drills down', async ({ page }) => {
+    const errors = trackErrors(page);
+
+    await page.route('**/api/libraries', async (route) => {
+      if (route.request().method() !== 'GET') return route.continue();
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify([
+          { id: 1, name: 'Movies', paths: ['/media/Movies'], enabled: true, profile_id: 1, auto_delete_failures: false },
+          { id: 2, name: 'TV', paths: ['/media/TV'], enabled: true, profile_id: 1, auto_delete_failures: false },
+        ]),
+      });
+    });
+
+    await page.route('**/api/profiles', async (route) => {
+      if (route.request().method() !== 'GET') return route.continue();
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify([
+          { id: 1, name: 'Balanced', version: 1, config_json: JSON.stringify({ guardrail: { max_size_ratio: 0.98 } }) },
+        ]),
+      });
+    });
+
+    await page.route('**/api/jobs/active', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify([
+          {
+            id: 'e2e-act-1', file_id: 11, library_id: 1, is_test: false, node_id: 'local',
+            worker_type: 'gpu', profile_version: 1, task_diff_json: '[{"type":"video_transcode"}]',
+            status: 'running', stage: 'Transcoding', progress_percent: 45, fps: 120, eta_sec: 90,
+            original_size_bytes: 1000000000, compression_ratio: 0.25, projected_size_bytes: 250000000,
+            queued_at: new Date().toISOString(), file_path: '/media/Movies/Alpha.mkv',
+          },
+          {
+            id: 'e2e-act-2', file_id: 12, library_id: 2, is_test: false, node_id: 'local',
+            worker_type: 'cpu', profile_version: 1, task_diff_json: '[{"type":"audio_transcode"}]',
+            status: 'running', stage: 'Transcoding', progress_percent: 60, fps: 310, eta_sec: 40,
+            original_size_bytes: 1000000000, compression_ratio: 1.05, projected_size_bytes: 1050000000,
+            queued_at: new Date().toISOString(), file_path: '/media/TV/Beta.mkv',
+          },
+        ]),
+      });
+    });
+
+    await page.route('**/api/jobs/success', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify([
+          {
+            id: 'e2e-suc-old', file_id: 21, library_id: 1, node_id: 'local', worker_type: 'gpu',
+            status: 'completed', original_size_bytes: 1000000000, output_size_bytes: 400000000,
+            compression_ratio: 0.4, queued_at: '2026-12-01T10:00:00Z', finished_at: '2026-12-01T10:05:00Z',
+            duration_ms: 300000, file_path: '/media/Movies/Older.mkv',
+          },
+          {
+            id: 'e2e-suc-new', file_id: 22, library_id: 1, node_id: 'local', worker_type: 'gpu',
+            status: 'completed', original_size_bytes: 1000000000, output_size_bytes: 250000000,
+            compression_ratio: 0.25, queued_at: '2026-12-08T10:00:00Z', finished_at: '2026-12-08T10:05:00Z',
+            duration_ms: 300000, file_path: '/media/Movies/LatestSuccess.mkv',
+          },
+        ]),
+      });
+    });
+
+    await page.route('**/api/jobs/failures', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify([
+          {
+            id: 'e2e-fail-old', file_id: 31, library_id: 1, node_id: 'local', worker_type: 'gpu',
+            status: 'failed', original_size_bytes: 1000000000, error_summary: 'old error',
+            queued_at: '2026-12-01T10:00:00Z', finished_at: '2026-12-01T10:05:00Z',
+            file_path: '/media/Movies/OlderFail.mkv',
+          },
+          {
+            id: 'e2e-fail-new', file_id: 32, library_id: 1, node_id: 'local', worker_type: 'gpu',
+            status: 'failed', original_size_bytes: 1000000000, error_summary: 'new error',
+            queued_at: '2026-12-08T12:00:00Z', finished_at: '2026-12-08T12:05:00Z',
+            file_path: '/media/Movies/LatestFail.mkv',
+          },
+        ]),
+      });
+    });
+
+    await page.route('**/api/libraries/1/treemap', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          library_id: 1,
+          name: 'Movies',
+          total_bytes: 3000000000,
+          file_count: 2,
+          codec_bytes: { hevc: 2000000000, h264: 1000000000 },
+          files: [
+            { id: 101, path: '4K/Dune.mkv', size_bytes: 2000000000, status: 'done', codec: 'hevc', width: 3840, height: 2160 },
+            { id: 102, path: '1080p/Matrix.mkv', size_bytes: 1000000000, status: 'queued', codec: 'h264', width: 1920, height: 1080 },
+          ],
+        }),
+      });
+    });
+
+    await page.goto('/');
+    const activeCard = page.locator('.rounded-xl', { has: page.getByRole('heading', { name: 'Active Jobs' }) }).first();
+    await expect(activeCard.getByRole('button', { name: 'Table' })).toBeVisible();
+    await expect(activeCard.getByRole('columnheader', { name: 'Squish' })).toBeVisible();
+    await expect(activeCard.getByRole('columnheader', { name: /Done/ })).toBeVisible();
+
+    const greenSquish = activeCard.getByText('-75%').first();
+    await expect(greenSquish).toBeVisible();
+    const redSquish = activeCard.getByText('+5%').first();
+    await expect(redSquish).toBeVisible();
+    await expect(redSquish).toHaveCSS('color', 'rgb(248, 113, 113)');
+
+    // Switch to Graph view: per-library disk nodes + lock toggle
+    await activeCard.getByRole('button', { name: 'Graph' }).click();
+    await expect(activeCard.getByText('Movies')).toBeVisible();
+    await expect(activeCard.getByText('TV')).toBeVisible();
+    await expect(activeCard.getByRole('button', { name: /Unlock pan and zoom|Lock pan and zoom/ })).toBeVisible();
+
+    // Success & Failures default sort by time (latest at top)
+    await page.getByRole('button', { name: /^Success/ }).click();
+    await expect(page.getByRole('columnheader', { name: 'Squish' })).toBeVisible();
+    await expect(page.locator('tbody tr').first()).toContainText('LatestSuccess.mkv');
+
+    await page.getByRole('button', { name: /^Failures/ }).click();
+    await expect(page.locator('tbody tr').first()).toContainText('LatestFail.mkv');
+
+    // Logging settings export sections
+    await page.goto('/settings/logging');
+    await expect(page.getByRole('heading', { name: 'Export Server Logs' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Export Node Logs' })).toBeVisible();
+
+    // Storage Map modal opens and drills down
+    await page.goto('/settings/libraries');
+    await page.getByRole('button', { name: /Storage Map/i }).first().click();
+    await expect(page.getByText('Storage Map: Movies')).toBeVisible();
+    await page.getByText('4K').first().click();
+    await expect(page.getByText('Dune.mkv')).toBeVisible();
+
+    expect(errors).toEqual([]);
+  });
 });

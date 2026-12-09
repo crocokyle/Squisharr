@@ -1502,3 +1502,84 @@ func TestExportServerAndNodeLogsEndpoints(t *testing.T) {
 		t.Fatalf("expected 502/503 for offline remote node log export, got %d", missingNodeRec.Code)
 	}
 }
+
+func TestGetDiskInfoCached(t *testing.T) {
+	t.Setenv("SQUISHARR_DISABLE_UPDATE_CHECK", "1")
+	cfg := config.Config{ConfigDir: t.TempDir(), CacheDir: t.TempDir()}
+	store, err := db.Open(filepath.Join(cfg.ConfigDir, "test.db"))
+	if err != nil {
+		t.Fatalf("db.Open: %v", err)
+	}
+	defer store.Close()
+
+	logStore, _ := logs.NewStore(t.TempDir())
+	sched := scheduler.New(store, logStore, cfg, compiler.CPUProvider{}, "ffmpeg", "ffprobe")
+	srv := New(cfg, store, logStore, sched, compiler.CPUProvider{})
+
+	root := t.TempDir()
+	total1, free1, id1, err1 := srv.getDiskInfoCached(root)
+	if err1 != nil || total1 == 0 || id1 == "" {
+		t.Fatalf("first getDiskInfoCached failed: total=%d free=%d id=%q err=%v", total1, free1, id1, err1)
+	}
+
+	// Second call within TTL must hit cache and match the first call.
+	total2, free2, id2, err2 := srv.getDiskInfoCached(root)
+	if err2 != nil || total2 != total1 || free2 != free1 || id2 != id1 {
+		t.Fatalf("cached getDiskInfoCached mismatch: (%d,%d,%q,%v) vs (%d,%d,%q,%v)", total2, free2, id2, err2, total1, free1, id1, err1)
+	}
+}
+
+func TestDashboardStatsAndActiveJobsEndpoints(t *testing.T) {
+	t.Setenv("SQUISHARR_DISABLE_UPDATE_CHECK", "1")
+	cfg := config.Config{ConfigDir: t.TempDir(), CacheDir: t.TempDir()}
+	store, err := db.Open(filepath.Join(cfg.ConfigDir, "test.db"))
+	if err != nil {
+		t.Fatalf("db.Open: %v", err)
+	}
+	defer store.Close()
+
+	prof, err := store.CreateProfile("Balanced", `{"container":{"mode":"any_of","target":"mkv"},"video":{"mode":"any_of","codecs":["hevc"],"quality_preset":"balanced"}}`)
+	if err != nil {
+		t.Fatalf("CreateProfile: %v", err)
+	}
+	libDir := t.TempDir()
+	lib, err := store.CreateLibrary("Movies", []string{libDir}, prof.ID, false, false)
+	if err != nil {
+		t.Fatalf("CreateLibrary: %v", err)
+	}
+	mf := &db.MediaFile{LibraryID: lib.ID, Path: filepath.Join(libDir, "sample.mkv"), SizeBytes: 2000, MtimeNS: 1, Status: db.FileStatusRunning}
+	if err := store.UpsertMediaFile(mf); err != nil {
+		t.Fatalf("UpsertMediaFile: %v", err)
+	}
+	if err := store.CreateJob(&db.Job{
+		ID: "active-1", FileID: mf.ID, LibraryID: lib.ID, NodeID: "remote-1",
+		WorkerType: db.WorkerGPU, ProfileVersion: prof.Version, TaskDiffJSON: "[]",
+		Status: db.JobStatusRunning, OriginalSizeBytes: 2000, QueuedAt: time.Now().UTC(),
+	}); err != nil {
+		t.Fatalf("CreateJob: %v", err)
+	}
+
+	logStore, _ := logs.NewStore(t.TempDir())
+	sched := scheduler.New(store, logStore, cfg, compiler.CPUProvider{}, "ffmpeg", "ffprobe")
+	sched.Tracker.SetStage("active-1", "Move to library")
+	srv := New(cfg, store, logStore, sched, compiler.CPUProvider{})
+
+	statsRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(statsRec, httptest.NewRequest(http.MethodGet, "/api/dashboard/stats?granularity=minute", nil))
+	if statsRec.Code != http.StatusOK {
+		t.Fatalf("GET /api/dashboard/stats failed: %d %s", statsRec.Code, statsRec.Body.String())
+	}
+
+	activeRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(activeRec, httptest.NewRequest(http.MethodGet, "/api/jobs/active", nil))
+	if activeRec.Code != http.StatusOK {
+		t.Fatalf("GET /api/jobs/active failed: %d %s", activeRec.Code, activeRec.Body.String())
+	}
+	var activeJobs []db.EnrichedJob
+	if err := json.Unmarshal(activeRec.Body.Bytes(), &activeJobs); err != nil {
+		t.Fatalf("decode active jobs: %v", err)
+	}
+	if len(activeJobs) != 1 || activeJobs[0].Stage != "Move to library" || activeJobs[0].NodeID != "local" {
+		t.Fatalf("expected active-1 with Move to library -> NodeID=local, got %+v", activeJobs)
+	}
+}

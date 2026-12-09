@@ -25,6 +25,18 @@ jobs:
       - name: Run Go tests
         run: go test -count=1 ./...
 
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Run Web unit tests and build check
+        working-directory: web
+        run: |
+          npm install --no-audit --no-fund
+          npm test
+          npm run build
+
   e2e:
     runs-on: ubuntu-latest
     steps:

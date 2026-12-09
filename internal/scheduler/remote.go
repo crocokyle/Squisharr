@@ -1,0 +1,479 @@
+package scheduler
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"log"
+	"math"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/crocokyle/Squisharr/internal/compiler"
+	"github.com/crocokyle/Squisharr/internal/db"
+	"github.com/crocokyle/Squisharr/internal/nodegrpc"
+	"github.com/crocokyle/Squisharr/internal/profile"
+	"github.com/crocokyle/Squisharr/internal/progress"
+)
+
+func (s *Scheduler) ReportRemoteProgress(_ context.Context, req *nodegrpc.JobProgressRequest) (*nodegrpc.JobProgressResponse, error) {
+	if s.store != nil {
+		if st, ok, err := s.store.GetJobStatus(req.JobID); err == nil && (!ok || st != db.JobStatusRunning) {
+			return &nodegrpc.JobProgressResponse{OK: false, Cancelled: true}, nil
+		}
+	}
+	if s.Tracker != nil {
+		bottleneck := ""
+		if req.Stage == "Transcoding" {
+			bottleneck = req.Bottleneck
+		}
+		s.Tracker.Set(req.JobID, progress.Info{
+			Percent:            req.Percent,
+			FPS:                req.FPS,
+			Speed:              req.Speed,
+			OutTimeSec:         req.OutTimeSec,
+			ETASec:             req.ETASec,
+			CurrentSizeBytes:   req.CurrentSizeBytes,
+			ProjectedSizeBytes: req.ProjectedSizeBytes,
+			Stage:              req.Stage,
+			Bottleneck:         bottleneck,
+		})
+	}
+	if req.LogText != "" {
+		s.liveLogMu.Lock()
+		s.liveLogs[req.JobID] = req.LogText
+		s.liveLogMu.Unlock()
+	}
+	return &nodegrpc.JobProgressResponse{OK: true}, nil
+}
+
+// GetLocalOverflow returns whether the host node allows CPUâ†’GPU and GPUâ†’CPU overflow.
+
+func (s *Scheduler) GetServerIOWait() float64 {
+	return math.Float64frombits(s.serverIOWaitBits.Load())
+}
+
+// ReconcileRemoteNodeJobs requeues any jobs stuck in "Starting on node" for >60s
+// that the remote node is no longer reporting in its activeJobIDs heartbeat.
+func (s *Scheduler) ReconcileRemoteNodeJobs(nodeID string, activeJobIDs []string) {
+	if s.store == nil || nodeID == "" {
+		return
+	}
+	now := time.Now()
+	s.reconcileMu.Lock()
+	if s.lastReconcile == nil {
+		s.lastReconcile = make(map[string]time.Time)
+	}
+	if prev, ok := s.lastReconcile[nodeID]; ok && now.Sub(prev) < 20*time.Second {
+		s.reconcileMu.Unlock()
+		return
+	}
+	s.lastReconcile[nodeID] = now
+	s.reconcileMu.Unlock()
+
+	running, err := s.store.ListJobsByStatus(db.JobStatusRunning, 200)
+	if err != nil || len(running) == 0 {
+		return
+	}
+	activeSet := make(map[string]struct{}, len(activeJobIDs))
+	for _, id := range activeJobIDs {
+		activeSet[id] = struct{}{}
+	}
+	for _, j := range running {
+		if j.NodeID != nodeID || j.StartedAt == nil {
+			continue
+		}
+		if _, active := activeSet[j.ID]; active {
+			continue
+		}
+		if now.Sub(*j.StartedAt) < 60*time.Second {
+			continue
+		}
+		stage := ""
+		if s.Tracker != nil {
+			if info, ok := s.Tracker.Get(j.ID); ok {
+				stage = strings.TrimSpace(info.Stage)
+			}
+		}
+		// Only recover jobs that never actually progressed past "Starting on node".
+		if stage != "" && stage != "Starting on node" {
+			continue
+		}
+		if err := s.store.RequeueStuckNodeJob(j.ID); err == nil {
+			if s.Tracker != nil {
+				s.Tracker.Delete(j.ID)
+			}
+			log.Printf("Recovered orphaned job %s (node=%s, stage=%q) back to queue", j.ID, nodeID, stage)
+		}
+	}
+}
+
+// countRunningJobsForNode counts running jobs currently assigned to nodeID in SQLite,
+// excluding jobs already handed off to server-side delivery stages.
+func (s *Scheduler) countRunningJobsForNode(nodeID string) WorkerCounts {
+	var counts WorkerCounts
+	if s.store == nil || nodeID == "" {
+		return counts
+	}
+	running, err := s.store.ListJobsByStatus(db.JobStatusRunning, 500)
+	if err != nil {
+		return counts
+	}
+	for _, j := range running {
+		if j.NodeID != nodeID {
+			continue
+		}
+		if s.Tracker != nil {
+			if info, ok := s.Tracker.Get(j.ID); ok {
+				st := strings.ToLower(strings.TrimSpace(info.Stage))
+				if st == "queued for server" || strings.HasPrefix(st, "verifying output") || st == "move to library" {
+					continue
+				}
+			}
+		}
+		switch j.WorkerType {
+		case db.WorkerGPU:
+			counts.GPU++
+		case db.WorkerCPU:
+			counts.CPU++
+		case db.WorkerIO:
+			counts.IO++
+		}
+	}
+	return counts
+}
+
+// ClaimRemoteJob claims the next queued job compatible with the remote node's capabilities.
+// Pass 1 matches native worker types; Pass 2 uses PickOverflowSlot lookahead to saturate idle CPU/GPU slots.
+func (s *Scheduler) ClaimRemoteJob(ctx context.Context, req *nodegrpc.ClaimJobRequest) (*nodegrpc.ClaimJobResponse, error) {
+	s.claimMu.Lock()
+	defer s.claimMu.Unlock()
+
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
+	smart := s.GetIntelligentQueuing()
+	effectiveAuto := smart || req.AutoWorkers
+	var queued []db.Job
+	var err error
+	if smart {
+		queued, err = s.store.ListEnabledQueuedJobs(100)
+	} else {
+		queued, err = s.store.ListEnabledQueuedJobsSorted(100, s.GetQueueSort())
+	}
+	if err != nil || len(queued) == 0 {
+		return &nodegrpc.ClaimJobResponse{HasJob: false}, nil
+	}
+	serverActive := s.countRunningJobsForNode(req.NodeID)
+	activeGPU := max(req.ActiveWorkers.GPU, serverActive.GPU)
+	activeCPU := max(req.ActiveWorkers.CPU, serverActive.CPU)
+	activeIO := max(req.ActiveWorkers.IO, serverActive.IO)
+
+	var bnCtx BottleneckContext
+	var effectiveLimits *WorkerCounts
+	if effectiveAuto {
+		bnCtx = s.buildBottleneckContext(req.NodeID)
+		otherNVENC := req.OtherNVENCOnline || (!s.IsPaused() && s.encoder != nil && s.encoder.Name() == "nvenc" && s.GetWorkerCounts().GPU > 0)
+		if smart {
+			queued = prioritizeQueuedJobsForNode(queued, bnCtx, req.NodeID, req.HasNVENC, otherNVENC)
+		}
+		if req.MaxWorkers != nil {
+			cap := WorkerCounts{GPU: req.MaxWorkers.GPU, CPU: req.MaxWorkers.CPU, IO: req.MaxWorkers.IO}
+			active := WorkerCounts{GPU: activeGPU, CPU: activeCPU, IO: activeIO}
+			srvIOWait := s.GetServerIOWait()
+			effectiveIOWait := req.IOWaitPercent
+			if srvIOWait >= 35 && srvIOWait > effectiveIOWait {
+				effectiveIOWait = srvIOWait
+			}
+			remoteHR := NodeHeadroom{
+				CPUPercent:     req.CPUPercent,
+				GPUPercent:     req.GPUPercent,
+				EncoderPercent: req.EncoderPercent,
+				DecoderPercent: req.DecoderPercent,
+				IOWaitPercent:  effectiveIOWait,
+				HasNVENC:       req.HasNVENC,
+				GPUBurnRate:    bnCtx.GPUBurnRate,
+				CPUBurnRate:    bnCtx.CPUBurnRate,
+				IOBurnRate:     bnCtx.IOBurnRate,
+			}
+			eff := s.AssessAutoLimits(req.NodeID, cap, active, remoteHR, bnCtx, req.HasNVENC, time.Now())
+			effectiveLimits = &eff
+		}
+	}
+
+	slotAvailable := func(slot db.WorkerType) bool {
+		if slot == db.WorkerGPU && !req.HasNVENC {
+			return false
+		}
+		// Backpressure: allow 1 local delivery in flight, pause at 2+ pending node deliveries.
+		// On the server delivery queue, scale backpressure dynamically with the adaptive delivery concurrency
+		// (hard pause at max(4, 2*delivTarget), soft ramp at max(2, delivTarget)).
+		if slot != db.WorkerIO {
+			if req.PendingDeliveries >= 2 {
+				return false
+			}
+			delivTarget := 1
+			if s.deliveryPool != nil {
+				delivTarget = s.deliveryPool.Target(s.GetWorkerCounts().IO)
+			}
+			hardPauseAt := int32(max(4, delivTarget*2))
+			softRampAt := int32(max(2, delivTarget))
+			srvPending := s.remoteDeliveryPending.Load()
+			if srvPending >= hardPauseAt {
+				return false
+			}
+			remoteActive := activeGPU + activeCPU
+			if srvPending >= softRampAt && remoteActive >= 1 {
+				return false
+			}
+			// Server I/O wait backpressure: remote jobs stream source files from the server's disk.
+			// Hold off on adding more concurrent streams when server storage I/O wait is saturated.
+			srvIOWait := s.GetServerIOWait()
+			if srvIOWait >= 75 && remoteActive >= 1 {
+				return false
+			}
+			if srvIOWait >= 55 && remoteActive >= 2 {
+				return false
+			}
+		}
+		if effectiveLimits != nil {
+			switch slot {
+			case db.WorkerGPU:
+				return activeGPU < effectiveLimits.GPU
+			case db.WorkerCPU:
+				return activeCPU < effectiveLimits.CPU
+			case db.WorkerIO:
+				return activeIO < effectiveLimits.IO
+			}
+			return false
+		}
+		if req.MaxWorkers == nil {
+			return true
+		}
+		switch slot {
+		case db.WorkerGPU:
+			return activeGPU < req.MaxWorkers.GPU
+		case db.WorkerCPU:
+			return activeCPU < req.MaxWorkers.CPU
+		case db.WorkerIO:
+			return activeIO < req.MaxWorkers.IO
+		}
+		return false
+	}
+
+	claimWithSlot := func(job *db.Job, slot db.WorkerType, forceCPU bool) (*nodegrpc.ClaimJobResponse, bool) {
+		if !slotAvailable(slot) {
+			return nil, false
+		}
+		lib, mf, spec, probe, diff, err := s.resolveJobContext(job)
+		if err != nil || !lib.Enabled {
+			return nil, false
+		}
+		actualType := job.WorkerType
+		if strings.TrimSpace(mf.FFprobeJSON) != "" && diff.WorkerType != "" {
+			actualType = diff.WorkerType
+		}
+		if actualType != job.WorkerType {
+			job.WorkerType = actualType
+			_ = s.store.UpdateJobWorkerType(job.ID, actualType)
+		}
+		if !forceCPU {
+			// Native dispatch must use the live evaluated worker type, never a stale queued worker_type
+			// (e.g. a job queued as WorkerIO before the profile was updated to require video transcoding).
+			if slot != actualType {
+				slot = actualType
+				if !slotAvailable(slot) {
+					return nil, false
+				}
+			}
+		} else if actualType != db.WorkerGPU && actualType != db.WorkerCPU {
+			return nil, false
+		}
+		var enc compiler.EncoderProvider = compiler.CPUProvider{}
+		if !forceCPU && req.HasNVENC && slot == db.WorkerGPU {
+			enc = compiler.NVENCProvider{}
+		}
+		if ctx.Err() != nil {
+			return nil, false
+		}
+		if err := s.store.MarkJobStartedForNode(job.ID, req.NodeID, time.Now().UTC(), slot); err != nil {
+			return nil, false
+		}
+		compiled := compiler.Compile(diff, spec, &probe, enc, "{{INPUT}}", "{{OUTPUT}}")
+		origSize := mf.SizeBytes
+		taskDiffJSON := job.TaskDiffJSON
+		if diffBytes, mErr := json.Marshal(diff.Tasks); mErr == nil {
+			taskDiffJSON = string(diffBytes)
+		}
+		cmdStr := "ffmpeg " + strings.Join(compiled.Args, " ")
+		_ = s.store.UpdateJobExecutionDetails(job.ID, origSize, taskDiffJSON, cmdStr)
+		if s.Tracker != nil {
+			s.Tracker.SetStage(job.ID, "Starting on node")
+		}
+		return &nodegrpc.ClaimJobResponse{
+			HasJob:         true,
+			JobID:          job.ID,
+			WorkerType:     string(slot),
+			InputPath:      mf.Path,
+			InputSizeBytes: origSize,
+			DurationSec:    probe.DurationSeconds(),
+			OutputExt:      diff.TargetContainer,
+			FFmpegArgs:     compiled.Args,
+			FFmpegCommand:  strings.Join(compiled.Args, " "),
+		}, true
+	}
+
+	hasNativeQueued := map[db.WorkerType]bool{}
+	for i := range queued {
+		resp, claimed := claimWithSlot(&queued[i], queued[i].WorkerType, false)
+		hasNativeQueued[queued[i].WorkerType] = true
+		if claimed {
+			return resp, nil
+		}
+	}
+
+	// Pass 2: Lookahead overflow backfill so idle remote CPU/GPU slots stay saturated.
+	for i := range queued {
+		schedSpec := profile.SchedulingSpec{
+			AllowCPUForGPU: req.AllowCPUForGPU,
+			AllowGPUForCPU: req.AllowGPUForCPU,
+		}
+		if effectiveAuto {
+			if !bnCtx.HasCPUBound && (!effectiveAuto || req.CPUPercent < 70) {
+				schedSpec.AllowCPUForGPU = true
+			}
+			if req.HasNVENC && !bnCtx.HasGPUBound && req.EncoderPercent < 70 && req.GPUPercent < 80 {
+				schedSpec.AllowGPUForCPU = true
+			}
+		}
+		if slot, forceCPU, ok := PickOverflowSlot(queued[i].WorkerType, schedSpec, hasNativeQueued[db.WorkerCPU], hasNativeQueued[db.WorkerGPU]); ok && (!effectiveAuto || allowOverflowForBottleneck(slot, bnCtx)) {
+			if resp, claimed := claimWithSlot(&queued[i], slot, forceCPU); claimed {
+				return resp, nil
+			}
+		}
+	}
+
+	return &nodegrpc.ClaimJobResponse{HasJob: false}, nil
+}
+
+// CompleteRemoteJob verifies and delivers the output streamed back from a remote node and updates SQLite/logs.
+func (s *Scheduler) CompleteRemoteJob(ctx context.Context, req *nodegrpc.CompleteJobRequest) (*nodegrpc.CompleteJobResponse, error) {
+	now := time.Now().UTC()
+	var job db.Job
+	jobs, err := s.store.ListJobsByStatus(db.JobStatusRunning, 500)
+	if err != nil {
+		return &nodegrpc.CompleteJobResponse{OK: false}, err
+	}
+	found := false
+	for i := range jobs {
+		if jobs[i].ID == req.JobID {
+			job = jobs[i]
+			found = true
+			break
+		}
+	}
+	remoteOut := filepath.Join(s.GetCacheDir(), fmt.Sprintf("%s.remote.out", req.JobID))
+	if !found {
+		_ = os.Remove(remoteOut)
+		return &nodegrpc.CompleteJobResponse{OK: false}, fmt.Errorf("running job %q not found", req.JobID)
+	}
+
+	lib, mf, spec, _, diff, err := s.resolveJobContext(&job)
+	if err != nil {
+		_ = os.Remove(remoteOut)
+		return &nodegrpc.CompleteJobResponse{OK: false}, err
+	}
+
+	job.NodeID = req.NodeID
+	exitCode := req.ExitCode
+	job.ExitCode = &exitCode
+	job.DurationMS = req.DurationMS
+	job.FinishedAt = &now
+
+	if s.logStore != nil && req.LogText != "" {
+		if relPath, logSize, err := s.logStore.WriteJobLog(job.ID, req.LogText); err == nil {
+			job.LogPath = relPath
+			job.LogSizeBytes = logSize
+		}
+	}
+
+	var stageFn func(string)
+	var copyBackFn func(int64, int64, float64)
+	if s.Tracker != nil {
+		stageFn = func(st string) { s.Tracker.SetStageProgress(job.ID, st, 99, 1.0) }
+		copyBackFn = func(copied, total int64, rate float64) {
+			if total <= 0 {
+				return
+			}
+			pct := float64(copied) / float64(total) * 100
+			var eta float64
+			if rate > 0 {
+				eta = float64(total-copied) / rate
+			}
+			s.Tracker.SetStageProgress(job.ID, "Move to library", pct, eta)
+		}
+	}
+	s.liveLogMu.Lock()
+	delete(s.liveLogs, job.ID)
+	s.liveLogMu.Unlock()
+
+	if req.ExitCode != 0 {
+		_ = os.Remove(remoteOut)
+		if s.Tracker != nil {
+			s.Tracker.Delete(job.ID)
+		}
+		job.Status = db.JobStatusFailed
+		job.ErrorSummary = req.ErrorSummary
+		if job.ErrorSummary == "" {
+			job.ErrorSummary = fmt.Sprintf("remote ffmpeg exited with code %d", req.ExitCode)
+		}
+		_ = s.store.UpdateJobCompletion(&job)
+		_ = s.store.UpdateMediaFileStatus(mf.ID, db.FileStatusFailed, "")
+		if job.LogPath != "" {
+			s.PruneFileLogs(mf.ID)
+		}
+		return &nodegrpc.CompleteJobResponse{OK: true}, nil
+	}
+
+	if s.Tracker != nil {
+		s.Tracker.SetStageProgress(job.ID, "Queued for server", 99, 1.0)
+	}
+	s.remoteDeliveryPending.Add(1)
+	s.activeWG.Add(1)
+	go func(j db.Job, m db.MediaFile, l db.Library, requireSmaller bool, maxSizeRatio float64, rOut, targetExt string) {
+		defer s.activeWG.Done()
+		defer s.remoteDeliveryPending.Add(-1)
+		defer os.Remove(rOut)
+		if s.Tracker != nil {
+			defer s.Tracker.Delete(j.ID)
+		}
+		var fileSize int64
+		if st, err := os.Stat(rOut); err == nil {
+			fileSize = st.Size()
+		}
+		conc := 1
+		if s.deliveryPool != nil {
+			conc, _ = s.deliveryPool.Acquire(context.Background(), func() int { return s.GetWorkerCounts().IO })
+		}
+		delivStart := time.Now()
+		_, _, _ = s.finalizeTranscode(
+			context.Background(), &j, m, l, requireSmaller, maxSizeRatio, rOut, targetExt, stageFn, copyBackFn,
+		)
+		if s.deliveryPool != nil {
+			if j.OutputSizeBytes != nil && *j.OutputSizeBytes > 0 {
+				fileSize = *j.OutputSizeBytes
+			}
+			_, ioWait := s.cpuSampler.SampleBreakdown()
+			s.deliveryPool.Release(conc, fileSize, time.Since(delivStart), ioWait, s.GetWorkerCounts().IO, time.Now())
+		}
+		_ = s.store.UpdateJobCompletion(&j)
+		if j.LogPath != "" {
+			s.PruneFileLogs(m.ID)
+		}
+	}(job, *mf, *lib, spec.Guardrail.RequireSmaller, spec.Guardrail.MaxSizeRatio, remoteOut, diff.TargetContainer)
+
+	return &nodegrpc.CompleteJobResponse{OK: true}, nil
+}
