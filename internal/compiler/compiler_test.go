@@ -269,3 +269,19 @@ func TestStripCUDAOutputFormatFallback(t *testing.T) {
 		t.Fatal("expected fallback skipped when _cuda filter is present")
 	}
 }
+
+func TestBuildEncodeArgsAppliesPresetDefaultMaxRate(t *testing.T) {
+	spec := profile.TargetProfileSpec{
+		Video: profile.VideoSpec{Mode: profile.ModeAnyOf, Codecs: []string{"hevc"}, QualityPreset: profile.QualityBalanced},
+	}
+	task := profile.Task{Type: profile.TaskVideoTranscode, TargetCodec: "hevc", TargetHeight: 1080}
+
+	nvArgs := (NVENCProvider{}).BuildEncodeArgs(task, spec, false)
+	if !slices.Contains(nvArgs, "-maxrate") || !slices.Contains(nvArgs, "18000k") {
+		t.Fatalf("expected NVENC args to include default -maxrate 18000k, got %v", nvArgs)
+	}
+	cpuArgs := (CPUProvider{}).BuildEncodeArgs(task, spec, false)
+	if !slices.Contains(cpuArgs, "-maxrate") || !slices.Contains(cpuArgs, "18000k") {
+		t.Fatalf("expected CPU args to include default -maxrate 18000k, got %v", cpuArgs)
+	}
+}

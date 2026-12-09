@@ -132,3 +132,24 @@ func ParseSpec(raw string) (TargetProfileSpec, error) {
 	}
 	return spec, nil
 }
+
+// DefaultMaxBitrateKbps returns a generous default max bitrate (in kbps) for each quality preset.
+func DefaultMaxBitrateKbps(q QualityPreset) int {
+	switch q {
+	case QualitySmaller:
+		return 12000
+	case QualityHighQuality:
+		return 28000
+	default:
+		return 18000
+	}
+}
+
+// EffectiveMaxBitrateKbps returns the configured MaxBitrateKbps override if set
+// (including 0 for unlimited), or the quality preset's default cap otherwise.
+func EffectiveMaxBitrateKbps(v VideoSpec) int {
+	if v.Advanced.MaxBitrateKbps != nil {
+		return *v.Advanced.MaxBitrateKbps
+	}
+	return DefaultMaxBitrateKbps(v.QualityPreset)
+}

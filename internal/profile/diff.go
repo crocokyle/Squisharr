@@ -114,8 +114,7 @@ func Evaluate(spec TargetProfileSpec, probe *scanner.ProbeResult, filePath strin
 			preserveHDR10 = false
 		}
 
-		if spec.Video.Advanced.MaxBitrateKbps != nil && *spec.Video.Advanced.MaxBitrateKbps > 0 {
-			maxKbps := *spec.Video.Advanced.MaxBitrateKbps
+		if maxKbps := EffectiveMaxBitrateKbps(spec.Video); maxKbps > 0 {
 			// Allow 15% VBR headroom so files encoded near -maxrate don't re-trigger on rescan.
 			thresholdKbps := int(float64(maxKbps) * 1.15)
 			if v.BitrateKbps(probe.Format.BitRate) > thresholdKbps {

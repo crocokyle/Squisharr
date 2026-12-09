@@ -143,3 +143,29 @@ func TestEvaluateMaxBitrateTriggersCompliantCodecTranscodeWithHeadroom(t *testin
 		t.Fatalf("expected file within 15%% VBR margin to remain compliant, got compliant=%v tasks=%+v", resNearCap.Compliant, resNearCap.Tasks)
 	}
 }
+
+func TestEvaluatePresetDefaultMaxBitrateAndUnlimitedOverride(t *testing.T) {
+	// Balanced preset without explicit max_bitrate_kbps defaults to 18000 kbps (threshold 20700 kbps).
+	balanced := TargetProfileSpec{
+		Container: ContainerSpec{Mode: ModeAnyOf, Target: "mkv"},
+		Video:     VideoSpec{Mode: ModeAnyOf, Codecs: []string{"hevc"}, QualityPreset: QualityBalanced},
+	}
+	bloated1080p := &scanner.ProbeResult{
+		Format: scanner.ProbeFormat{BitRate: "50879000"},
+		Streams: []scanner.ProbeStream{
+			{Index: 0, CodecType: "video", CodecName: "hevc", Width: 1920, Height: 1080, BitRate: "49786329"},
+		},
+	}
+	res := Evaluate(balanced, bloated1080p, "/media/Dracula (2025).mkv")
+	if res.Compliant || len(res.Tasks) == 0 || res.Tasks[0].Type != TaskVideoTranscode {
+		t.Fatalf("expected default balanced max bitrate to trigger video_transcode on 50Mbps 1080p HEVC, got %+v", res)
+	}
+
+	// Explicit override 0 disables max bitrate gating.
+	zero := 0
+	balanced.Video.Advanced.MaxBitrateKbps = &zero
+	resUnlimited := Evaluate(balanced, bloated1080p, "/media/Dracula (2025).mkv")
+	if !resUnlimited.Compliant {
+		t.Fatalf("expected MaxBitrateKbps=0 override to allow unlimited bitrate, got %+v", resUnlimited)
+	}
+}

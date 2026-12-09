@@ -175,9 +175,9 @@ func (NVENCProvider) BuildEncodeArgs(task profile.Task, spec profile.TargetProfi
 	if !gpuPipeline && wantsNVENC10Bit(task, spec) {
 		args = append(args, "-pix_fmt", "p010le")
 	}
-	if spec.Video.Advanced.MaxBitrateKbps != nil && *spec.Video.Advanced.MaxBitrateKbps > 0 {
-		maxRate := fmt.Sprintf("%dk", *spec.Video.Advanced.MaxBitrateKbps)
-		args = append(args, "-maxrate", maxRate, "-bufsize", fmt.Sprintf("%dk", *spec.Video.Advanced.MaxBitrateKbps*2))
+	if maxKbps := profile.EffectiveMaxBitrateKbps(spec.Video); maxKbps > 0 {
+		maxRate := fmt.Sprintf("%dk", maxKbps)
+		args = append(args, "-maxrate", maxRate, "-bufsize", fmt.Sprintf("%dk", maxKbps*2))
 	}
 	return args
 }
@@ -223,6 +223,10 @@ func (CPUProvider) BuildEncodeArgs(task profile.Task, spec profile.TargetProfile
 	args := []string{"-c:v", enc, "-preset", preset, "-crf", fmt.Sprintf("%d", crf)}
 	if task.PreserveHDR10 {
 		args = append(args, "-pix_fmt", "yuv420p10le")
+	}
+	if maxKbps := profile.EffectiveMaxBitrateKbps(spec.Video); maxKbps > 0 {
+		maxRate := fmt.Sprintf("%dk", maxKbps)
+		args = append(args, "-maxrate", maxRate, "-bufsize", fmt.Sprintf("%dk", maxKbps*2))
 	}
 	return args
 }

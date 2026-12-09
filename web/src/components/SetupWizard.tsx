@@ -4,6 +4,12 @@ import { api, Library, TargetProfile } from '../api';
 import { FileBrowserModal } from './FileBrowserModal';
 import { LibraryTreemap } from './LibraryTreemap';
 
+const DEFAULT_MAX_BITRATE_BY_PRESET: Record<string, string> = {
+  smaller: '12000',
+  balanced: '18000',
+  high_quality: '28000',
+};
+
 export function SetupWizard({ section = 'all' }: { section?: 'profiles' | 'libraries' | 'all' }) {
   const [profiles, setProfiles] = useState<TargetProfile[]>([]);
   const [libraries, setLibraries] = useState<Library[]>([]);
@@ -28,7 +34,7 @@ export function SetupWizard({ section = 'all' }: { section?: 'profiles' | 'libra
   const [tenBit, setTenBit] = useState<'auto' | 'true' | 'false'>('auto');
   const [cqOverride, setCqOverride] = useState('');
   const [encoderPreset, setEncoderPreset] = useState('');
-  const [maxBitrateKbps, setMaxBitrateKbps] = useState('');
+  const [maxBitrateKbps, setMaxBitrateKbps] = useState(DEFAULT_MAX_BITRATE_BY_PRESET.balanced);
   const [audioLangs, setAudioLangs] = useState('eng, jpn');
   const [audioCodec, setAudioCodec] = useState('aac');
   const [audioMaxChannels, setAudioMaxChannels] = useState('0');
@@ -89,7 +95,7 @@ export function SetupWizard({ section = 'all' }: { section?: 'profiles' | 'libra
     setTenBit('auto');
     setCqOverride('');
     setEncoderPreset('');
-    setMaxBitrateKbps('');
+    setMaxBitrateKbps(DEFAULT_MAX_BITRATE_BY_PRESET.balanced);
     setAudioLangs('eng, jpn');
     setAudioCodec('aac');
     setAudioMaxChannels('0');
@@ -113,7 +119,8 @@ export function SetupWizard({ section = 'all' }: { section?: 'profiles' | 'libra
       const vMode = cfg.video?.mode === 'ignore' ? 'ignore' : 'any_of';
       setVideoMode(vMode);
       setVideoCodecs(Array.isArray(cfg.video?.codecs) && cfg.video.codecs.length > 0 ? cfg.video.codecs : ['hevc']);
-      setQualityPreset(cfg.video?.quality_preset || 'balanced');
+      const loadedPreset = cfg.video?.quality_preset || 'balanced';
+      setQualityPreset(loadedPreset);
       setResOp(cfg.resolution?.operator || 'lte');
       setMaxHeight(cfg.resolution?.operator === 'ignore' ? '1080' : String(cfg.resolution?.height || 1080));
       setHdrMode(cfg.video?.hdr_mode || 'preserve');
@@ -122,7 +129,11 @@ export function SetupWizard({ section = 'all' }: { section?: 'profiles' | 'libra
       setTenBit(adv.ten_bit === true ? 'true' : adv.ten_bit === false ? 'false' : 'auto');
       setCqOverride(adv.cq !== undefined && adv.cq !== null ? String(adv.cq) : '');
       setEncoderPreset(adv.encoder_preset || '');
-      setMaxBitrateKbps(adv.max_bitrate_kbps !== undefined && adv.max_bitrate_kbps !== null ? String(adv.max_bitrate_kbps) : '');
+      setMaxBitrateKbps(
+        adv.max_bitrate_kbps !== undefined && adv.max_bitrate_kbps !== null
+          ? String(adv.max_bitrate_kbps)
+          : DEFAULT_MAX_BITRATE_BY_PRESET[loadedPreset] ?? DEFAULT_MAX_BITRATE_BY_PRESET.balanced
+      );
       setAudioLangs(Array.isArray(cfg.audio?.keep_languages) ? cfg.audio.keep_languages.join(', ') : '');
       setAudioCodec(cfg.audio?.codec || 'aac');
       setAudioMaxChannels(String(cfg.audio?.max_channels || 0));
@@ -579,7 +590,18 @@ export function SetupWizard({ section = 'all' }: { section?: 'profiles' | 'libra
               </label>
               <label className="text-xs text-neutral-300">
                 Quality Preset
-                <select value={qualityPreset} onChange={(e) => setQualityPreset(e.target.value)} className="mt-1 w-full rounded-lg border border-neutral-800 bg-black px-3 py-2 text-sm text-white">
+                <select
+                  value={qualityPreset}
+                  onChange={(e) => {
+                    const nextPreset = e.target.value;
+                    const prevDefault = DEFAULT_MAX_BITRATE_BY_PRESET[qualityPreset] ?? '';
+                    setQualityPreset(nextPreset);
+                    if (maxBitrateKbps.trim() === '' || maxBitrateKbps.trim() === prevDefault) {
+                      setMaxBitrateKbps(DEFAULT_MAX_BITRATE_BY_PRESET[nextPreset] ?? DEFAULT_MAX_BITRATE_BY_PRESET.balanced);
+                    }
+                  }}
+                  className="mt-1 w-full rounded-lg border border-neutral-800 bg-black px-3 py-2 text-sm text-white"
+                >
                   <option value="smaller">Smaller</option>
                   <option value="balanced">Balanced</option>
                   <option value="high_quality">High Quality</option>
@@ -661,8 +683,8 @@ export function SetupWizard({ section = 'all' }: { section?: 'profiles' | 'libra
                     <input placeholder="e.g. p5, slow, medium" value={encoderPreset} onChange={(e) => setEncoderPreset(e.target.value)} className="mt-1 w-full rounded-lg border border-neutral-800 bg-black px-3 py-2 text-sm text-white" />
                   </label>
                   <label className="text-xs text-neutral-300">
-                    Max Bitrate (kbps, optional)
-                    <input id="profile-max-bitrate" name="profile-max-bitrate" type="number" min={100} max={200000} placeholder="Unlimited" value={maxBitrateKbps} onChange={(e) => setMaxBitrateKbps(e.target.value)} className="mt-1 w-full rounded-lg border border-neutral-800 bg-black px-3 py-2 text-sm text-white" />
+                    Max Bitrate (kbps, 0 = unlimited)
+                    <input id="profile-max-bitrate" name="profile-max-bitrate" type="number" min={0} max={200000} placeholder="0 = Unlimited" value={maxBitrateKbps} onChange={(e) => setMaxBitrateKbps(e.target.value)} className="mt-1 w-full rounded-lg border border-neutral-800 bg-black px-3 py-2 text-sm text-white" />
                   </label>
                 </>
               )}
