@@ -18,9 +18,9 @@ export function ActiveJobsCard({
   const [viewMode, setViewMode] = useState<'graph' | 'table'>(() => {
     try {
       const saved = localStorage.getItem('squisharr_active_view_mode');
-      return saved === 'table' ? 'table' : 'graph';
+      return saved === 'graph' ? 'graph' : 'table';
     } catch {
-      return 'graph';
+      return 'table';
     }
   });
 
@@ -72,18 +72,6 @@ export function ActiveJobsCard({
           <div className="inline-flex rounded-lg border border-neutral-800 bg-black p-0.5 text-xs">
             <button
               type="button"
-              onClick={() => changeViewMode('graph')}
-              className={`inline-flex items-center gap-1 rounded-md px-2 py-1 font-medium transition-colors ${
-                viewMode === 'graph'
-                  ? 'bg-sky-500/20 text-sky-300'
-                  : 'text-neutral-400 hover:text-neutral-200'
-              }`}
-            >
-              <Network className="h-3 w-3" />
-              Graph
-            </button>
-            <button
-              type="button"
               onClick={() => changeViewMode('table')}
               className={`inline-flex items-center gap-1 rounded-md px-2 py-1 font-medium transition-colors ${
                 viewMode === 'table'
@@ -93,6 +81,18 @@ export function ActiveJobsCard({
             >
               <Table2 className="h-3 w-3" />
               Table
+            </button>
+            <button
+              type="button"
+              onClick={() => changeViewMode('graph')}
+              className={`inline-flex items-center gap-1 rounded-md px-2 py-1 font-medium transition-colors ${
+                viewMode === 'graph'
+                  ? 'bg-sky-500/20 text-sky-300'
+                  : 'text-neutral-400 hover:text-neutral-200'
+              }`}
+            >
+              <Network className="h-3 w-3" />
+              Graph
             </button>
           </div>
         </div>
