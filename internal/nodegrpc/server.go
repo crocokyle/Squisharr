@@ -105,6 +105,7 @@ type Hub struct {
 	onClaimJob    func(ctx context.Context, req *ClaimJobRequest) (*ClaimJobResponse, error)
 	onCompleteJob func(ctx context.Context, req *CompleteJobRequest) (*CompleteJobResponse, error)
 	onProgress    func(ctx context.Context, req *JobProgressRequest) (*JobProgressResponse, error)
+	onHeartbeat   func(nodeID string, activeJobIDs []string)
 }
 
 type streamTokenEntry struct {
@@ -118,6 +119,13 @@ func (h *Hub) SetProgressCallback(onProgress func(ctx context.Context, req *JobP
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.onProgress = onProgress
+}
+
+// SetHeartbeatCallback configures an optional handler invoked on node heartbeats.
+func (h *Hub) SetHeartbeatCallback(onHeartbeat func(nodeID string, activeJobIDs []string)) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.onHeartbeat = onHeartbeat
 }
 
 // SetStore attaches a SQLite DB for persisting pairing tokens and remote node configurations.
@@ -741,6 +749,7 @@ func (h *Hub) Heartbeat(_ context.Context, req *HeartbeatRequest) (*HeartbeatRes
 	var httpPort int
 	var runOnStartup bool
 	var runMode string
+	var onHeartbeat func(nodeID string, activeJobIDs []string)
 	store := h.store
 	if ok {
 		n.Online = true
@@ -778,10 +787,15 @@ func (h *Hub) Heartbeat(_ context.Context, req *HeartbeatRequest) (*HeartbeatRes
 			updateFilename = n.pendingUpdateFilename
 			httpPort = h.httpPort
 		}
+		onHeartbeat = h.onHeartbeat
 	}
 	h.mu.Unlock()
 	if !ok {
 		return nil, status.Errorf(codes.NotFound, "node %q not registered", req.NodeID)
+	}
+	if onHeartbeat != nil {
+		activeCopy := append([]string(nil), req.ActiveJobIDs...)
+		go onHeartbeat(req.NodeID, activeCopy)
 	}
 	var cancelledIDs []string
 	if len(req.ActiveJobIDs) > 0 {
@@ -866,6 +880,9 @@ func (h *Hub) ClaimJob(ctx context.Context, req *ClaimJobRequest) (*ClaimJobResp
 	resp, err := cb(ctx, &reqCopy)
 	if err != nil || resp == nil || !resp.HasJob {
 		return resp, err
+	}
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return nil, ctxErr
 	}
 	h.mu.RLock()
 	port := h.httpPort

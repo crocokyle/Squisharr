@@ -2,6 +2,7 @@ package scheduler
 
 import (
 	"context"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -1211,5 +1212,113 @@ func TestPurgeOrphanedCacheFilesAndRecoverOnStartup(t *testing.T) {
 		if _, err := os.Stat(p); !os.IsNotExist(err) {
 			t.Fatalf("expected RecoverOnStartup to purge %s", p)
 		}
+	}
+}
+
+func TestClaimRemoteJobRespectsCancelledContextAndServerIOWait(t *testing.T) {
+	cfg := config.Config{ConfigDir: t.TempDir(), CacheDir: t.TempDir()}
+	store, err := db.Open(filepath.Join(cfg.ConfigDir, "test.db"))
+	if err != nil {
+		t.Fatalf("db.Open: %v", err)
+	}
+	defer store.Close()
+
+	profJSON := `{"container":{"mode":"any_of","target":"mkv"},"video":{"mode":"any_of","codecs":["hevc"],"quality_preset":"balanced"}}`
+	prof, err := store.CreateProfile("Balanced", profJSON)
+	if err != nil {
+		t.Fatalf("CreateProfile: %v", err)
+	}
+	lib, err := store.CreateLibrary("Movies", []string{t.TempDir()}, prof.ID, false, false)
+	if err != nil {
+		t.Fatalf("CreateLibrary: %v", err)
+	}
+	lib.Enabled = true
+	if err := store.UpdateLibrary(lib); err != nil {
+		t.Fatalf("UpdateLibrary: %v", err)
+	}
+	mf := &db.MediaFile{
+		LibraryID: lib.ID, Path: "/movies/test.mkv", SizeBytes: 1000, MtimeNS: 1,
+		FFprobeJSON: `{"format":{"format_name":"matroska","duration":"100"},"streams":[{"index":0,"codec_type":"video","codec_name":"h264","width":1920,"height":1080},{"index":1,"codec_type":"audio","codec_name":"aac","channels":2,"tags":{"language":"eng"}}]}`,
+		Status:      db.FileStatusQueued,
+	}
+	if err := store.UpsertMediaFile(mf); err != nil {
+		t.Fatalf("UpsertMediaFile: %v", err)
+	}
+	if err := store.CreateJob(&db.Job{
+		ID: "job-ctx-1", FileID: mf.ID, LibraryID: lib.ID, WorkerType: db.WorkerGPU,
+		ProfileVersion: prof.Version, TaskDiffJSON: "[]", Status: db.JobStatusQueued,
+		OriginalSizeBytes: mf.SizeBytes, QueuedAt: time.Now().UTC(),
+	}); err != nil {
+		t.Fatalf("CreateJob: %v", err)
+	}
+
+	sched := New(store, nil, cfg, compiler.CPUProvider{}, "ffmpeg", "ffprobe")
+
+	// Cancelled context must abort immediately without marking the job running.
+	cancelledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := sched.ClaimRemoteJob(cancelledCtx, &nodegrpc.ClaimJobRequest{
+		NodeID: "remote-1", HasNVENC: true,
+		MaxWorkers: &nodegrpc.NodeWorkers{GPU: 4, CPU: 4, IO: 4},
+	}); err == nil {
+		t.Fatalf("expected error for cancelled context")
+	}
+	st, ok, err := store.GetJobStatus("job-ctx-1")
+	if err != nil || !ok || st != db.JobStatusQueued {
+		t.Fatalf("expected job-ctx-1 to remain queued, got status=%s ok=%v err=%v", st, ok, err)
+	}
+
+	// Server I/O wait >= 75% with 1+ active remote job must hold off claiming another GPU/CPU job.
+	sched.serverIOWaitBits.Store(math.Float64bits(80.0))
+	resp, err := sched.ClaimRemoteJob(context.Background(), &nodegrpc.ClaimJobRequest{
+		NodeID: "remote-1", HasNVENC: true,
+		MaxWorkers:    &nodegrpc.NodeWorkers{GPU: 4, CPU: 4, IO: 4},
+		ActiveWorkers: nodegrpc.NodeWorkers{GPU: 1, CPU: 0, IO: 0},
+	})
+	if err != nil {
+		t.Fatalf("ClaimRemoteJob high iowait: %v", err)
+	}
+	if resp.HasJob {
+		t.Fatalf("expected no job claimed when server I/O wait >= 75%% and remoteActive >= 1")
+	}
+}
+
+func TestReconcileRemoteNodeJobs(t *testing.T) {
+	cfg := config.Config{ConfigDir: t.TempDir(), CacheDir: t.TempDir()}
+	store, err := db.Open(filepath.Join(cfg.ConfigDir, "test.db"))
+	if err != nil {
+		t.Fatalf("db.Open: %v", err)
+	}
+	defer store.Close()
+
+	profJSON := `{"container":{"mode":"any_of","target":"mkv"},"video":{"mode":"any_of","codecs":["hevc"],"quality_preset":"balanced"}}`
+	prof, _ := store.CreateProfile("Balanced", profJSON)
+	lib, _ := store.CreateLibrary("Movies", []string{t.TempDir()}, prof.ID, false, false)
+	mf1 := &db.MediaFile{LibraryID: lib.ID, Path: "/movies/orphan.mkv", SizeBytes: 1000, MtimeNS: 1, Status: db.FileStatusQueued}
+	mf2 := &db.MediaFile{LibraryID: lib.ID, Path: "/movies/active.mkv", SizeBytes: 1000, MtimeNS: 1, Status: db.FileStatusQueued}
+	_ = store.UpsertMediaFile(mf1)
+	_ = store.UpsertMediaFile(mf2)
+
+	now := time.Now().UTC()
+	_ = store.CreateJob(&db.Job{ID: "orphan-job", FileID: mf1.ID, LibraryID: lib.ID, WorkerType: db.WorkerGPU, ProfileVersion: prof.Version, TaskDiffJSON: "[]", Status: db.JobStatusQueued, QueuedAt: now})
+	_ = store.CreateJob(&db.Job{ID: "active-job", FileID: mf2.ID, LibraryID: lib.ID, WorkerType: db.WorkerGPU, ProfileVersion: prof.Version, TaskDiffJSON: "[]", Status: db.JobStatusQueued, QueuedAt: now})
+
+	oldStart := now.Add(-2 * time.Minute)
+	_ = store.MarkJobStartedForNode("orphan-job", "node-1", oldStart, db.WorkerGPU)
+	_ = store.MarkJobStartedForNode("active-job", "node-1", oldStart, db.WorkerGPU)
+
+	sched := New(store, nil, cfg, compiler.CPUProvider{}, "ffmpeg", "ffprobe")
+	sched.Tracker.SetStage("orphan-job", "Starting on node")
+	sched.Tracker.SetStage("active-job", "Transcoding")
+
+	sched.ReconcileRemoteNodeJobs("node-1", []string{"active-job"})
+
+	st1, _, _ := store.GetJobStatus("orphan-job")
+	if st1 != db.JobStatusQueued {
+		t.Fatalf("expected orphan-job to be requeued, got %s", st1)
+	}
+	st2, _, _ := store.GetJobStatus("active-job")
+	if st2 != db.JobStatusRunning {
+		t.Fatalf("expected active-job to remain running, got %s", st2)
 	}
 }

@@ -82,6 +82,87 @@ type Server struct {
 	devSigMu     sync.Mutex
 	devSigStatus DevSignatureStatus
 	serverLogBuf *logs.RingBuffer
+
+	diskCacheMu sync.Mutex
+	diskCache   map[string]*cachedDiskInfo
+}
+
+type cachedDiskInfo struct {
+	total      uint64
+	free       uint64
+	driveID    string
+	err        error
+	fetchedAt  time.Time
+	refreshing bool
+}
+
+const diskInfoCacheTTL = 30 * time.Second
+
+func (s *Server) getDiskInfoCached(rootPath string) (uint64, uint64, string, error) {
+	now := time.Now()
+	s.diskCacheMu.Lock()
+	if s.diskCache == nil {
+		s.diskCache = make(map[string]*cachedDiskInfo)
+	}
+	entry, ok := s.diskCache[rootPath]
+	if ok && now.Sub(entry.fetchedAt) < diskInfoCacheTTL {
+		total, free, driveID, err := entry.total, entry.free, entry.driveID, entry.err
+		s.diskCacheMu.Unlock()
+		return total, free, driveID, err
+	}
+	if ok {
+		// Serve stale cached disk info immediately while refreshing asynchronously
+		// so slow Statfs/Stat syscalls on saturated media mounts never stall HTTP polls.
+		total, free, driveID, err := entry.total, entry.free, entry.driveID, entry.err
+		if !entry.refreshing {
+			entry.refreshing = true
+			go s.refreshDiskInfo(rootPath)
+		}
+		s.diskCacheMu.Unlock()
+		return total, free, driveID, err
+	}
+	// Cold cache: create placeholder entry and fetch asynchronously, waiting briefly so
+	// fast local disks populate on the first request without blocking slow NAS mounts.
+	entry = &cachedDiskInfo{refreshing: true}
+	s.diskCache[rootPath] = entry
+	s.diskCacheMu.Unlock()
+
+	done := make(chan struct{})
+	go func() {
+		s.refreshDiskInfo(rootPath)
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(1200 * time.Millisecond):
+		return 0, 0, "", fmt.Errorf("disk info pending")
+	}
+
+	s.diskCacheMu.Lock()
+	entry = s.diskCache[rootPath]
+	total, free, driveID, err := entry.total, entry.free, entry.driveID, entry.err
+	s.diskCacheMu.Unlock()
+	return total, free, driveID, err
+}
+
+func (s *Server) refreshDiskInfo(rootPath string) {
+	total, free, driveID, err := fsbrowse.DiskInfo(rootPath)
+	s.diskCacheMu.Lock()
+	if s.diskCache == nil {
+		s.diskCache = make(map[string]*cachedDiskInfo)
+	}
+	entry, ok := s.diskCache[rootPath]
+	if !ok {
+		entry = &cachedDiskInfo{}
+		s.diskCache[rootPath] = entry
+	}
+	entry.total = total
+	entry.free = free
+	entry.driveID = driveID
+	entry.err = err
+	entry.fetchedAt = time.Now()
+	entry.refreshing = false
+	s.diskCacheMu.Unlock()
 }
 
 // ScanState describes the current or recently completed background library scan.
@@ -1101,7 +1182,7 @@ func (s *Server) handleDashboardStatsForMode(isTest bool) http.HandlerFunc {
 						})
 						continue
 					}
-					total, free, driveID, err := fsbrowse.DiskInfo(rootPath)
+					total, free, driveID, err := s.getDiskInfoCached(rootPath)
 					if err != nil {
 						libDiskSpace = append(libDiskSpace, libraryDiskSpace{
 							LibraryID: lib.ID,

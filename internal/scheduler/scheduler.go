@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -70,6 +71,9 @@ type Scheduler struct {
 	activeWG              sync.WaitGroup
 	deliveryPool          *deliveryLimiter
 	remoteDeliveryPending atomic.Int32
+	serverIOWaitBits      atomic.Uint64
+	reconcileMu           sync.Mutex
+	lastReconcile         map[string]time.Time
 }
 
 // New creates a new Scheduler with default Easy Does It / Lookahead worker counts.
@@ -1608,6 +1612,14 @@ func (s *Scheduler) Start(ctx context.Context) {
 			baseCaps := s.GetWorkerCounts()
 			limits := baseCaps
 			hasNVENC := s.encoder != nil && s.encoder.Name() == "nvenc"
+			cpuPct, ioWaitPct := s.cpuSampler.SampleBreakdown()
+			prevIOWait := math.Float64frombits(s.serverIOWaitBits.Load())
+			smoothedIOWait := ioWaitPct
+			if prevIOWait > 0 {
+				smoothedIOWait = 0.3*ioWaitPct + 0.7*prevIOWait
+			}
+			s.serverIOWaitBits.Store(math.Float64bits(smoothedIOWait))
+
 			var bnCtx BottleneckContext
 			var localHR NodeHeadroom
 			if effectiveAuto {
@@ -1615,7 +1627,6 @@ func (s *Scheduler) Start(ctx context.Context) {
 				if smart {
 					queued = prioritizeQueuedJobsForNode(queued, bnCtx, "local", hasNVENC, false)
 				}
-				cpuPct, ioWaitPct := s.cpuSampler.SampleBreakdown()
 				gpu := metrics.SampleGPU()
 				localHR = NodeHeadroom{
 					CPUPercent:     cpuPct,
@@ -2013,11 +2024,75 @@ func (s *Scheduler) dispatchJobWithHandoff(ctx context.Context, job *db.Job, for
 	_ = s.executeJob(ctx, job, *mf, *lib, spec, compiled, onTranscodeDone)
 }
 
+// GetServerIOWait returns the smoothed server CPU I/O wait percentage.
+func (s *Scheduler) GetServerIOWait() float64 {
+	return math.Float64frombits(s.serverIOWaitBits.Load())
+}
+
+// ReconcileRemoteNodeJobs requeues any jobs stuck in "Starting on node" for >60s
+// that the remote node is no longer reporting in its activeJobIDs heartbeat.
+func (s *Scheduler) ReconcileRemoteNodeJobs(nodeID string, activeJobIDs []string) {
+	if s.store == nil || nodeID == "" {
+		return
+	}
+	now := time.Now()
+	s.reconcileMu.Lock()
+	if s.lastReconcile == nil {
+		s.lastReconcile = make(map[string]time.Time)
+	}
+	if prev, ok := s.lastReconcile[nodeID]; ok && now.Sub(prev) < 20*time.Second {
+		s.reconcileMu.Unlock()
+		return
+	}
+	s.lastReconcile[nodeID] = now
+	s.reconcileMu.Unlock()
+
+	running, err := s.store.ListJobsByStatus(db.JobStatusRunning, 200)
+	if err != nil || len(running) == 0 {
+		return
+	}
+	activeSet := make(map[string]struct{}, len(activeJobIDs))
+	for _, id := range activeJobIDs {
+		activeSet[id] = struct{}{}
+	}
+	for _, j := range running {
+		if j.NodeID != nodeID || j.StartedAt == nil {
+			continue
+		}
+		if _, active := activeSet[j.ID]; active {
+			continue
+		}
+		if now.Sub(*j.StartedAt) < 60*time.Second {
+			continue
+		}
+		stage := ""
+		if s.Tracker != nil {
+			if info, ok := s.Tracker.Get(j.ID); ok {
+				stage = strings.TrimSpace(info.Stage)
+			}
+		}
+		// Only recover jobs that never actually progressed past "Starting on node".
+		if stage != "" && stage != "Starting on node" {
+			continue
+		}
+		if err := s.store.RequeueStuckNodeJob(j.ID); err == nil {
+			if s.Tracker != nil {
+				s.Tracker.Delete(j.ID)
+			}
+			log.Printf("Recovered orphaned job %s (node=%s, stage=%q) back to queue", j.ID, nodeID, stage)
+		}
+	}
+}
+
 // ClaimRemoteJob claims the next queued job compatible with the remote node's capabilities.
 // Pass 1 matches native worker types; Pass 2 uses PickOverflowSlot lookahead to saturate idle CPU/GPU slots.
-func (s *Scheduler) ClaimRemoteJob(_ context.Context, req *nodegrpc.ClaimJobRequest) (*nodegrpc.ClaimJobResponse, error) {
+func (s *Scheduler) ClaimRemoteJob(ctx context.Context, req *nodegrpc.ClaimJobRequest) (*nodegrpc.ClaimJobResponse, error) {
 	s.claimMu.Lock()
 	defer s.claimMu.Unlock()
+
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 
 	smart := s.GetIntelligentQueuing()
 	effectiveAuto := smart || req.AutoWorkers
@@ -2042,12 +2117,17 @@ func (s *Scheduler) ClaimRemoteJob(_ context.Context, req *nodegrpc.ClaimJobRequ
 		if req.MaxWorkers != nil {
 			cap := WorkerCounts{GPU: req.MaxWorkers.GPU, CPU: req.MaxWorkers.CPU, IO: req.MaxWorkers.IO}
 			active := WorkerCounts{GPU: req.ActiveWorkers.GPU, CPU: req.ActiveWorkers.CPU, IO: req.ActiveWorkers.IO}
+			srvIOWait := s.GetServerIOWait()
+			effectiveIOWait := req.IOWaitPercent
+			if srvIOWait >= 35 && srvIOWait > effectiveIOWait {
+				effectiveIOWait = srvIOWait
+			}
 			remoteHR := NodeHeadroom{
 				CPUPercent:     req.CPUPercent,
 				GPUPercent:     req.GPUPercent,
 				EncoderPercent: req.EncoderPercent,
 				DecoderPercent: req.DecoderPercent,
-				IOWaitPercent:  req.IOWaitPercent,
+				IOWaitPercent:  effectiveIOWait,
 				HasNVENC:       req.HasNVENC,
 				GPUBurnRate:    bnCtx.GPUBurnRate,
 				CPUBurnRate:    bnCtx.CPUBurnRate,
@@ -2080,6 +2160,16 @@ func (s *Scheduler) ClaimRemoteJob(_ context.Context, req *nodegrpc.ClaimJobRequ
 				return false
 			}
 			if srvPending >= softRampAt && (req.ActiveWorkers.GPU+req.ActiveWorkers.CPU) >= 1 {
+				return false
+			}
+			// Server I/O wait backpressure: remote jobs stream source files from the server's disk.
+			// Hold off on adding more concurrent streams when server storage I/O wait is saturated.
+			srvIOWait := s.GetServerIOWait()
+			remoteActive := req.ActiveWorkers.GPU + req.ActiveWorkers.CPU
+			if srvIOWait >= 75 && remoteActive >= 1 {
+				return false
+			}
+			if srvIOWait >= 55 && remoteActive >= 2 {
 				return false
 			}
 		}
@@ -2140,14 +2230,14 @@ func (s *Scheduler) ClaimRemoteJob(_ context.Context, req *nodegrpc.ClaimJobRequ
 		if !forceCPU && req.HasNVENC && slot == db.WorkerGPU {
 			enc = compiler.NVENCProvider{}
 		}
+		if ctx.Err() != nil {
+			return nil, false
+		}
 		if err := s.store.MarkJobStartedForNode(job.ID, req.NodeID, time.Now().UTC(), slot); err != nil {
 			return nil, false
 		}
 		compiled := compiler.Compile(diff, spec, &probe, enc, "{{INPUT}}", "{{OUTPUT}}")
 		origSize := mf.SizeBytes
-		if st, sErr := os.Stat(mf.Path); sErr == nil && st.Size() > 0 {
-			origSize = st.Size()
-		}
 		taskDiffJSON := job.TaskDiffJSON
 		if diffBytes, mErr := json.Marshal(diff.Tasks); mErr == nil {
 			taskDiffJSON = string(diffBytes)

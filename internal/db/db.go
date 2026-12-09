@@ -915,6 +915,26 @@ func (d *DB) MarkJobStartedForNode(jobID, nodeID string, startedAt time.Time, wo
 	return err
 }
 
+// RequeueStuckNodeJob resets a running job stuck in "Starting on node" back to queued.
+func (d *DB) RequeueStuckNodeJob(jobID string) error {
+	var fileID int64
+	if err := d.sql.QueryRow(`SELECT file_id FROM jobs WHERE id = ? AND status = ?`, jobID, string(JobStatusRunning)).Scan(&fileID); err != nil {
+		return err
+	}
+	now := time.Now().UTC()
+	res, err := d.sql.Exec(
+		`UPDATE jobs SET status = ?, node_id = '', started_at = NULL WHERE id = ? AND status = ?`,
+		string(JobStatusQueued), jobID, string(JobStatusRunning),
+	)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n > 0 {
+		_, _ = d.sql.Exec(`UPDATE media_files SET status = ?, updated_at = ? WHERE id = ? AND status = ?`, string(FileStatusQueued), now, fileID, string(FileStatusRunning))
+	}
+	return nil
+}
+
 // UpdateJobWorkerType updates a queued job's worker_type when re-evaluated against a modified profile.
 func (d *DB) UpdateJobWorkerType(jobID string, workerType WorkerType) error {
 	_, err := d.sql.Exec(`UPDATE jobs SET worker_type = ? WHERE id = ?`, string(workerType), jobID)

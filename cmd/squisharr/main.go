@@ -170,6 +170,7 @@ func main() {
 	hub.SetStore(store)
 	hub.SetJobCallbacks(sched.ClaimRemoteJob, sched.CompleteRemoteJob)
 	hub.SetProgressCallback(sched.ReportRemoteProgress)
+	hub.SetHeartbeatCallback(sched.ReconcileRemoteNodeJobs)
 	go hub.MonitorHeartbeats(ctx, 45*time.Second)
 
 	grpcSrv := grpc.NewServer(
