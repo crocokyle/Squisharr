@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"sync"
 	"syscall"
 	"time"
 
@@ -79,17 +80,52 @@ func main() {
 	go sched.Start(ctx)
 
 	// Start real-time folder watcher + NFS/SMB polling fallback with 30s stability check.
+	// Coalesce per-library scans so a batch of newly stabilized files runs one scan, not N.
+	var watcherScanMu sync.Mutex
+	watcherScanning := make(map[int64]bool)
+	watcherScanPending := make(map[int64]bool)
+	triggerWatcherScan := func(libraryID int64) {
+		watcherScanMu.Lock()
+		watcherScanPending[libraryID] = true
+		if watcherScanning[libraryID] {
+			watcherScanMu.Unlock()
+			return
+		}
+		watcherScanning[libraryID] = true
+		watcherScanMu.Unlock()
+
+		go func() {
+			defer func() {
+				watcherScanMu.Lock()
+				delete(watcherScanning, libraryID)
+				watcherScanMu.Unlock()
+			}()
+			for {
+				watcherScanMu.Lock()
+				if !watcherScanPending[libraryID] || ctx.Err() != nil {
+					delete(watcherScanPending, libraryID)
+					watcherScanMu.Unlock()
+					return
+				}
+				delete(watcherScanPending, libraryID)
+				watcherScanMu.Unlock()
+
+				lib, err := store.GetLibrary(libraryID)
+				if err != nil || !lib.Enabled {
+					continue
+				}
+				if _, err := scanner.ScanLibrary(ctx, store, *lib, "ffprobe"); err == nil {
+					_, _ = sched.EnqueueLibrary(*lib)
+				}
+			}
+		}()
+	}
+
 	fw, err := watcher.New(watcher.Options{
 		StabilityWindow: 30 * time.Second,
 		PollInterval:    60 * time.Second,
-	}, func(wctx context.Context, libraryID int64, path string) {
-		lib, err := store.GetLibrary(libraryID)
-		if err != nil || !lib.Enabled {
-			return
-		}
-		if _, err := scanner.ScanLibrary(wctx, store, *lib, "ffprobe"); err == nil {
-			_, _ = sched.EnqueueLibrary(*lib)
-		}
+	}, func(_ context.Context, libraryID int64, _ string) {
+		triggerWatcherScan(libraryID)
 	})
 	if err != nil {
 		log.Printf("folder watcher init warning: %v", err)
@@ -136,7 +172,10 @@ func main() {
 	hub.SetProgressCallback(sched.ReportRemoteProgress)
 	go hub.MonitorHeartbeats(ctx, 20*time.Second)
 
-	grpcSrv := grpc.NewServer()
+	grpcSrv := grpc.NewServer(
+		grpc.MaxRecvMsgSize(64*1024*1024),
+		grpc.MaxSendMsgSize(64*1024*1024),
+	)
 	nodegrpc.RegisterGRPC(grpcSrv, hub)
 	if lis, err := net.Listen("tcp", fmt.Sprintf(":%d", cfg.GRPCPort)); err != nil {
 		log.Printf("gRPC listener warning on :%d: %v", cfg.GRPCPort, err)

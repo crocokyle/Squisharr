@@ -28,6 +28,11 @@ type trackedCandidate struct {
 	StableAt  time.Time
 }
 
+type fileSig struct {
+	SizeBytes int64
+	MtimeNS   int64
+}
+
 // Watcher monitors enabled libraries via fsnotify + periodic polling fallback,
 // invoking OnStableFile only after a file's size and mtime remain unchanged for StabilityWindow.
 type Watcher struct {
@@ -38,6 +43,7 @@ type Watcher struct {
 
 	mu         sync.Mutex
 	candidates map[string]trackedCandidate
+	observed   map[string]fileSig
 	libraries  []db.Library
 	fsWatcher  *fsnotify.Watcher
 	walkCancel context.CancelFunc
@@ -60,6 +66,7 @@ func New(opts Options, onStableFile func(ctx context.Context, libraryID int64, p
 		opts:         opts,
 		onStableFile: onStableFile,
 		candidates:   make(map[string]trackedCandidate),
+		observed:     make(map[string]fileSig),
 		fsWatcher:    fsw,
 	}, nil
 }
@@ -198,6 +205,9 @@ func (w *Watcher) RecordObservation(libraryID int64, path string, sizeBytes, mti
 	w.mu.Lock()
 	defer w.mu.Unlock()
 
+	if prevObs, ok := w.observed[path]; ok && prevObs.SizeBytes == sizeBytes && prevObs.MtimeNS == mtimeNS {
+		return
+	}
 	prev, exists := w.candidates[path]
 	if exists && prev.SizeBytes == sizeBytes && prev.MtimeNS == mtimeNS {
 		return
@@ -223,6 +233,7 @@ func (w *Watcher) FlushStable(ctx context.Context, now time.Time) {
 			info, err := os.Stat(path)
 			if err != nil {
 				delete(w.candidates, path)
+				delete(w.observed, path)
 				continue
 			}
 			if info.Size() != cand.SizeBytes || info.ModTime().UnixNano() != cand.MtimeNS {
@@ -235,6 +246,7 @@ func (w *Watcher) FlushStable(ctx context.Context, now time.Time) {
 				continue
 			}
 			delete(w.candidates, path)
+			w.observed[path] = fileSig{SizeBytes: cand.SizeBytes, MtimeNS: cand.MtimeNS}
 			ready = append(ready, struct {
 				libID int64
 				path  string
@@ -271,9 +283,16 @@ func (w *Watcher) dropCandidateAndChildren(targetPath string) {
 	defer w.mu.Unlock()
 	delete(w.candidates, targetPath)
 	delete(w.candidates, cleanTarget)
+	delete(w.observed, targetPath)
+	delete(w.observed, cleanTarget)
 	for k := range w.candidates {
 		if strings.HasPrefix(filepath.Clean(k), prefix) {
 			delete(w.candidates, k)
+		}
+	}
+	for k := range w.observed {
+		if strings.HasPrefix(filepath.Clean(k), prefix) {
+			delete(w.observed, k)
 		}
 	}
 }

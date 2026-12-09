@@ -72,7 +72,11 @@ func main() {
 	conn, err := grpc.NewClient(
 		serverAddr,
 		grpc.WithTransportCredentials(insecure.NewCredentials()),
-		grpc.WithDefaultCallOptions(grpc.ForceCodec(nodegrpc.JSONCodec{})),
+		grpc.WithDefaultCallOptions(
+			grpc.ForceCodec(nodegrpc.JSONCodec{}),
+			grpc.MaxCallRecvMsgSize(64*1024*1024),
+			grpc.MaxCallSendMsgSize(64*1024*1024),
+		),
 	)
 	if err != nil {
 		log.Fatalf("connect to server %s: %v", serverAddr, err)
@@ -625,7 +629,7 @@ func runRemoteJob(jobCtx, rootCtx context.Context, jobCancel context.CancelFunc,
 				ProjectedSizeBytes: info.ProjectedSizeBytes,
 				Stage:              "Transcoding",
 				Bottleneck: bn,
-				LogText:    logBuf.String() + "\n--- FFMPEG STDERR (LIVE) ---\n" + stderr.String(),
+				LogText:    formatLiveLogText(logBuf.String(), stderr.String()),
 			}, &resp)
 			pCancel()
 			if err == nil && resp.Cancelled {
@@ -719,14 +723,27 @@ func runRemoteJob(jobCtx, rootCtx context.Context, jobCancel context.CancelFunc,
 	reportCompletion(ctx, conn, nodeID, job.JobID, 0, "", logBuf.String(), time.Since(start))
 }
 
+func formatLiveLogText(orchLog, stderrLog string) string {
+	const maxLiveLogBytes = 64 * 1024
+	collapsedErr := logs.CollapseProgress(stderrLog, 20)
+	if len(collapsedErr) > maxLiveLogBytes {
+		collapsedErr = "... (truncated live log; full log sent on completion)\n" + collapsedErr[len(collapsedErr)-maxLiveLogBytes:]
+	}
+	if collapsedErr == "" {
+		return orchLog
+	}
+	return orchLog + "\n--- FFMPEG STDERR (LIVE) ---\n" + collapsedErr
+}
+
 func reportCompletion(ctx context.Context, conn *grpc.ClientConn, nodeID, jobID string, exitCode int, errSummary, logText string, dur time.Duration) {
+	collapsedLog := logs.CollapseProgress(logText, 20)
 	var resp nodegrpc.CompleteJobResponse
 	if err := conn.Invoke(ctx, "/"+nodegrpc.ServiceName+"/CompleteJob", &nodegrpc.CompleteJobRequest{
 		JobID:        jobID,
 		NodeID:       nodeID,
 		ExitCode:     exitCode,
 		ErrorSummary: errSummary,
-		LogText:      logText,
+		LogText:      collapsedLog,
 		DurationMS:   dur.Milliseconds(),
 	}, &resp); err != nil {
 		log.Printf("CompleteJob %s warning: %v", jobID, err)

@@ -215,3 +215,39 @@ func TestWatcherOnRemovedAndPollPrune(t *testing.T) {
 	defer mu.Unlock()
 	t.Fatalf("expected watcher remove + poll prune to run; removedPaths=%v prunedLibID=%d lastSeen=%v", removedPaths, prunedLibID, lastSeen)
 }
+
+func TestFlushStableDoesNotRetriggerUnchangedFiles(t *testing.T) {
+	dir := t.TempDir()
+	filePath := filepath.Join(dir, "unchanged.mkv")
+	if err := os.WriteFile(filePath, []byte("hello"), 0o644); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	info, _ := os.Stat(filePath)
+
+	calls := 0
+	w, err := New(Options{
+		StabilityWindow: 50 * time.Millisecond,
+		PollInterval:    500 * time.Millisecond,
+	}, func(_ context.Context, _ int64, _ string) {
+		calls++
+	})
+	if err != nil {
+		t.Fatalf("New watcher: %v", err)
+	}
+	defer w.fsWatcher.Close()
+
+	t0 := time.Now()
+	w.RecordObservation(1, filePath, info.Size(), info.ModTime().UnixNano(), t0)
+	w.FlushStable(context.Background(), t0.Add(100*time.Millisecond))
+	if calls != 1 {
+		t.Fatalf("expected 1 trigger after initial stability, got %d", calls)
+	}
+
+	// Re-observing the same unchanged size+mtime on subsequent polls must not re-queue/re-scan.
+	t1 := t0.Add(2 * time.Second)
+	w.RecordObservation(1, filePath, info.Size(), info.ModTime().UnixNano(), t1)
+	w.FlushStable(context.Background(), t1.Add(100*time.Millisecond))
+	if calls != 1 {
+		t.Fatalf("expected unchanged file not to re-trigger, got %d calls", calls)
+	}
+}
