@@ -188,6 +188,8 @@ export function JobTable({ tab, mode = 'live', refreshKey = 0, searchQuery = '',
   const statusPopoverRef = useRef<HTMLDivElement | null>(null);
   const fetchSeqRef = useRef(0);
   const headerRowRef = useRef<HTMLTableRowElement | null>(null);
+  const squishThRef = useRef<HTMLTableCellElement | null>(null);
+  const [squishColWidth, setSquishColWidth] = useState(64);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const prevTabModeRef = useRef(`${tab}:${mode}:${searchQuery}`);
   const prevTabOnlyRef = useRef(`${tab}:${mode}`);
@@ -201,6 +203,21 @@ export function JobTable({ tab, mode = 'live', refreshKey = 0, searchQuery = '',
       return {};
     }
   });
+
+  useEffect(() => {
+    if (tab !== 'active') return;
+    const el = squishThRef.current;
+    if (!el) return;
+    const update = () => {
+      const w = Math.round(el.getBoundingClientRect().width);
+      if (w > 0) setSquishColWidth(w);
+    };
+    update();
+    if (typeof ResizeObserver === 'undefined') return;
+    const obs = new ResizeObserver(update);
+    obs.observe(el);
+    return () => obs.disconnect();
+  }, [tab, colWidths]);
 
   const statusTooltipOpen = statusTooltipHover || statusTooltipPinned;
 
@@ -606,25 +623,26 @@ export function JobTable({ tab, mode = 'live', refreshKey = 0, searchQuery = '',
             )}
             {tab === 'active' && (
               <th
+                ref={squishThRef}
                 data-col-key="active:compression"
                 style={colWidths['active:compression'] ? { width: `${colWidths['active:compression']}px` } : undefined}
                 title="Live space squished"
-                className="relative w-[92px] px-3 py-3 text-left whitespace-nowrap"
+                className="relative w-16 px-2.5 py-3 text-left whitespace-nowrap"
               >
                 Squish
               </th>
             )}
-            {renderSortHeader('file', 'File')}
+            {renderSortHeader('file', 'File', tab === 'active' ? 'px-3 max-w-[220px]' : '')}
             {tab === 'queue' && renderSortHeader('library', 'Library')}
             {tab !== 'active' && renderSortHeader('codec', 'Codec')}
             {tab !== 'active' && renderSortHeader('resolution', 'Resolution')}
-            {renderSortHeader('tasks', 'Tasks')}
-            {tab === 'active' && renderSortHeader('status', 'Status', '', statusHelpButton)}
-            {tab === 'active' && renderSortHeader('fps', 'FPS')}
-            {tab === 'active' && renderSortHeader('eta', 'ETA')}
+            {renderSortHeader('tasks', 'Tasks', tab === 'active' ? 'px-3' : '')}
+            {tab === 'active' && renderSortHeader('status', 'Status', 'w-px whitespace-nowrap px-3', statusHelpButton)}
+            {tab === 'active' && renderSortHeader('fps', 'FPS', 'w-px whitespace-nowrap px-2.5')}
+            {tab === 'active' && renderSortHeader('eta', 'ETA', 'w-px whitespace-nowrap px-2.5')}
             {tab === 'failures' && renderSortHeader('status', 'Status', '', statusHelpButton)}
-            {renderSortHeader(tab === 'complete' ? 'output' : 'original', tab === 'success' ? 'Original' : 'Size')}
-            {tab === 'active' && renderSortHeader('progress', 'Progress')}
+            {renderSortHeader(tab === 'complete' ? 'output' : 'original', tab === 'success' ? 'Original' : 'Size', tab === 'active' ? 'w-px whitespace-nowrap px-2.5' : '')}
+            {tab === 'active' && renderSortHeader('progress', 'Progress', 'w-px whitespace-nowrap px-2.5')}
             {tab === 'success' && renderSortHeader('output', 'After')}
             {tab === 'success' && renderSortHeader('ratio', 'Squished')}
             {(tab === 'success' || tab === 'failures' || tab === 'complete') && renderSortHeader('time', 'Time')}
@@ -673,7 +691,7 @@ export function JobTable({ tab, mode = 'live', refreshKey = 0, searchQuery = '',
             const activeRowStyle =
               tab === 'active'
                 ? {
-                    backgroundImage: `linear-gradient(to right, ${rowFillRgba} ${rowPct}%, transparent ${rowPct}%)`,
+                    backgroundImage: `linear-gradient(to right, transparent ${squishColWidth}px, ${rowFillRgba} ${squishColWidth}px, ${rowFillRgba} calc(${squishColWidth}px + (100% - ${squishColWidth}px) * ${rowPct} / 100), transparent calc(${squishColWidth}px + (100% - ${squishColWidth}px) * ${rowPct} / 100))`,
                   }
                 : undefined;
             const isTranscoding =
@@ -733,11 +751,11 @@ export function JobTable({ tab, mode = 'live', refreshKey = 0, searchQuery = '',
                 </td>
               )}
               {tab === 'active' && (
-                <td className="px-3 py-1.5 font-mono text-xs whitespace-nowrap">
+                <td className="w-16 px-2.5 py-1.5 font-mono text-xs whitespace-nowrap">
                   {isTranscoding ? <ViseCompressionBadge ratio={job.compression_ratio} pill={false} /> : <span className="text-xs text-neutral-600">—</span>}
                 </td>
               )}
-              <td className={`${hasCustomWidths ? 'overflow-hidden' : 'max-w-xs'} px-4 ${tab === 'active' ? 'py-1.5' : 'py-3'} font-medium text-neutral-200`} title={job.file_path}>
+              <td className={`${hasCustomWidths ? 'overflow-hidden' : tab === 'active' ? 'max-w-[220px]' : 'max-w-xs'} ${tab === 'active' ? 'px-3 py-1.5' : 'px-4 py-3'} font-medium text-neutral-200`} title={job.file_path}>
                 <div className="flex items-center gap-2 min-w-0">
                   {tab === 'queue' && job.worker_type === 'gpu' && (
                     <span title="GPU job" className="shrink-0 text-emerald-400">
@@ -794,7 +812,7 @@ export function JobTable({ tab, mode = 'live', refreshKey = 0, searchQuery = '',
                   </td>
                 </>
               )}
-              <td className={`min-w-[160px] px-4 ${tab === 'active' ? 'py-1.5' : 'py-3'} text-xs`}>
+              <td className={`${tab === 'active' ? 'min-w-[260px] px-3 py-1.5' : 'min-w-[160px] px-4 py-3'} text-xs`}>
                 <div className="flex flex-wrap items-center gap-1.5">
                   {getWorkerCriteriaBadges(job).map((badge, idx) => {
                     const toneClass =
@@ -825,17 +843,17 @@ export function JobTable({ tab, mode = 'live', refreshKey = 0, searchQuery = '',
                 </div>
               </td>
               {tab === 'active' && (
-                <td className="px-4 py-1.5 text-xs text-neutral-300 whitespace-nowrap">
+                <td className="w-px px-3 py-1.5 text-xs text-neutral-300 whitespace-nowrap">
                   {job.stage || 'Running'}
                 </td>
               )}
               {tab === 'active' && (
-                <td className="px-4 py-1.5 font-mono text-xs text-neutral-300 whitespace-nowrap">
+                <td className="w-px px-2.5 py-1.5 font-mono text-xs text-neutral-300 whitespace-nowrap">
                   {job.fps && job.fps > 0 ? Math.round(job.fps) : '—'}
                 </td>
               )}
               {tab === 'active' && (
-                <td className="px-4 py-1.5 font-mono text-xs text-neutral-300 whitespace-nowrap">
+                <td className="w-px px-2.5 py-1.5 font-mono text-xs text-neutral-300 whitespace-nowrap">
                   {job.eta_sec && job.eta_sec > 0 ? formatDurationSec(job.eta_sec) : '—'}
                 </td>
               )}
@@ -844,11 +862,11 @@ export function JobTable({ tab, mode = 'live', refreshKey = 0, searchQuery = '',
                   {job.failure_status || job.error_summary || 'Failed'}
                 </td>
               )}
-              <td className={`px-4 ${tab === 'active' ? 'py-1.5 text-xs whitespace-nowrap' : 'py-3'} text-neutral-300`}>
+              <td className={`${tab === 'active' ? 'w-px px-2.5 py-1.5 text-xs whitespace-nowrap' : 'px-4 py-3'} text-neutral-300`}>
                 {formatBytes(tab === 'complete' ? (job.output_size_bytes ?? job.original_size_bytes) : job.original_size_bytes)}
               </td>
               {tab === 'active' && (
-                <td className="px-4 py-1.5 font-mono text-xs whitespace-nowrap">
+                <td className="w-px px-2.5 py-1.5 font-mono text-xs whitespace-nowrap">
                   <span className="font-semibold text-neutral-100">{rowPct.toFixed(1)}%</span>
                 </td>
               )}
