@@ -1355,8 +1355,8 @@ test.describe('Squisharr Web UI', () => {
     await page.goto('/');
     const activeCard = page.locator('.rounded-xl', { has: page.getByRole('heading', { name: 'Active Jobs' }) }).first();
     await expect(activeCard.getByRole('button', { name: 'Table' })).toBeVisible();
-    await expect(activeCard.getByRole('columnheader', { name: 'Squish' })).toBeVisible();
-    await expect(activeCard.getByRole('columnheader', { name: /Done/ })).toBeVisible();
+    await expect(activeCard.locator('th', { hasText: 'Squish' })).toBeVisible();
+    await expect(activeCard.locator('th', { hasText: 'Done' })).toBeVisible();
 
     const greenSquish = activeCard.getByText('-75%').first();
     await expect(greenSquish).toBeVisible();
@@ -1372,7 +1372,7 @@ test.describe('Squisharr Web UI', () => {
 
     // Success & Failures default sort by time (latest at top)
     await page.getByRole('button', { name: /^Success/ }).click();
-    await expect(page.getByRole('columnheader', { name: 'Squish' })).toBeVisible();
+    await expect(page.locator('th', { hasText: 'Squish' })).toBeVisible();
     await expect(page.locator('tbody tr').first()).toContainText('LatestSuccess.mkv');
 
     await page.getByRole('button', { name: /^Failures/ }).click();
