@@ -751,7 +751,7 @@ export function JobTable({ tab, mode = 'live', refreshKey = 0, searchQuery = '',
                 </td>
               )}
               {tab === 'active' && (
-                <td className="w-16 px-2.5 py-1.5 font-mono text-xs whitespace-nowrap">
+                <td className="w-16 bg-black px-2.5 py-1.5 font-mono text-xs whitespace-nowrap">
                   {isTranscoding ? <ViseCompressionBadge ratio={job.compression_ratio} pill={false} /> : <span className="text-xs text-neutral-600">—</span>}
                 </td>
               )}
