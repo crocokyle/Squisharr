@@ -718,7 +718,7 @@ export function JobTable({ tab, mode = 'live', refreshKey = 0, searchQuery = '',
                 const totalFps = ns?.totalFps ?? 0;
                 return (
                   <tr className="border-y border-neutral-800/80 bg-neutral-900/90">
-                    <td className="bg-black" />
+                    <td />
                     <td colSpan={3} className="px-3 py-1 text-[11px] font-semibold tracking-wide text-neutral-300">
                       <span>{getNodeLabel(nodeKey)}</span>
                     </td>
