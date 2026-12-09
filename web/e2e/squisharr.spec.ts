@@ -367,7 +367,7 @@ test.describe('Squisharr Web UI', () => {
     await page.getByRole('button', { name: 'Table' }).click();
     const row = page.locator('tr', { hasText: 'ep07.mkv' });
     await expect(row).toBeVisible();
-    await expect(row).toHaveClass(/border-l-sky-500/);
+    await expect(row.locator('.border-l-sky-500')).toBeVisible();
     await expect(row).toHaveAttribute('style', /rgba\(14,\s*165,\s*233,\s*0\.16\).*42\.5/);
     await expect(row).toContainText('42.5%');
 

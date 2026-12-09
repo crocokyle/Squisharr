@@ -672,13 +672,22 @@ export function JobTable({ tab, mode = 'live', refreshKey = 0, searchQuery = '',
                 stLower.includes('health check'));
             const effectiveWorkerType = isIOStage ? 'io' : job.worker_type;
 
+            const workerBorderClass =
+              tab === 'active'
+                ? effectiveWorkerType === 'gpu'
+                  ? 'border-l-2 border-l-emerald-500'
+                  : effectiveWorkerType === 'cpu'
+                    ? 'border-l-2 border-l-amber-500'
+                    : 'border-l-2 border-l-sky-500'
+                : '';
+
             const workerRowClass =
               tab === 'active'
                 ? effectiveWorkerType === 'gpu'
-                  ? 'border-l-2 border-l-emerald-500 bg-emerald-500/[0.015] hover:bg-emerald-500/[0.05]'
+                  ? 'bg-emerald-500/[0.015] hover:bg-emerald-500/[0.05]'
                   : effectiveWorkerType === 'cpu'
-                    ? 'border-l-2 border-l-amber-500 bg-amber-500/[0.015] hover:bg-amber-500/[0.05]'
-                    : 'border-l-2 border-l-sky-500 bg-sky-500/[0.015] hover:bg-sky-500/[0.05]'
+                    ? 'bg-amber-500/[0.015] hover:bg-amber-500/[0.05]'
+                    : 'bg-sky-500/[0.015] hover:bg-sky-500/[0.05]'
                 : 'hover:bg-neutral-900/60';
 
             const rowPct = Math.min(100, Math.max(0, job.progress_percent ?? 0));
@@ -755,7 +764,7 @@ export function JobTable({ tab, mode = 'live', refreshKey = 0, searchQuery = '',
                   {isTranscoding ? <ViseCompressionBadge ratio={job.compression_ratio} pill={false} /> : <span className="text-xs text-neutral-600">—</span>}
                 </td>
               )}
-              <td className={`${hasCustomWidths ? 'overflow-hidden' : tab === 'active' ? 'max-w-[220px]' : 'max-w-xs'} ${tab === 'active' ? 'px-3 py-1.5' : 'px-4 py-3'} font-medium text-neutral-200`} title={job.file_path}>
+              <td className={`${hasCustomWidths ? 'overflow-hidden' : tab === 'active' ? 'max-w-[220px]' : 'max-w-xs'} ${tab === 'active' ? 'px-3 py-1.5' : 'px-4 py-3'} ${workerBorderClass} font-medium text-neutral-200`} title={job.file_path}>
                 <div className="flex items-center gap-2 min-w-0">
                   {tab === 'queue' && job.worker_type === 'gpu' && (
                     <span title="GPU job" className="shrink-0 text-emerald-400">
