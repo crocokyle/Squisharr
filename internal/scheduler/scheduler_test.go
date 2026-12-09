@@ -1156,3 +1156,60 @@ func TestAssessAutoLimitsClearsStaleBurnEMAOnReprobeTTL(t *testing.T) {
 		t.Fatalf("expected cleared stale EMA to allow CPU=2 -> 3, got %+v", got)
 	}
 }
+
+func TestPurgeOrphanedCacheFilesAndRecoverOnStartup(t *testing.T) {
+	cfg := config.Config{CacheDir: t.TempDir()}
+	store, err := db.Open(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatalf("db.Open: %v", err)
+	}
+	defer store.Close()
+
+	prof, _ := store.CreateProfile("HEVC", `{"video":{"mode":"any_of","codecs":["hevc"]}}`)
+	lib, _ := store.CreateLibrary("Movies", []string{t.TempDir()}, prof.ID, true, false)
+	mf := &db.MediaFile{LibraryID: lib.ID, Path: "/media/movie.mkv", SizeBytes: 1000, MtimeNS: 1, Status: db.FileStatusQueued}
+	_ = store.UpsertMediaFile(mf)
+	_ = store.CreateJob(&db.Job{ID: "active-job", FileID: mf.ID, LibraryID: lib.ID, WorkerType: db.WorkerGPU, ProfileVersion: 1, Status: db.JobStatusRunning, QueuedAt: time.Now().UTC()})
+
+	activeTmp := filepath.Join(cfg.CacheDir, "active-job.squisharr.tmp.mkv")
+	orphanTmp := filepath.Join(cfg.CacheDir, "dead-job.squisharr.tmp.mkv")
+	orphanSrc := filepath.Join(cfg.CacheDir, "dead-job.squisharr.src.mkv")
+	orphanRemote := filepath.Join(cfg.CacheDir, "dead-job.remote.out")
+	freshOrphan := filepath.Join(cfg.CacheDir, "fresh-job.remote.out")
+	for _, p := range []string{activeTmp, orphanTmp, orphanSrc, orphanRemote, freshOrphan} {
+		if err := os.WriteFile(p, []byte("x"), 0o644); err != nil {
+			t.Fatalf("write %s: %v", p, err)
+		}
+	}
+	old := time.Now().Add(-10 * time.Minute)
+	for _, p := range []string{activeTmp, orphanTmp, orphanSrc, orphanRemote} {
+		_ = os.Chtimes(p, old, old)
+	}
+
+	sched := New(store, nil, cfg, compiler.CPUProvider{}, "ffmpeg", "ffprobe")
+	removed := sched.PurgeOrphanedCacheFiles(time.Now())
+	if removed != 3 {
+		t.Fatalf("expected 3 orphaned cache files purged, got %d", removed)
+	}
+	if _, err := os.Stat(activeTmp); err != nil {
+		t.Fatalf("expected active-job cache file preserved, got %v", err)
+	}
+	if _, err := os.Stat(freshOrphan); err != nil {
+		t.Fatalf("expected fresh (<5m) cache file preserved, got %v", err)
+	}
+	for _, p := range []string{orphanTmp, orphanSrc, orphanRemote} {
+		if _, err := os.Stat(p); !os.IsNotExist(err) {
+			t.Fatalf("expected %s to be purged", p)
+		}
+	}
+
+	// RecoverOnStartup must purge all cache artifacts including active-job and fresh-job.
+	if _, err := sched.RecoverOnStartup(); err != nil {
+		t.Fatalf("RecoverOnStartup: %v", err)
+	}
+	for _, p := range []string{activeTmp, freshOrphan} {
+		if _, err := os.Stat(p); !os.IsNotExist(err) {
+			t.Fatalf("expected RecoverOnStartup to purge %s", p)
+		}
+	}
+}

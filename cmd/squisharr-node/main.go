@@ -48,6 +48,7 @@ func main() {
 		cacheDir = "./node-cache"
 	}
 	_ = os.MkdirAll(cacheDir, 0o755)
+	purgeNodeCacheDir(cacheDir)
 
 	hostname, _ := os.Hostname()
 	nodeID := os.Getenv("NODE_ID")
@@ -721,6 +722,32 @@ func runRemoteJob(jobCtx, rootCtx context.Context, jobCancel context.CancelFunc,
 	}
 	log.Printf("Completed job %s in %s", job.JobID, time.Since(start).Round(time.Millisecond))
 	reportCompletion(ctx, conn, nodeID, job.JobID, 0, "", logBuf.String(), time.Since(start))
+}
+
+func purgeNodeCacheDir(cacheDir string) int {
+	if cacheDir == "" {
+		return 0
+	}
+	entries, err := os.ReadDir(cacheDir)
+	if err != nil {
+		return 0
+	}
+	removed := 0
+	for _, e := range entries {
+		if e.IsDir() {
+			continue
+		}
+		name := e.Name()
+		if strings.Contains(name, ".src.") || strings.Contains(name, ".out.") {
+			if err := os.Remove(filepath.Join(cacheDir, name)); err == nil {
+				removed++
+			}
+		}
+	}
+	if removed > 0 {
+		log.Printf("Purged %d orphaned node cache file(s) from %s", removed, cacheDir)
+	}
+	return removed
 }
 
 func formatLiveLogText(orchLog, stderrLog string) string {

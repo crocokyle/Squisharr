@@ -920,21 +920,89 @@ func AssessHardwareLimits(base WorkerCounts, hr NodeHeadroom, bn BottleneckConte
 	return out
 }
 
+func isSquisharrCacheArtifact(name string) (string, bool) {
+	if idx := strings.Index(name, ".squisharr.tmp."); idx > 0 {
+		return name[:idx], true
+	}
+	if idx := strings.Index(name, ".squisharr.src."); idx > 0 {
+		return name[:idx], true
+	}
+	if strings.HasSuffix(name, ".remote.out") {
+		id := strings.TrimSuffix(name, ".remote.out")
+		if id != "" {
+			return id, true
+		}
+	}
+	return "", false
+}
+
 // RecoverOnStartup marks interrupted running jobs as failed and purges orphaned cache temp files.
 func (s *Scheduler) RecoverOnStartup() (int64, error) {
 	affected, err := s.store.MarkRunningJobsInterrupted()
 	if err != nil {
 		return 0, err
 	}
-	entries, err := os.ReadDir(s.cfg.CacheDir)
+	cacheDir := s.GetCacheDir()
+	entries, err := os.ReadDir(cacheDir)
 	if err == nil {
 		for _, e := range entries {
-			if !e.IsDir() && strings.Contains(e.Name(), ".squisharr.tmp.") {
-				_ = os.Remove(filepath.Join(s.cfg.CacheDir, e.Name()))
+			if e.IsDir() {
+				continue
+			}
+			if _, ok := isSquisharrCacheArtifact(e.Name()); ok {
+				_ = os.Remove(filepath.Join(cacheDir, e.Name()))
 			}
 		}
 	}
 	return affected, nil
+}
+
+// PurgeOrphanedCacheFiles removes cache temp files in CacheDir whose job is no longer running
+// and whose mtime is at least 5 minutes old (to avoid racing active uploads/staging).
+func (s *Scheduler) PurgeOrphanedCacheFiles(now time.Time) int {
+	if s.store == nil {
+		return 0
+	}
+	cacheDir := s.GetCacheDir()
+	if cacheDir == "" {
+		return 0
+	}
+	entries, err := os.ReadDir(cacheDir)
+	if err != nil {
+		return 0
+	}
+	runningJobs, err := s.store.ListJobsByStatus(db.JobStatusRunning, 2000)
+	if err != nil {
+		return 0
+	}
+	running := make(map[string]struct{}, len(runningJobs))
+	for _, j := range runningJobs {
+		running[j.ID] = struct{}{}
+	}
+	removed := 0
+	for _, e := range entries {
+		if e.IsDir() {
+			continue
+		}
+		jobID, ok := isSquisharrCacheArtifact(e.Name())
+		if !ok {
+			continue
+		}
+		if _, isRunning := running[jobID]; isRunning {
+			continue
+		}
+		info, err := e.Info()
+		if err != nil || now.Sub(info.ModTime()) < 5*time.Minute {
+			continue
+		}
+		if err := os.Remove(filepath.Join(cacheDir, e.Name())); err == nil {
+			removed++
+		}
+	}
+	if removed > 0 {
+		log.Printf("Purged %d orphaned cache file(s) from %s", removed, cacheDir)
+	}
+	return removed
 }
 
 // RecoverNodeJobs marks running jobs assigned to a disconnected remote node as failed
@@ -1486,6 +1554,8 @@ func (p *slotPool) release(jobID string, heldSlot db.WorkerType, wasDelivery boo
 func (s *Scheduler) Start(ctx context.Context) {
 	ticker := time.NewTicker(2 * time.Second)
 	defer ticker.Stop()
+	purgeTicker := time.NewTicker(10 * time.Minute)
+	defer purgeTicker.Stop()
 
 	pool := newSlotPool()
 	pool.deliveryPool = s.deliveryPool
@@ -1494,6 +1564,8 @@ func (s *Scheduler) Start(ctx context.Context) {
 		select {
 		case <-ctx.Done():
 			return
+		case <-purgeTicker.C:
+			s.PurgeOrphanedCacheFiles(time.Now())
 		case <-ticker.C:
 			if s.IsPaused() {
 				continue
@@ -2124,12 +2196,15 @@ func (s *Scheduler) CompleteRemoteJob(ctx context.Context, req *nodegrpc.Complet
 			break
 		}
 	}
+	remoteOut := filepath.Join(s.GetCacheDir(), fmt.Sprintf("%s.remote.out", req.JobID))
 	if !found {
+		_ = os.Remove(remoteOut)
 		return &nodegrpc.CompleteJobResponse{OK: false}, fmt.Errorf("running job %q not found", req.JobID)
 	}
 
 	lib, mf, spec, _, diff, err := s.resolveJobContext(&job)
 	if err != nil {
+		_ = os.Remove(remoteOut)
 		return &nodegrpc.CompleteJobResponse{OK: false}, err
 	}
 
@@ -2146,7 +2221,6 @@ func (s *Scheduler) CompleteRemoteJob(ctx context.Context, req *nodegrpc.Complet
 		}
 	}
 
-	remoteOut := filepath.Join(s.GetCacheDir(), fmt.Sprintf("%s.remote.out", job.ID))
 	var stageFn func(string)
 	var copyBackFn func(int64, int64, float64)
 	if s.Tracker != nil {
