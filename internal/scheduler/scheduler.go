@@ -1353,7 +1353,9 @@ type slotPool struct {
 	activeCounts      map[db.WorkerType]int
 	inFlight          map[string]bool
 	pendingDeliveries int
-	deliverySem       chan struct{} // 1 dedicated reserved I/O delivery worker, uncounted in configured IO workers
+	deliverySem       chan struct{} // 1 dedicated reserved I/O delivery worker fallback when deliveryPool is nil
+	deliveryPool      *deliveryLimiter
+	deliveryConcs     map[string]int
 }
 
 func newSlotPool() *slotPool {
@@ -1363,8 +1365,9 @@ func newSlotPool() *slotPool {
 			db.WorkerCPU: 0,
 			db.WorkerIO:  0,
 		},
-		inFlight:    make(map[string]bool),
-		deliverySem: make(chan struct{}, 1),
+		inFlight:      make(map[string]bool),
+		deliverySem:   make(chan struct{}, 1),
+		deliveryConcs: make(map[string]int),
 	}
 }
 
@@ -1401,7 +1404,26 @@ func (p *slotPool) handoffToIO(ctx context.Context, jobID string, fromSlot db.Wo
 	p.mu.Lock()
 	p.activeCounts[fromSlot]--
 	p.pendingDeliveries++
+	dp := p.deliveryPool
 	p.mu.Unlock()
+
+	if dp != nil {
+		conc, ok := dp.Acquire(ctx, func() int {
+			if getLimits != nil {
+				return getLimits().IO
+			}
+			return 1
+		})
+		p.mu.Lock()
+		if p.pendingDeliveries > 0 {
+			p.pendingDeliveries--
+		}
+		if ok {
+			p.deliveryConcs[jobID] = conc
+		}
+		p.mu.Unlock()
+		return "", ok
+	}
 
 	select {
 	case p.deliverySem <- struct{}{}:
@@ -1421,11 +1443,34 @@ func (p *slotPool) handoffToIO(ctx context.Context, jobID string, fromSlot db.Wo
 	}
 }
 
+func (p *slotPool) releaseDelivery(jobID string, bytesWritten int64, elapsed time.Duration, ioWaitPct float64, maxIO int) {
+	p.mu.Lock()
+	dp := p.deliveryPool
+	conc, ok := p.deliveryConcs[jobID]
+	if ok {
+		delete(p.deliveryConcs, jobID)
+	}
+	p.mu.Unlock()
+	if dp != nil && ok {
+		dp.Release(conc, bytesWritten, elapsed, ioWaitPct, maxIO, time.Now())
+	}
+}
+
 func (p *slotPool) release(jobID string, heldSlot db.WorkerType, wasDelivery bool) {
 	if wasDelivery {
-		select {
-		case <-p.deliverySem:
-		default:
+		p.mu.Lock()
+		dp := p.deliveryPool
+		_, hasConc := p.deliveryConcs[jobID]
+		p.mu.Unlock()
+		if dp != nil {
+			if hasConc {
+				p.releaseDelivery(jobID, 0, 0, 0, 1)
+			}
+		} else {
+			select {
+			case <-p.deliverySem:
+			default:
+			}
 		}
 	}
 	p.mu.Lock()
@@ -1443,6 +1488,7 @@ func (s *Scheduler) Start(ctx context.Context) {
 	defer ticker.Stop()
 
 	pool := newSlotPool()
+	pool.deliveryPool = s.deliveryPool
 
 	for {
 		select {
@@ -1509,10 +1555,23 @@ func (s *Scheduler) Start(ctx context.Context) {
 					var slotMu sync.Mutex
 					heldSlot := slot
 					wasDelivery := false
+					var delivStart time.Time
 					defer func() {
 						slotMu.Lock()
-						hs, wd := heldSlot, wasDelivery
+						hs, wd, ds := heldSlot, wasDelivery, delivStart
 						slotMu.Unlock()
+						if wd && pool.deliveryPool != nil {
+							var outBytes int64
+							if job.OutputSizeBytes != nil && *job.OutputSizeBytes > 0 {
+								outBytes = *job.OutputSizeBytes
+							}
+							_, ioWait := s.cpuSampler.SampleBreakdown()
+							var elapsed time.Duration
+							if !ds.IsZero() {
+								elapsed = time.Since(ds)
+							}
+							pool.releaseDelivery(job.ID, outBytes, elapsed, ioWait, s.GetWorkerCounts().IO)
+						}
 						pool.release(job.ID, hs, wd)
 					}()
 					onTranscodeDone := func() {
@@ -1526,6 +1585,9 @@ func (s *Scheduler) Start(ctx context.Context) {
 						slotMu.Lock()
 						heldSlot = nextSlot
 						wasDelivery = delivery
+						if delivery {
+							delivStart = time.Now()
+						}
 						slotMu.Unlock()
 					}
 					s.dispatchJobWithHandoff(ctx, &job, useCPU, onTranscodeDone)

@@ -70,6 +70,25 @@ func (d *deliveryLimiter) Acquire(ctx context.Context, getMaxIO func() int) (int
 		if limit > maxIO {
 			limit = maxIO
 		}
+		// If multiple files are waiting on Server and we haven't measured any saturation cap yet,
+		// allow probing conc=2 immediately (or scaling up after cooldown while waiting) so a
+		// single large transfer doesn't block a second concurrent write from even being tested.
+		effectiveCap := maxIO
+		now := time.Now()
+		if d.learnedCap > 0 && now.Sub(d.learnedAt) < burnReprobeTTL && d.learnedCap < effectiveCap {
+			effectiveCap = d.learnedCap
+		}
+		if d.active >= limit && limit < effectiveCap {
+			if limit == 1 && d.learnedCap == 0 && len(d.mbpsEMA) == 0 {
+				d.target = 2
+				d.lastScaleUp = now
+				limit = 2
+			} else if !d.lastScaleUp.IsZero() && now.Sub(d.lastScaleUp) >= autoScaleUpCooldown && d.learnedCap == 0 {
+				d.target++
+				d.lastScaleUp = now
+				limit = d.target
+			}
+		}
 		if d.active < limit {
 			d.waiting--
 			d.active++
@@ -160,7 +179,7 @@ func (d *deliveryLimiter) Release(concAtStart int, bytesWritten int64, elapsed t
 			d.target--
 			d.lastScaleDown = now
 		}
-	} else if hadWaiters && d.target < effectiveCap && ioWaitPct < 20 {
+	} else if hadWaiters && d.target < effectiveCap {
 		if d.lastScaleUp.IsZero() || now.Sub(d.lastScaleUp) >= autoScaleUpCooldown {
 			d.target++
 			d.lastScaleUp = now

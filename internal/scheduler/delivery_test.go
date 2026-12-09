@@ -71,3 +71,19 @@ func TestDeliveryLimiterBacksOffOnKneeAndIOWait(t *testing.T) {
 		t.Fatalf("expected iowait=30%% to back off target to 1, got %d", got)
 	}
 }
+
+func TestDeliveryLimiterProbesConc2WhenSecondWaiterArrives(t *testing.T) {
+	dl := newDeliveryLimiter()
+	maxIO := 10
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+
+	c1, ok1 := dl.Acquire(ctx, func() int { return maxIO })
+	if !ok1 || c1 != 1 {
+		t.Fatalf("expected first acquire conc=1, got %d ok=%v", c1, ok1)
+	}
+	c2, ok2 := dl.Acquire(ctx, func() int { return maxIO })
+	if !ok2 || c2 != 2 {
+		t.Fatalf("expected second concurrent acquire to probe conc=2 immediately when maxIO=10, got %d ok=%v", c2, ok2)
+	}
+}
