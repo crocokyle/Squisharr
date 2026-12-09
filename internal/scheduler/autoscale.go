@@ -244,6 +244,13 @@ func (s *Scheduler) AssessAutoLimits(
 			effectiveCap = st.learnedCap[idx]
 		}
 		if stressed {
+			if hr.IOWaitPercent >= 25 && activeVal >= 2 {
+				safeCap := activeVal - 1
+				if st.learnedCap[idx] == 0 || safeCap < st.learnedCap[idx] {
+					st.learnedCap[idx] = safeCap
+					st.learnedAt[idx] = now
+				}
+			}
 			if cur > 1 && now.Sub(st.lastScaleDown[idx]) >= autoScaleDownCooldown {
 				st.lastScaleDown[idx] = now
 				return cur - 1

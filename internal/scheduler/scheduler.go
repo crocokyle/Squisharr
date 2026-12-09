@@ -70,6 +70,9 @@ type Scheduler struct {
 	deliveryPool          *deliveryLimiter
 	remoteDeliveryPending atomic.Int32
 	serverIOWaitBits      atomic.Uint64
+	serverIOCapMu         sync.Mutex
+	serverIORemoteCap     int
+	serverIORemoteCapAt   time.Time
 	reconcileMu           sync.Mutex
 	lastReconcile         map[string]time.Time
 }

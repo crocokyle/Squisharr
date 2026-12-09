@@ -1396,3 +1396,45 @@ func TestClaimRemoteJobEnforcesMaxWorkersServerSide(t *testing.T) {
 		t.Fatalf("expected 3rd claim to be blocked by server-side MaxWorkers.GPU=2 enforcement, got job %s", resp3.JobID)
 	}
 }
+
+func TestLearnedIOCapPreventsOscillation(t *testing.T) {
+	cfg := config.Config{ConfigDir: t.TempDir(), CacheDir: t.TempDir()}
+	sched := New(nil, nil, cfg, compiler.CPUProvider{}, "ffmpeg", "ffprobe")
+
+	cap := WorkerCounts{GPU: 4, CPU: 8, IO: 4}
+	t0 := time.Now()
+	// Initialize autoscale at t0
+	_ = sched.AssessAutoLimits("remote-io", cap, WorkerCounts{GPU: 1, CPU: 1, IO: 0}, NodeHeadroom{
+		CPUPercent: 20, GPUPercent: 30, EncoderPercent: 30, IOWaitPercent: 5, HasNVENC: true,
+	}, BottleneckContext{}, true, t0)
+
+	// Simulate hitting I/O stress at 3 active GPU workers -> should learn GPU cap = 2.
+	t1 := t0.Add(60 * time.Second)
+	limits := sched.AssessAutoLimits("remote-io", cap, WorkerCounts{GPU: 3, CPU: 1, IO: 0}, NodeHeadroom{
+		CPUPercent: 30, GPUPercent: 40, EncoderPercent: 40, IOWaitPercent: 45, HasNVENC: true,
+	}, BottleneckContext{}, true, t1)
+	if limits.GPU > 2 {
+		t.Fatalf("expected GPU target <= 2 after I/O stress at 3 active, got %d", limits.GPU)
+	}
+
+	// Even when I/O wait drops back to 5%, AssessAutoLimits must not scale GPU above learned cap 2.
+	t2 := t1.Add(60 * time.Second)
+	limitsAfter := sched.AssessAutoLimits("remote-io", cap, WorkerCounts{GPU: 2, CPU: 1, IO: 0}, NodeHeadroom{
+		CPUPercent: 20, GPUPercent: 40, EncoderPercent: 40, IOWaitPercent: 5, HasNVENC: true,
+	}, BottleneckContext{}, true, t2)
+	if limitsAfter.GPU > 2 {
+		t.Fatalf("expected GPU target to stay capped at 2 after I/O recovery, got %d", limitsAfter.GPU)
+	}
+
+	// Server-side remote I/O cap: learning safeCap=2 at 3 active with 50% server I/O wait
+	// stays enforced even after server I/O wait drops to 10%, until TTL expires.
+	if got := sched.effectiveServerIORemoteCap(50, 3, t1); got != 2 {
+		t.Fatalf("expected learned server IO remote cap = 2, got %d", got)
+	}
+	if got := sched.effectiveServerIORemoteCap(10, 2, t2); got != 2 {
+		t.Fatalf("expected learned server IO remote cap = 2 to persist after I/O drops, got %d", got)
+	}
+	if got := sched.effectiveServerIORemoteCap(10, 2, t1.Add(serverIOReprobeTTL+time.Second)); got != 0 {
+		t.Fatalf("expected learned server IO remote cap to reset after TTL, got %d", got)
+	}
+}

@@ -51,6 +51,30 @@ func (s *Scheduler) ReportRemoteProgress(_ context.Context, req *nodegrpc.JobPro
 
 // GetLocalOverflow returns whether the host node allows CPUâ†’GPU and GPUâ†’CPU overflow.
 
+const serverIOReprobeTTL = 10 * time.Minute
+
+// effectiveServerIORemoteCap updates and returns the learned maximum total remote GPU+CPU
+// concurrency that the server's disk I/O can sustain without saturating.
+func (s *Scheduler) effectiveServerIORemoteCap(srvIOWait float64, remoteActive int, now time.Time) int {
+	s.serverIOCapMu.Lock()
+	defer s.serverIOCapMu.Unlock()
+
+	if s.serverIORemoteCap > 0 && now.Sub(s.serverIORemoteCapAt) >= serverIOReprobeTTL {
+		s.serverIORemoteCap = 0
+	}
+	if srvIOWait >= 45 && remoteActive >= 2 {
+		safeCap := remoteActive - 1
+		if s.serverIORemoteCap == 0 || safeCap < s.serverIORemoteCap {
+			s.serverIORemoteCap = safeCap
+		}
+		s.serverIORemoteCapAt = now
+	} else if srvIOWait >= 70 && remoteActive >= 1 {
+		s.serverIORemoteCap = 1
+		s.serverIORemoteCapAt = now
+	}
+	return s.serverIORemoteCap
+}
+
 func (s *Scheduler) GetServerIOWait() float64 {
 	return math.Float64frombits(s.serverIOWaitBits.Load())
 }
@@ -229,9 +253,12 @@ func (s *Scheduler) ClaimRemoteJob(ctx context.Context, req *nodegrpc.ClaimJobRe
 			if srvPending >= softRampAt && remoteActive >= 1 {
 				return false
 			}
-			// Server I/O wait backpressure: remote jobs stream source files from the server's disk.
-			// Hold off on adding more concurrent streams when server storage I/O wait is saturated.
+			// Learned server I/O backpressure: remember the sustainable remote concurrency
+			// for serverIOReprobeTTL instead of oscillating between 0% and 100% I/O wait.
 			srvIOWait := s.GetServerIOWait()
+			if learnedCap := s.effectiveServerIORemoteCap(srvIOWait, remoteActive, time.Now()); learnedCap > 0 && remoteActive >= learnedCap {
+				return false
+			}
 			if srvIOWait >= 75 && remoteActive >= 1 {
 				return false
 			}
