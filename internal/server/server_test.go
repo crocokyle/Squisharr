@@ -1583,3 +1583,69 @@ func TestDashboardStatsAndActiveJobsEndpoints(t *testing.T) {
 		t.Fatalf("expected active-1 with Move to library -> NodeID=local, got %+v", activeJobs)
 	}
 }
+
+func TestForceScanReevaluatesSuccessFilesForBitrateGating(t *testing.T) {
+	t.Setenv("SQUISHARR_DISABLE_UPDATE_CHECK", "1")
+	cfg := config.Config{ConfigDir: t.TempDir(), CacheDir: t.TempDir()}
+	store, err := db.Open(filepath.Join(cfg.ConfigDir, "test.db"))
+	if err != nil {
+		t.Fatalf("db.Open: %v", err)
+	}
+	defer store.Close()
+
+	// Profile with 8000 kbps max_bitrate_kbps gating.
+	prof, err := store.CreateProfile("HEVC Bitrate Gate", `{
+		"container":{"mode":"any_of","target":"mkv"},
+		"video":{"mode":"any_of","codecs":["hevc"],"quality_preset":"balanced","advanced":{"max_bitrate_kbps":8000}},
+		"audio":{"mode":"any_of","codecs":["aac"]},
+		"subtitles":{"mode":"keep_all"}
+	}`)
+	if err != nil {
+		t.Fatalf("CreateProfile: %v", err)
+	}
+	libDir := t.TempDir()
+	lib, err := store.CreateLibrary("Movies", []string{libDir}, prof.ID, true, false)
+	if err != nil {
+		t.Fatalf("CreateLibrary: %v", err)
+	}
+
+	// Simulate an already-succeeded 1080p HEVC file at 35 Mbps (e.g. transcoded before bitrate gating existed).
+	mediaPath := filepath.Join(libDir, "Dracula (2025).mkv")
+	if err := os.WriteFile(mediaPath, []byte("dummy"), 0644); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	stInfo, _ := os.Stat(mediaPath)
+	mf := &db.MediaFile{
+		LibraryID:   lib.ID,
+		Path:        mediaPath,
+		SizeBytes:   stInfo.Size(),
+		MtimeNS:     stInfo.ModTime().UnixNano(),
+		FFprobeJSON: `{"format":{"format_name":"matroska,webm","duration":"7200","bit_rate":"35000000"},"streams":[{"index":0,"codec_type":"video","codec_name":"hevc","width":1920,"height":1080},{"index":1,"codec_type":"audio","codec_name":"aac","channels":2}]}`,
+		Status:      db.FileStatusSuccess,
+	}
+	if err := store.UpsertMediaFile(mf); err != nil {
+		t.Fatalf("UpsertMediaFile: %v", err)
+	}
+
+	logStore, _ := logs.NewStore(t.TempDir())
+	sched := scheduler.New(store, logStore, cfg, compiler.CPUProvider{}, "ffmpeg", "ffprobe")
+	srv := New(cfg, store, logStore, sched, compiler.CPUProvider{})
+
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/libraries/%d/scan", lib.ID), nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /api/libraries/%d/scan failed: %d %s", lib.ID, rec.Code, rec.Body.String())
+	}
+
+	// Wait briefly for the async scan + EnqueueLibrary to re-evaluate the file and queue it.
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		jobs, err := store.ListJobsByStatus(db.JobStatusQueued, 10)
+		if err == nil && len(jobs) == 1 && jobs[0].FileID == mf.ID {
+			return
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	jobs, _ := store.ListJobsByStatus(db.JobStatusQueued, 10)
+	t.Fatalf("expected Force Rescan to re-evaluate and queue high-bitrate FileStatusSuccess file, got queued=%+v", jobs)
+}

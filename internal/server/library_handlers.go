@@ -442,6 +442,9 @@ func (s *Server) handleScanLibrary(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "library not found"})
 		return
 	}
+	if err := s.store.ResetLibraryFilesForReevaluation(lib.ID); err != nil {
+		log.Printf("Reset library files warning for %q (id=%d): %v", lib.Name, lib.ID, err)
+	}
 	s.startLibraryScan(*lib)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status":     "scanning",
