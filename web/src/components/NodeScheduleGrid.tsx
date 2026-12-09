@@ -25,6 +25,7 @@ export function normalizeSchedule(s?: NodeSchedule | null): NodeSchedule {
   if (!s) return def;
   return {
     enabled: Boolean(s.enabled),
+    tz_offset_min: typeof s.tz_offset_min === 'number' ? s.tz_offset_min : new Date().getTimezoneOffset(),
     days: Array.from({ length: 7 }, (_, d) =>
       Array.from({ length: 24 }, (_, h) => {
         const slot = s.days?.[d]?.[h];
@@ -74,7 +75,7 @@ export function NodeScheduleGrid({ value, baseCaps, hasGPU, onChange }: NodeSche
     const nextDays = value.days.map((row, d) =>
       d === weekday ? row.map((cell, h) => (h === hour ? nextSlot : cell)) : row,
     );
-    onChange({ ...value, days: nextDays });
+    onChange({ ...value, tz_offset_min: new Date().getTimezoneOffset(), days: nextDays });
   };
 
   const applyPreset = (preset: 'all_active' | 'nights' | 'all_off') => {
@@ -86,7 +87,7 @@ export function NodeScheduleGrid({ value, baseCaps, hasGPU, onChange }: NodeSche
         return h >= 0 && h < 5 ? { mode: 'full' } : { mode: 'off' };
       }),
     );
-    onChange({ ...value, days: nextDays });
+    onChange({ ...value, tz_offset_min: new Date().getTimezoneOffset(), days: nextDays });
   };
 
   return (
@@ -96,7 +97,7 @@ export function NodeScheduleGrid({ value, baseCaps, hasGPU, onChange }: NodeSche
           <input
             type="checkbox"
             checked={value.enabled}
-            onChange={(e) => onChange({ ...value, enabled: e.target.checked })}
+            onChange={(e) => onChange({ ...value, tz_offset_min: new Date().getTimezoneOffset(), enabled: e.target.checked })}
             aria-label="Enable Node Schedule"
           />
           <Clock className="h-3.5 w-3.5 text-sky-400" />

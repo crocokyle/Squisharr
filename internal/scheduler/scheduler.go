@@ -1199,11 +1199,11 @@ func (s *Scheduler) Start(ctx context.Context) {
 					AllowGPUForCPU: allowGPU,
 				}
 				if effectiveAuto {
-					if localHR.CPUPercent < 65 && !bnCtx.HasCPUBound {
-						schedSpec.AllowCPUForGPU = true
+					if schedSpec.AllowCPUForGPU && (localHR.CPUPercent >= 65 || bnCtx.HasCPUBound) {
+						schedSpec.AllowCPUForGPU = false
 					}
-					if localHR.HasNVENC && localHR.EncoderPercent < 65 && !bnCtx.HasGPUBound {
-						schedSpec.AllowGPUForCPU = true
+					if schedSpec.AllowGPUForCPU && (!localHR.HasNVENC || localHR.EncoderPercent >= 65 || bnCtx.HasGPUBound) {
+						schedSpec.AllowGPUForCPU = false
 					}
 				}
 				if slot, forceCPU, ok := PickOverflowSlot(j.WorkerType, schedSpec, hasNativeQueued[db.WorkerCPU], hasNativeQueued[db.WorkerGPU]); ok && (!effectiveAuto || allowOverflowForBottleneck(slot, bnCtx)) {

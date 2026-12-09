@@ -26,8 +26,9 @@ type NodeScheduleSlot struct {
 // NodeSchedule stores a 7-day x 24-hour weekly schedule for a node.
 // Days[0] = Sunday .. Days[6] = Saturday (matching Go's time.Weekday).
 type NodeSchedule struct {
-	Enabled bool                    `json:"enabled"`
-	Days    [7][24]NodeScheduleSlot `json:"days"`
+	Enabled     bool                    `json:"enabled"`
+	TZOffsetMin *int                    `json:"tz_offset_min,omitempty"`
+	Days        [7][24]NodeScheduleSlot `json:"days"`
 }
 
 // NormalizeNodeSchedule ensures all 7x24 slots have a valid mode and non-negative worker counts.

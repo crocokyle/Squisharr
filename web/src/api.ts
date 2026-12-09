@@ -371,12 +371,14 @@ export interface NodeScheduleSlot {
 
 export interface NodeSchedule {
   enabled: boolean;
+  tz_offset_min?: number;
   days: NodeScheduleSlot[][];
 }
 
 export function createDefaultNodeSchedule(): NodeSchedule {
   return {
     enabled: false,
+    tz_offset_min: new Date().getTimezoneOffset(),
     days: Array.from({ length: 7 }, () =>
       Array.from({ length: 24 }, (): NodeScheduleSlot => ({ mode: 'full' })),
     ),

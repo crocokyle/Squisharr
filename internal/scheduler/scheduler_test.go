@@ -820,14 +820,32 @@ func TestClaimRemoteJobRespectsAutoLimitsAndStaticMode(t *testing.T) {
 		t.Fatalf("expected static mode with Max=3 Active=1 to claim GPU job immediately, got %+v", respStatic)
 	}
 
-	// In Auto mode when CPU slot is idle and headroom allows, Pass 2 overflows GPU job onto idle CPU slot.
+	// In Auto mode when AllowCPUForGPU is false, Pass 2 must NOT overflow GPU job onto idle CPU slot.
+	respNoOverflow, err := sched.ClaimRemoteJob(context.Background(), &nodegrpc.ClaimJobRequest{
+		NodeID:         "win-node",
+		HasNVENC:       true,
+		AutoWorkers:    true,
+		AllowCPUForGPU: false,
+		CPUPercent:     15,
+		ActiveWorkers:  nodegrpc.NodeWorkers{GPU: 1, CPU: 0, IO: 1},
+		MaxWorkers:     &nodegrpc.NodeWorkers{GPU: 3, CPU: 1, IO: 1},
+	})
+	if err != nil {
+		t.Fatalf("ClaimRemoteJob(auto no overflow): %v", err)
+	}
+	if respNoOverflow.HasJob {
+		t.Fatalf("expected no overflow when AllowCPUForGPU=false, got %+v", respNoOverflow)
+	}
+
+	// When AllowCPUForGPU is true and headroom allows, Pass 2 overflows GPU job onto idle CPU slot.
 	respOverflow, err := sched.ClaimRemoteJob(context.Background(), &nodegrpc.ClaimJobRequest{
-		NodeID:        "win-node",
-		HasNVENC:      true,
-		AutoWorkers:   true,
-		CPUPercent:    15,
-		ActiveWorkers: nodegrpc.NodeWorkers{GPU: 1, CPU: 0, IO: 1},
-		MaxWorkers:    &nodegrpc.NodeWorkers{GPU: 3, CPU: 1, IO: 1},
+		NodeID:         "win-node",
+		HasNVENC:       true,
+		AutoWorkers:    true,
+		AllowCPUForGPU: true,
+		CPUPercent:     15,
+		ActiveWorkers:  nodegrpc.NodeWorkers{GPU: 1, CPU: 0, IO: 1},
+		MaxWorkers:     &nodegrpc.NodeWorkers{GPU: 3, CPU: 1, IO: 1},
 	})
 	if err != nil {
 		t.Fatalf("ClaimRemoteJob(auto overflow): %v", err)
@@ -1503,5 +1521,21 @@ func TestEvaluateNodeScheduleAndClaimRemoteJobRespectsSchedule(t *testing.T) {
 	}
 	if resp.HasJob {
 		t.Fatalf("expected scheduled_off node not to claim job, got %+v", resp)
+	}
+}
+
+func TestEvaluateNodeScheduleTimezoneOffset(t *testing.T) {
+	// Container time is 17:14 UTC on Wednesday Dec 9, 2026 = 09:14 PST (tz_offset_min = +480).
+	utcNow := time.Date(2026, 12, 9, 17, 14, 0, 0, time.UTC)
+	pstOffset := 480
+	sched := db.NormalizeNodeSchedule(db.NodeSchedule{
+		Enabled:     true,
+		TZOffsetMin: &pstOffset,
+	})
+	sched.Days[int(time.Wednesday)][9] = db.NodeScheduleSlot{Mode: db.ScheduleOff}
+
+	dec := EvaluateNodeSchedule(sched, WorkerCounts{GPU: 4, CPU: 4, IO: 4}, utcNow)
+	if dec.Allowed || dec.State != "scheduled_off" {
+		t.Fatalf("expected 17:14 UTC with +480 offset (09:14 PST) to match Wed 09:00 off slot, got %+v", dec)
 	}
 }

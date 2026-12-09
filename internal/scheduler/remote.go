@@ -378,11 +378,11 @@ func (s *Scheduler) ClaimRemoteJob(ctx context.Context, req *nodegrpc.ClaimJobRe
 			AllowGPUForCPU: req.AllowGPUForCPU,
 		}
 		if effectiveAuto {
-			if !bnCtx.HasCPUBound && (!effectiveAuto || req.CPUPercent < 70) {
-				schedSpec.AllowCPUForGPU = true
+			if schedSpec.AllowCPUForGPU && (bnCtx.HasCPUBound || req.CPUPercent >= 70) {
+				schedSpec.AllowCPUForGPU = false
 			}
-			if req.HasNVENC && !bnCtx.HasGPUBound && req.EncoderPercent < 70 && req.GPUPercent < 80 {
-				schedSpec.AllowGPUForCPU = true
+			if schedSpec.AllowGPUForCPU && (!req.HasNVENC || bnCtx.HasGPUBound || req.EncoderPercent >= 70 || req.GPUPercent >= 80) {
+				schedSpec.AllowGPUForCPU = false
 			}
 		}
 		if slot, forceCPU, ok := PickOverflowSlot(queued[i].WorkerType, schedSpec, hasNativeQueued[db.WorkerCPU], hasNativeQueued[db.WorkerGPU]); ok && (!effectiveAuto || allowOverflowForBottleneck(slot, bnCtx)) {

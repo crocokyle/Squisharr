@@ -19,8 +19,13 @@ func EvaluateNodeSchedule(sched db.NodeSchedule, baseCaps WorkerCounts, now time
 	if !sched.Enabled {
 		return ScheduleDecision{Allowed: true, State: "active", Caps: baseCaps}
 	}
-	day := int(now.Weekday())
-	hour := now.Hour()
+	evalTime := now
+	if sched.TZOffsetMin != nil {
+		// JS getTimezoneOffset() is minutes behind UTC (e.g. +480 for UTC-8).
+		evalTime = now.UTC().Add(-time.Duration(*sched.TZOffsetMin) * time.Minute)
+	}
+	day := int(evalTime.Weekday())
+	hour := evalTime.Hour()
 	if day < 0 || day >= 7 || hour < 0 || hour >= 24 {
 		return ScheduleDecision{Allowed: true, State: "active", Caps: baseCaps}
 	}
