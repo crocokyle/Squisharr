@@ -737,11 +737,6 @@ export function JobTable({ tab, mode = 'live', refreshKey = 0, searchQuery = '',
                   {isTranscoding ? <ViseCompressionBadge ratio={job.compression_ratio} pill={false} /> : <span className="text-xs text-neutral-600">—</span>}
                 </td>
               )}
-              {tab === 'active' && (
-                <td className="px-3 py-1.5 font-mono text-xs whitespace-nowrap">
-                  {isTranscoding ? <ViseCompressionBadge ratio={job.compression_ratio} pill={false} /> : <span className="text-xs text-neutral-600">—</span>}
-                </td>
-              )}
               <td className={`${hasCustomWidths ? 'overflow-hidden' : 'max-w-xs'} px-4 ${tab === 'active' ? 'py-1.5' : 'py-3'} font-medium text-neutral-200`} title={job.file_path}>
                 <div className="flex items-center gap-2 min-w-0">
                   {tab === 'queue' && job.worker_type === 'gpu' && (
