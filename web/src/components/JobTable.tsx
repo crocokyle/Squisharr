@@ -830,14 +830,14 @@ export function JobTable({ tab, mode = 'live', refreshKey = 0, searchQuery = '',
                 </td>
               )}
               <td className={`px-4 ${tab === 'active' ? 'py-1.5 text-xs whitespace-nowrap' : 'py-3'} text-neutral-300`}>
-                {formatBytes(tab === 'complete' ? (job.output_size_bytes ?? job.original_size_bytes) : job.original_size_bytes)}
+                <div className="inline-flex items-center gap-2">
+                  <span>{formatBytes(tab === 'complete' ? (job.output_size_bytes ?? job.original_size_bytes) : job.original_size_bytes)}</span>
+                  {tab === 'active' && isTranscoding ? <ViseCompressionBadge ratio={job.compression_ratio} /> : null}
+                </div>
               </td>
               {tab === 'active' && (
                 <td className="px-4 py-1.5 font-mono text-xs whitespace-nowrap">
-                  <div className="inline-flex items-center gap-2">
-                    {isTranscoding ? <ViseCompressionBadge ratio={job.compression_ratio} /> : null}
-                    <span className="font-semibold text-neutral-100">{rowPct.toFixed(1)}%</span>
-                  </div>
+                  <span className="font-semibold text-neutral-100">{rowPct.toFixed(1)}%</span>
                 </td>
               )}
               {tab === 'success' && (
