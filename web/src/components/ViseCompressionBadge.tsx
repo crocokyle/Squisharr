@@ -1,4 +1,4 @@
-export function ViseCompressionBadge({ ratio }: { ratio?: number }) {
+export function ViseCompressionBadge({ ratio, pill = true }: { ratio?: number; pill?: boolean }) {
   const hasRatio = typeof ratio === 'number' && ratio > 0;
   const shrunk = hasRatio && ratio <= 1;
   const squishedPct = hasRatio ? Math.round((1 - ratio) * 100) : 0;
@@ -17,7 +17,11 @@ export function ViseCompressionBadge({ ratio }: { ratio?: number }) {
 
   return (
     <span
-      className="inline-flex shrink-0 items-center gap-1 rounded bg-black/55 px-1.5 py-0.5 ring-1 ring-white/10"
+      className={
+        pill
+          ? 'inline-flex shrink-0 items-center gap-1 rounded bg-black/55 px-1.5 py-0.5 ring-1 ring-white/10'
+          : 'inline-flex shrink-0 items-center gap-1'
+      }
       title={titleText}
     >
       <svg viewBox="0 0 36 26" className="h-4 w-5 shrink-0" aria-hidden="true">

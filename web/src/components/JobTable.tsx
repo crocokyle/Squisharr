@@ -604,6 +604,16 @@ export function JobTable({ tab, mode = 'live', refreshKey = 0, searchQuery = '',
                 />
               </th>
             )}
+            {tab === 'active' && (
+              <th
+                data-col-key="active:compression"
+                style={colWidths['active:compression'] ? { width: `${colWidths['active:compression']}px` } : undefined}
+                title="Live space squished"
+                className="relative w-[92px] px-3 py-3 text-left whitespace-nowrap"
+              >
+                Squish
+              </th>
+            )}
             {renderSortHeader('file', 'File')}
             {tab === 'queue' && renderSortHeader('library', 'Library')}
             {tab !== 'active' && renderSortHeader('codec', 'Codec')}
@@ -681,7 +691,7 @@ export function JobTable({ tab, mode = 'live', refreshKey = 0, searchQuery = '',
                 const totalFps = ns?.totalFps ?? 0;
                 return (
                   <tr className="border-y border-neutral-800/80 bg-neutral-900/90">
-                    <td colSpan={3} className="px-4 py-1 text-[11px] font-semibold tracking-wide text-neutral-300">
+                    <td colSpan={4} className="px-4 py-1 text-[11px] font-semibold tracking-wide text-neutral-300">
                       <span className="inline-flex items-center gap-2">
                         <span>{getNodeLabel(nodeKey)}</span>
                         {bn === 'gpu' ? (
@@ -720,6 +730,11 @@ export function JobTable({ tab, mode = 'live', refreshKey = 0, searchQuery = '',
                     onChange={() => onToggleSelect(job.id)}
                     className="h-3.5 w-3.5 rounded border-neutral-700 bg-black accent-sky-500"
                   />
+                </td>
+              )}
+              {tab === 'active' && (
+                <td className="px-3 py-1.5 font-mono text-xs whitespace-nowrap">
+                  {isTranscoding ? <ViseCompressionBadge ratio={job.compression_ratio} pill={false} /> : <span className="text-xs text-neutral-600">—</span>}
                 </td>
               )}
               <td className={`${hasCustomWidths ? 'overflow-hidden' : 'max-w-xs'} px-4 ${tab === 'active' ? 'py-1.5' : 'py-3'} font-medium text-neutral-200`} title={job.file_path}>
@@ -830,10 +845,7 @@ export function JobTable({ tab, mode = 'live', refreshKey = 0, searchQuery = '',
                 </td>
               )}
               <td className={`px-4 ${tab === 'active' ? 'py-1.5 text-xs whitespace-nowrap' : 'py-3'} text-neutral-300`}>
-                <div className="inline-flex items-center gap-2">
-                  <span>{formatBytes(tab === 'complete' ? (job.output_size_bytes ?? job.original_size_bytes) : job.original_size_bytes)}</span>
-                  {tab === 'active' && isTranscoding ? <ViseCompressionBadge ratio={job.compression_ratio} /> : null}
-                </div>
+                {formatBytes(tab === 'complete' ? (job.output_size_bytes ?? job.original_size_bytes) : job.original_size_bytes)}
               </td>
               {tab === 'active' && (
                 <td className="px-4 py-1.5 font-mono text-xs whitespace-nowrap">
