@@ -675,10 +675,10 @@ export function JobTable({ tab, mode = 'live', refreshKey = 0, searchQuery = '',
             const workerRowClass =
               tab === 'active'
                 ? effectiveWorkerType === 'gpu'
-                  ? 'border-l-2 border-l-emerald-500 bg-emerald-500/[0.06] hover:bg-emerald-500/[0.12]'
+                  ? 'border-l-2 border-l-emerald-500 bg-emerald-500/[0.015] hover:bg-emerald-500/[0.05]'
                   : effectiveWorkerType === 'cpu'
-                    ? 'border-l-2 border-l-amber-500 bg-amber-500/[0.06] hover:bg-amber-500/[0.12]'
-                    : 'border-l-2 border-l-sky-500 bg-sky-500/[0.06] hover:bg-sky-500/[0.12]'
+                    ? 'border-l-2 border-l-amber-500 bg-amber-500/[0.015] hover:bg-amber-500/[0.05]'
+                    : 'border-l-2 border-l-sky-500 bg-sky-500/[0.015] hover:bg-sky-500/[0.05]'
                 : 'hover:bg-neutral-900/60';
 
             const rowPct = Math.min(100, Math.max(0, job.progress_percent ?? 0));
