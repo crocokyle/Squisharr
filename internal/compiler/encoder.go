@@ -226,3 +226,35 @@ func (CPUProvider) BuildEncodeArgs(task profile.Task, spec profile.TargetProfile
 	}
 	return args
 }
+
+// StripCUDAOutputFormatFallback checks whether FFmpeg failed due to a mid-stream filter graph
+// reconfiguration error while keeping frames on CUDA surfaces (-hwaccel_output_format cuda).
+// When true and no CUDA-only video filters (e.g. scale_cuda, tonemap_cuda) are present, it
+// returns a copy of args without "-hwaccel_output_format cuda" for a safe retry.
+func StripCUDAOutputFormatFallback(args []string, stderrText string) ([]string, bool) {
+	if !strings.Contains(stderrText, "Error reinitializing filters") &&
+		!strings.Contains(stderrText, "Impossible to convert between the formats supported by the filter") {
+		return nil, false
+	}
+	hasOutputFormatCUDA := false
+	for i := 0; i+1 < len(args); i++ {
+		if args[i] == "-hwaccel_output_format" && args[i+1] == "cuda" {
+			hasOutputFormatCUDA = true
+		}
+		if args[i] == "-vf" && (strings.Contains(args[i+1], "_cuda") || strings.Contains(args[i+1], "hwupload")) {
+			return nil, false
+		}
+	}
+	if !hasOutputFormatCUDA {
+		return nil, false
+	}
+	out := make([]string, 0, len(args))
+	for i := 0; i < len(args); i++ {
+		if i+1 < len(args) && args[i] == "-hwaccel_output_format" && args[i+1] == "cuda" {
+			i++
+			continue
+		}
+		out = append(out, args[i])
+	}
+	return out, true
+}

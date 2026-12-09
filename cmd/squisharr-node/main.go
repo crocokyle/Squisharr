@@ -596,77 +596,95 @@ func runRemoteJob(jobCtx, rootCtx context.Context, jobCancel context.CancelFunc,
 	}
 
 	fmt.Fprintf(&logBuf, "[orchestration] command=%s %s\n", ffmpegPath, strings.Join(args, " "))
-	cmd := exec.CommandContext(ctx, ffmpegPath, args...)
 	var stdout, stderr syncBuffer
-	tracker := progress.NewTracker()
-	if netRate > 0 && job.InputSizeBytes > 0 {
-		tracker.SetExtraETA(job.JobID, (float64(job.InputSizeBytes)*0.5)/netRate+2.0)
-	} else {
-		tracker.SetExtraETA(job.JobID, 2.0)
-	}
-	cmd.Stdout = &stdout
-	cmd.Stderr = progress.NewStderrWriter(tracker, job.JobID, job.DurationSec, nil)
-	stderrWriter := io.MultiWriter(&stderr, cmd.Stderr)
-	cmd.Stderr = stderrWriter
-
 	var procSampler metrics.ProcCPUSampler
 	bnTracker := metrics.NewBottleneckTracker()
-	var err error
-	if startErr := cmd.Start(); startErr != nil {
-		err = startErr
-	} else if cmd.Process != nil {
-		procSampler.Sample(cmd.Process.Pid)
-	}
-	progDone := make(chan struct{})
-	go func() {
-		reportTick := func() {
-			info, _ := tracker.Get(job.JobID)
-			bn := ""
-			if cmd.Process != nil {
-				procCPU, inIOWait := procSampler.Sample(cmd.Process.Pid)
-				bn = bnTracker.Update("Transcoding", procCPU, inIOWait, metrics.SampleGPU())
-			}
-			var resp nodegrpc.JobProgressResponse
-			pCtx, pCancel := context.WithTimeout(rootCtx, 5*time.Second)
-			err := conn.Invoke(pCtx, "/"+nodegrpc.ServiceName+"/ReportJobProgress", &nodegrpc.JobProgressRequest{
-				JobID:      job.JobID,
-				NodeID:     nodeID,
-				Percent:    info.Percent,
-				FPS:        info.FPS,
-				Speed:      info.Speed,
-				OutTimeSec:         info.OutTimeSec,
-				ETASec:             info.ETASec,
-				CurrentSizeBytes:   info.CurrentSizeBytes,
-				ProjectedSizeBytes: info.ProjectedSizeBytes,
-				Stage:              "Transcoding",
-				Bottleneck: bn,
-				LogText:    formatLiveLogText(logBuf.String(), stderr.String()),
-			}, &resp)
-			pCancel()
-			if err == nil && resp.Cancelled {
-				log.Printf("Job %s cancelled by server; terminating ffmpeg", job.JobID)
-				jobCancel()
-			}
-		}
-		reportTick()
-		t := time.NewTicker(1 * time.Second)
-		defer t.Stop()
-		for {
-			select {
-			case <-progDone:
-				return
-			case <-ctx.Done():
-				return
-			case <-t.C:
-				reportTick()
-			}
-		}
-	}()
 
-	if err == nil {
-		err = cmd.Wait()
+	runAttempt := func(ffmpegArgs []string) (*exec.Cmd, error) {
+		stdout.mu.Lock()
+		stdout.buf.Reset()
+		stdout.mu.Unlock()
+		stderr.mu.Lock()
+		stderr.buf.Reset()
+		stderr.mu.Unlock()
+
+		c := exec.CommandContext(ctx, ffmpegPath, ffmpegArgs...)
+		tr := progress.NewTracker()
+		if netRate > 0 && job.InputSizeBytes > 0 {
+			tr.SetExtraETA(job.JobID, (float64(job.InputSizeBytes)*0.5)/netRate+2.0)
+		} else {
+			tr.SetExtraETA(job.JobID, 2.0)
+		}
+		c.Stdout = &stdout
+		c.Stderr = io.MultiWriter(&stderr, progress.NewStderrWriter(tr, job.JobID, job.DurationSec, nil))
+
+		startErr := c.Start()
+		if startErr == nil && c.Process != nil {
+			procSampler.Sample(c.Process.Pid)
+		}
+		progDone := make(chan struct{})
+		go func() {
+			reportTick := func() {
+				info, _ := tr.Get(job.JobID)
+				bn := ""
+				if c.Process != nil {
+					procCPU, inIOWait := procSampler.Sample(c.Process.Pid)
+					bn = bnTracker.Update("Transcoding", procCPU, inIOWait, metrics.SampleGPU())
+				}
+				var resp nodegrpc.JobProgressResponse
+				pCtx, pCancel := context.WithTimeout(rootCtx, 5*time.Second)
+				err := conn.Invoke(pCtx, "/"+nodegrpc.ServiceName+"/ReportJobProgress", &nodegrpc.JobProgressRequest{
+					JobID:              job.JobID,
+					NodeID:             nodeID,
+					Percent:            info.Percent,
+					FPS:                info.FPS,
+					Speed:              info.Speed,
+					OutTimeSec:         info.OutTimeSec,
+					ETASec:             info.ETASec,
+					CurrentSizeBytes:   info.CurrentSizeBytes,
+					ProjectedSizeBytes: info.ProjectedSizeBytes,
+					Stage:              "Transcoding",
+					Bottleneck:         bn,
+					LogText:            formatLiveLogText(logBuf.String(), stderr.String()),
+				}, &resp)
+				pCancel()
+				if err == nil && resp.Cancelled {
+					log.Printf("Job %s cancelled by server; terminating ffmpeg", job.JobID)
+					jobCancel()
+				}
+			}
+			reportTick()
+			t := time.NewTicker(1 * time.Second)
+			defer t.Stop()
+			for {
+				select {
+				case <-progDone:
+					return
+				case <-ctx.Done():
+					return
+				case <-t.C:
+					reportTick()
+				}
+			}
+		}()
+
+		waitErr := startErr
+		if waitErr == nil {
+			waitErr = c.Wait()
+		}
+		close(progDone)
+		return c, waitErr
 	}
-	close(progDone)
+
+	cmd, err := runAttempt(args)
+	if err != nil && jobCtx.Err() == nil {
+		if fallbackArgs, ok := compiler.StripCUDAOutputFormatFallback(args, stderr.String()); ok {
+			_ = os.Remove(tempOut)
+			fmt.Fprintf(&logBuf, "\n--- FFMPEG FILTER REINIT FAILURE (RETRYING WITHOUT -hwaccel_output_format cuda) ---\n%s\n", stderr.String())
+			fmt.Fprintf(&logBuf, "[orchestration] fallback_command=%s %s\n", ffmpegPath, strings.Join(fallbackArgs, " "))
+			cmd, err = runAttempt(fallbackArgs)
+		}
+	}
 	fmt.Fprintf(&logBuf, "--- FFMPEG STDOUT ---\n%s\n--- FFMPEG STDERR ---\n%s\n", stdout.String(), stderr.String())
 
 	if jobCtx.Err() != nil && rootCtx.Err() == nil {

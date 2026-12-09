@@ -248,3 +248,24 @@ func TestResolutionScaledCQAndCRF(t *testing.T) {
 		}
 	}
 }
+
+func TestStripCUDAOutputFormatFallback(t *testing.T) {
+	args := []string{"-y", "-hwaccel", "cuda", "-hwaccel_output_format", "cuda", "-i", "in.mkv", "-c:v", "hevc_nvenc", "out.mkv"}
+	stderr := "Impossible to convert between the formats supported by the filter 'Parsed_null_0' and the filter 'auto_scale_0'\n[vf#0:0] Error reinitializing filters!"
+	got, ok := StripCUDAOutputFormatFallback(args, stderr)
+	if !ok {
+		t.Fatal("expected fallback to trigger")
+	}
+	if slices.Contains(got, "-hwaccel_output_format") {
+		t.Fatalf("expected -hwaccel_output_format stripped, got %v", got)
+	}
+	if !slices.Contains(got, "-hwaccel") {
+		t.Fatalf("expected -hwaccel cuda preserved, got %v", got)
+	}
+
+	// Must not strip when scale_cuda is present in -vf.
+	cudaFilterArgs := []string{"-y", "-hwaccel", "cuda", "-hwaccel_output_format", "cuda", "-i", "in.mkv", "-vf", "scale_cuda=-2:1080", "-c:v", "hevc_nvenc", "out.mkv"}
+	if _, ok := StripCUDAOutputFormatFallback(cudaFilterArgs, stderr); ok {
+		t.Fatal("expected fallback skipped when _cuda filter is present")
+	}
+}

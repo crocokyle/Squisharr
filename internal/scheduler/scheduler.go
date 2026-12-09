@@ -1196,11 +1196,8 @@ func (s *Scheduler) executeJob(ctx context.Context, job *db.Job, mf db.MediaFile
 		s.cancelMu.Unlock()
 	}()
 
-	cmd := exec.CommandContext(jobCtx, s.ffmpegPath, compiled.Args...)
 	var stdoutBuf, stderrBuf bytes.Buffer
 	var liveStdout, liveStderr syncBuffer
-	cmd.Stdout = io.MultiWriter(&stdoutBuf, &liveStdout)
-	cmd.Stderr = io.MultiWriter(progress.NewStderrWriter(s.Tracker, job.ID, totalDur, &stderrBuf), &liveStderr)
 
 	buildLiveSnapshot := func() string {
 		var snap strings.Builder
@@ -1224,10 +1221,24 @@ func (s *Scheduler) executeJob(ctx context.Context, job *db.Job, mf db.MediaFile
 			s.Tracker.SetExtraETA(job.ID, 1.5)
 		}
 	}
-	var runErr error
-	if startErr := cmd.Start(); startErr != nil {
-		runErr = startErr
-	} else {
+
+	runAttempt := func(ffmpegArgs []string) (*exec.Cmd, error) {
+		stdoutBuf.Reset()
+		stderrBuf.Reset()
+		liveStdout.mu.Lock()
+		liveStdout.buf.Reset()
+		liveStdout.mu.Unlock()
+		liveStderr.mu.Lock()
+		liveStderr.buf.Reset()
+		liveStderr.mu.Unlock()
+
+		c := exec.CommandContext(jobCtx, s.ffmpegPath, ffmpegArgs...)
+		c.Stdout = io.MultiWriter(&stdoutBuf, &liveStdout)
+		c.Stderr = io.MultiWriter(progress.NewStderrWriter(s.Tracker, job.ID, totalDur, &stderrBuf), &liveStderr)
+
+		if startErr := c.Start(); startErr != nil {
+			return c, startErr
+		}
 		bnDone := make(chan struct{})
 		go func() {
 			t := time.NewTicker(1 * time.Second)
@@ -1243,8 +1254,8 @@ func (s *Scheduler) executeJob(ctx context.Context, job *db.Job, mf db.MediaFile
 				}
 			}
 		}()
-		if s.Tracker != nil && cmd.Process != nil {
-			pid := cmd.Process.Pid
+		if s.Tracker != nil && c.Process != nil {
+			pid := c.Process.Pid
 			go func() {
 				var procSampler metrics.ProcCPUSampler
 				bnTracker := metrics.NewBottleneckTracker()
@@ -1266,8 +1277,20 @@ func (s *Scheduler) executeJob(ctx context.Context, job *db.Job, mf db.MediaFile
 				}
 			}()
 		}
-		runErr = cmd.Wait()
+		wErr := c.Wait()
 		close(bnDone)
+		return c, wErr
+	}
+
+	cmd, runErr := runAttempt(compiled.Args)
+	if runErr != nil && jobCtx.Err() == nil {
+		if fallbackArgs, ok := compiler.StripCUDAOutputFormatFallback(compiled.Args, stderrBuf.String()); ok {
+			_ = os.Remove(compiled.Args[len(compiled.Args)-1])
+			fmt.Fprintf(&logBuf, "\n--- FFMPEG FILTER REINIT FAILURE (RETRYING WITHOUT -hwaccel_output_format cuda) ---\n%s\n", stderrBuf.String())
+			fmt.Fprintf(&logBuf, "[orchestration] fallback_command=%s %s\n", s.ffmpegPath, strings.Join(fallbackArgs, " "))
+			s.setLiveLog(job.ID, logBuf.String())
+			cmd, runErr = runAttempt(fallbackArgs)
+		}
 	}
 	if s.Tracker != nil {
 		defer s.Tracker.Delete(job.ID)
