@@ -749,6 +749,16 @@ func TestAssessAutoLimitsRampUpCapAndBackoff(t *testing.T) {
 	if gotZero.GPU != 0 || gotZero.IO != 0 || gotZero.CPU != 1 {
 		t.Fatalf("expected GPU=0 without NVENC and IO=0 when cap=0, got %+v", gotZero)
 	}
+
+	// Per-job HasCPUBound badge must not pin CPU target at 1 when host CPU has ample headroom.
+	gotCPU := sched.AssessAutoLimits("cpu-headroom", WorkerCounts{CPU: 8}, WorkerCounts{CPU: 1}, NodeHeadroom{CPUPercent: 15, IOWaitPercent: 2}, BottleneckContext{HasCPUBound: true}, false, baseTime)
+	if gotCPU.CPU != 1 {
+		t.Fatalf("expected initial CPU target=1, got %+v", gotCPU)
+	}
+	gotCPU = sched.AssessAutoLimits("cpu-headroom", WorkerCounts{CPU: 8}, WorkerCounts{CPU: 1}, NodeHeadroom{CPUPercent: 15, IOWaitPercent: 2}, BottleneckContext{HasCPUBound: true}, false, baseTime.Add(autoScaleUpCooldown+time.Second))
+	if gotCPU.CPU != 2 {
+		t.Fatalf("expected CPU target to scale up to 2 at 15%% host CPU despite HasCPUBound badge, got %+v", gotCPU)
+	}
 }
 
 func TestClaimRemoteJobRespectsAutoLimitsAndStaticMode(t *testing.T) {

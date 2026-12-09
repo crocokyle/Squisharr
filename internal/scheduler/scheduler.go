@@ -610,7 +610,7 @@ func (s *Scheduler) AssessAutoLimits(
 	cpuEMA := updateBurnEMA(poolIdxCPU, active.CPU, hr.CPUBurnRate)
 	ioEMA := updateBurnEMA(poolIdxIO, active.IO, hr.IOBurnRate)
 
-	ioStressed := hr.IOWaitPercent >= 25 || bn.HasIOBound
+	ioStressed := hr.IOWaitPercent >= 25
 
 	adjustPool := func(cur, capVal, activeVal int, curEMA float64, stressed, canGrow bool, idx int) int {
 		if capVal <= 0 {
@@ -657,11 +657,11 @@ func (s *Scheduler) AssessAutoLimits(
 		return cur
 	}
 
-	gpuStressed := hr.EncoderPercent >= 85 || hr.GPUPercent >= 90 || hr.DecoderPercent >= 85 || bn.HasGPUBound || ioStressed
-	gpuCanGrow := hr.EncoderPercent < 80 && hr.GPUPercent < 85 && hr.DecoderPercent < 80 && hr.CPUPercent < 85 && hr.IOWaitPercent < 20 && !bn.HasCPUBound
+	gpuStressed := hr.EncoderPercent >= 85 || hr.GPUPercent >= 90 || hr.DecoderPercent >= 85 || ioStressed
+	gpuCanGrow := hr.EncoderPercent < 80 && hr.GPUPercent < 85 && hr.DecoderPercent < 80 && hr.CPUPercent < 85 && hr.IOWaitPercent < 20
 	st.target.GPU = adjustPool(st.target.GPU, cap.GPU, active.GPU, gpuEMA, gpuStressed, gpuCanGrow, poolIdxGPU)
 
-	cpuStressed := hr.CPUPercent >= 85 || bn.HasCPUBound || ioStressed || cpuHurtsGPU
+	cpuStressed := hr.CPUPercent >= 85 || ioStressed || cpuHurtsGPU
 	cpuCanGrow := hr.CPUPercent < 80 && hr.IOWaitPercent < 20 && !cpuHurtsGPU
 	st.target.CPU = adjustPool(st.target.CPU, cap.CPU, active.CPU, cpuEMA, cpuStressed, cpuCanGrow, poolIdxCPU)
 
