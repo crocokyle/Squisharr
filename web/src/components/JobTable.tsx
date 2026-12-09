@@ -885,7 +885,7 @@ export function JobTable({ tab, mode = 'live', refreshKey = 0, searchQuery = '',
                 const hasSizes = Boolean(job.output_size_bytes && job.original_size_bytes > 0);
                 const r = hasSizes ? job.output_size_bytes! / job.original_size_bytes : 1;
                 return (
-                  <td className="px-4 py-3 font-mono text-xs whitespace-nowrap">
+                  <td className="px-4 py-3 font-mono whitespace-nowrap">
                     {hasSizes ? <ViseCompressionBadge ratio={r} pill={false} /> : <span className="text-neutral-500">—</span>}
                   </td>
                 );
