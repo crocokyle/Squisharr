@@ -530,11 +530,9 @@ export function JobTabsCard({
               </button>
             </>
           )}
-          {subTab === 'success' && (
+          {subTab === 'success' && mode === 'test' && (
             <span className="text-xs text-neutral-500">
-              {mode === 'test'
-                ? 'Written to custom test output directory (originals untouched)'
-                : 'Replaced in-place automatically (no staging area)'}
+              Written to custom test output directory (originals untouched)
             </span>
           )}
           {subTab === 'complete' && (
