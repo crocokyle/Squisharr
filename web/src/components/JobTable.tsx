@@ -1,6 +1,7 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import { RotateCcw, EyeOff, History, XCircle, Cpu, Zap, HardDrive, Trash2, ArrowUp, ArrowDown, ArrowUpDown, ArrowUpToLine, HelpCircle } from 'lucide-react';
 import { api, EnrichedJob, formatBytes, formatDurationSec } from '../api';
+import { ViseCompressionBadge } from './ViseCompressionBadge';
 
 interface TableProps {
   tab: 'queue' | 'active' | 'success' | 'failures' | 'complete';
@@ -610,10 +611,10 @@ export function JobTable({ tab, mode = 'live', refreshKey = 0, searchQuery = '',
             {renderSortHeader('tasks', 'Tasks')}
             {tab === 'active' && renderSortHeader('status', 'Status', '', statusHelpButton)}
             {tab === 'active' && renderSortHeader('fps', 'FPS')}
-            {tab === 'active' && renderSortHeader('progress', 'Progress')}
             {tab === 'active' && renderSortHeader('eta', 'ETA')}
             {tab === 'failures' && renderSortHeader('status', 'Status', '', statusHelpButton)}
             {renderSortHeader(tab === 'complete' ? 'output' : 'original', tab === 'success' ? 'Original' : 'Size')}
+            {tab === 'active' && renderSortHeader('progress', 'Progress')}
             {tab === 'success' && renderSortHeader('output', 'After')}
             {tab === 'success' && renderSortHeader('ratio', 'Ratio')}
             {(tab === 'success' || tab === 'failures' || tab === 'complete') && renderSortHeader('time', 'Time')}
@@ -652,12 +653,25 @@ export function JobTable({ tab, mode = 'live', refreshKey = 0, searchQuery = '',
                     : 'border-l-2 border-l-sky-500 bg-sky-500/[0.06] hover:bg-sky-500/[0.12]'
                 : 'hover:bg-neutral-900/60';
 
-            const progressBarClass =
+            const rowPct = Math.min(100, Math.max(0, job.progress_percent ?? 0));
+            const rowFillRgba =
               effectiveWorkerType === 'gpu'
-                ? 'bg-emerald-500'
+                ? 'rgba(16, 185, 129, 0.16)'
                 : effectiveWorkerType === 'cpu'
-                  ? 'bg-amber-500'
-                  : 'bg-sky-500';
+                  ? 'rgba(245, 158, 11, 0.16)'
+                  : 'rgba(14, 165, 233, 0.16)';
+            const activeRowStyle =
+              tab === 'active'
+                ? {
+                    backgroundImage: `linear-gradient(to right, ${rowFillRgba} ${rowPct}%, transparent ${rowPct}%)`,
+                  }
+                : undefined;
+            const isTranscoding =
+              tab === 'active' &&
+              (stLower === '' ||
+                stLower.includes('transcod') ||
+                stLower.includes('encoding') ||
+                (typeof job.compression_ratio === 'number' && job.compression_ratio > 0));
 
             return (
             <Fragment key={job.id}>
@@ -694,6 +708,7 @@ export function JobTable({ tab, mode = 'live', refreshKey = 0, searchQuery = '',
               })()}
               <tr
                 onClick={() => onOpenHistory(job.file_id, job.file_path)}
+                style={activeRowStyle}
                 className={`cursor-pointer transition-colors ${workerRowClass}`}
               >
               {tab === 'queue' && onToggleSelect && (
@@ -805,19 +820,6 @@ export function JobTable({ tab, mode = 'live', refreshKey = 0, searchQuery = '',
                 </td>
               )}
               {tab === 'active' && (
-                <td className="min-w-[160px] px-4 py-1.5">
-                  <div className="relative h-5 w-full overflow-hidden rounded-full bg-neutral-800">
-                    <div
-                      className={`h-full rounded-full transition-all duration-300 ${progressBarClass}`}
-                      style={{ width: `${Math.min(100, Math.max(0, job.progress_percent ?? 0))}%` }}
-                    />
-                    <span className="absolute inset-0 flex items-center justify-center font-mono text-[11px] font-semibold text-white drop-shadow">
-                      {(job.progress_percent ?? 0).toFixed(1)}%
-                    </span>
-                  </div>
-                </td>
-              )}
-              {tab === 'active' && (
                 <td className="px-4 py-1.5 font-mono text-xs text-neutral-300 whitespace-nowrap">
                   {job.eta_sec && job.eta_sec > 0 ? formatDurationSec(job.eta_sec) : '—'}
                 </td>
@@ -829,19 +831,15 @@ export function JobTable({ tab, mode = 'live', refreshKey = 0, searchQuery = '',
               )}
               <td className={`px-4 ${tab === 'active' ? 'py-1.5 text-xs whitespace-nowrap' : 'py-3'} text-neutral-300`}>
                 {formatBytes(tab === 'complete' ? (job.output_size_bytes ?? job.original_size_bytes) : job.original_size_bytes)}
-                {tab === 'active' && job.compression_ratio && job.compression_ratio > 0 && (
-                  <span
-                    title={`Projected output ~${formatBytes(job.projected_size_bytes ?? 0)} vs ${formatBytes(job.original_size_bytes)}`}
-                    className={`ml-1.5 rounded px-1 py-0.5 font-mono text-[10px] ${
-                      job.compression_ratio <= 1
-                        ? 'bg-emerald-500/15 text-emerald-300'
-                        : 'bg-amber-500/15 text-amber-300'
-                    }`}
-                  >
-                    ~{(job.compression_ratio * 100).toFixed(0)}%
-                  </span>
-                )}
               </td>
+              {tab === 'active' && (
+                <td className="px-4 py-1.5 font-mono text-xs whitespace-nowrap">
+                  <div className="inline-flex items-center gap-2">
+                    {isTranscoding ? <ViseCompressionBadge ratio={job.compression_ratio} /> : null}
+                    <span className="font-semibold text-neutral-100">{rowPct.toFixed(1)}%</span>
+                  </div>
+                </td>
+              )}
               {tab === 'success' && (
                 <td className={`px-4 py-3 ${
                   job.output_size_bytes && job.output_size_bytes > job.original_size_bytes
