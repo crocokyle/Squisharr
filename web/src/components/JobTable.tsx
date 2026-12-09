@@ -720,27 +720,26 @@ export function JobTable({ tab, mode = 'live', refreshKey = 0, searchQuery = '',
                   <tr className="border-y border-neutral-800/80 bg-neutral-900/90">
                     <td className="bg-black" />
                     <td colSpan={3} className="px-3 py-1 text-[11px] font-semibold tracking-wide text-neutral-300">
-                      <span className="inline-flex items-center gap-2">
-                        <span>{getNodeLabel(nodeKey)}</span>
-                        {bn === 'gpu' ? (
-                          <span title="GPU / Encoder bottleneck" aria-label="GPU bottleneck" className="inline-flex items-center gap-1 rounded border border-emerald-500/30 bg-emerald-500/10 px-1.5 py-0.5 text-[10px] font-medium text-emerald-300">
-                            <Zap className="h-3 w-3" /> GPU Bottleneck
-                          </span>
-                        ) : bn === 'cpu' ? (
-                          <span title="CPU bottleneck" aria-label="CPU bottleneck" className="inline-flex items-center gap-1 rounded border border-amber-500/30 bg-amber-500/10 px-1.5 py-0.5 text-[10px] font-medium text-amber-300">
-                            <Cpu className="h-3 w-3" /> CPU Bottleneck
-                          </span>
-                        ) : bn === 'io' ? (
-                          <span title="I/O bottleneck" aria-label="I/O bottleneck" className="inline-flex items-center gap-1 rounded border border-sky-500/30 bg-sky-500/10 px-1.5 py-0.5 text-[10px] font-medium text-sky-300">
-                            <HardDrive className="h-3 w-3" /> I/O Bottleneck
-                          </span>
-                        ) : null}
-                      </span>
+                      <span>{getNodeLabel(nodeKey)}</span>
                     </td>
                     <td className="px-2.5 py-1 font-mono text-[11px] font-semibold text-neutral-200 whitespace-nowrap">
                       {totalFps > 0 ? Math.round(totalFps) : '—'}
                     </td>
-                    <td colSpan={4} />
+                    <td colSpan={4} className="px-4 py-1 text-right whitespace-nowrap">
+                      {bn === 'gpu' ? (
+                        <span title="GPU / Encoder bottleneck" aria-label="GPU bottleneck" className="inline-flex items-center gap-1 rounded border border-emerald-500/30 bg-emerald-500/10 px-1.5 py-0.5 text-[10px] font-medium text-emerald-300">
+                          <Zap className="h-3 w-3" /> GPU Bottleneck
+                        </span>
+                      ) : bn === 'cpu' ? (
+                        <span title="CPU bottleneck" aria-label="CPU bottleneck" className="inline-flex items-center gap-1 rounded border border-amber-500/30 bg-amber-500/10 px-1.5 py-0.5 text-[10px] font-medium text-amber-300">
+                          <Cpu className="h-3 w-3" /> CPU Bottleneck
+                        </span>
+                      ) : bn === 'io' ? (
+                        <span title="I/O bottleneck" aria-label="I/O bottleneck" className="inline-flex items-center gap-1 rounded border border-sky-500/30 bg-sky-500/10 px-1.5 py-0.5 text-[10px] font-medium text-sky-300">
+                          <HardDrive className="h-3 w-3" /> I/O Bottleneck
+                        </span>
+                      ) : null}
+                    </td>
                   </tr>
                 );
               })()}
