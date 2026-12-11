@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -143,12 +144,166 @@ func CaptureFrameJPEG(ctx context.Context, ffmpegPath, inputPath string, tsSec f
 	return nil
 }
 
-// CaptureComparisonPair picks a peak-bitrate timestamp and captures before/after JPEGs.
+const (
+	sampleWidth  = 160
+	sampleHeight = 90
+	sampleBytes  = sampleWidth * sampleHeight * 3
+)
+
+// probeDurationSeconds returns the container duration of a local media file.
+func probeDurationSeconds(ctx context.Context, ffprobePath, path string) float64 {
+	if ffprobePath == "" {
+		ffprobePath = "ffprobe"
+	}
+	pCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(pCtx, ffprobePath,
+		"-v", "error",
+		"-show_entries", "format=duration",
+		"-of", "csv=p=0",
+		path,
+	)
+	var out bytes.Buffer
+	cmd.Stdout = &out
+	if err := cmd.Run(); err != nil {
+		return 0
+	}
+	v, err := strconv.ParseFloat(strings.TrimSpace(out.String()), 64)
+	if err != nil || v <= 0 {
+		return 0
+	}
+	return v
+}
+
+// scoreRGB24Frame scores a decoded 160x90 RGB24 frame for visual interest:
+// spatial edge detail + luminance contrast + color richness, while strongly
+// penalizing mostly-dark or blown-out frames.
+func scoreRGB24Frame(rgb []byte, w, h int) float64 {
+	n := w * h
+	if n <= 0 || len(rgb) < n*3 {
+		return -1
+	}
+	lum := make([]float64, n)
+	var sumL, sumChroma float64
+	for i := 0; i < n; i++ {
+		r := float64(rgb[i*3])
+		g := float64(rgb[i*3+1])
+		b := float64(rgb[i*3+2])
+		l := 0.299*r + 0.587*g + 0.114*b
+		lum[i] = l
+		sumL += l
+		maxC := math.Max(r, math.Max(g, b))
+		minC := math.Min(r, math.Min(g, b))
+		sumChroma += maxC - minC
+	}
+	meanL := sumL / float64(n)
+	meanChroma := sumChroma / float64(n)
+
+	var sumSq float64
+	for i := 0; i < n; i++ {
+		d := lum[i] - meanL
+		sumSq += d * d
+	}
+	stdL := math.Sqrt(sumSq / float64(n))
+
+	var edgeSum float64
+	edgeCount := 0
+	for y := 0; y < h-1; y++ {
+		row := y * w
+		for x := 0; x < w-1; x++ {
+			idx := row + x
+			edgeSum += math.Abs(lum[idx+1]-lum[idx]) + math.Abs(lum[idx+w]-lum[idx])
+			edgeCount++
+		}
+	}
+	meanEdge := 0.0
+	if edgeCount > 0 {
+		meanEdge = edgeSum / float64(edgeCount)
+	}
+
+	brightWeight := 1.0
+	switch {
+	case meanL < 22:
+		brightWeight = 0.05
+	case meanL < 50:
+		brightWeight = 0.2 + 0.8*((meanL-22)/28.0)
+	case meanL > 225:
+		brightWeight = math.Max(0.2, 1.0-0.8*((meanL-225)/30.0))
+	}
+
+	return brightWeight * (meanEdge*1.5 + stdL + meanChroma*0.6)
+}
+
+// FindBestPreviewTimestamp samples 7 timestamps across the video body, decodes a tiny
+// 160x90 RGB24 thumbnail at each via fast keyframe seek, and picks the most visually
+// interesting frame (high detail, contrast, and color without being dark/flat).
+func FindBestPreviewTimestamp(ctx context.Context, ffmpegPath, ffprobePath, samplePath string, durationSec float64) float64 {
+	if durationSec <= 0 {
+		durationSec = probeDurationSeconds(ctx, ffprobePath, samplePath)
+	}
+	if durationSec <= 4 {
+		if durationSec > 1 {
+			return durationSec / 2
+		}
+		return 0
+	}
+	if ffmpegPath == "" {
+		ffmpegPath = "ffmpeg"
+	}
+
+	fractions := []float64{0.18, 0.28, 0.38, 0.48, 0.58, 0.68, 0.78}
+	bestTS := durationSec * 0.38
+	bestScore := -1.0
+
+	for _, frac := range fractions {
+		if ctx.Err() != nil {
+			break
+		}
+		ts := durationSec * frac
+		if ts+1 > durationSec {
+			ts = durationSec - 1
+		}
+		if ts < 0 {
+			ts = 0
+		}
+		sCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+		cmd := exec.CommandContext(sCtx, ffmpegPath,
+			"-v", "error",
+			"-ss", fmt.Sprintf("%.3f", ts),
+			"-i", samplePath,
+			"-frames:v", "1",
+			"-vf", fmt.Sprintf("scale=%d:%d", sampleWidth, sampleHeight),
+			"-f", "rawvideo",
+			"-pix_fmt", "rgb24",
+			"pipe:1",
+		)
+		var out bytes.Buffer
+		cmd.Stdout = &out
+		err := cmd.Run()
+		cancel()
+		if err != nil || out.Len() < sampleBytes {
+			continue
+		}
+		score := scoreRGB24Frame(out.Bytes(), sampleWidth, sampleHeight)
+		if score > bestScore {
+			bestScore = score
+			bestTS = ts
+		}
+	}
+
+	if bestScore < 0 {
+		return FindPeakBitrateTimestamp(ctx, ffprobePath, samplePath, durationSec)
+	}
+	return bestTS
+}
+
+// CaptureComparisonPair picks the most visually interesting timestamp from the local
+// output file and captures matching before/after JPEGs.
 func CaptureComparisonPair(ctx context.Context, ffmpegPath, ffprobePath, inputPath, outputPath string, durationSec float64, beforePath, afterPath string) (float64, error) {
-	capCtx, cancel := context.WithTimeout(ctx, 25*time.Second)
+	capCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 
-	ts := FindPeakBitrateTimestamp(capCtx, ffprobePath, inputPath, durationSec)
+	ts := FindBestPreviewTimestamp(capCtx, ffmpegPath, ffprobePath, outputPath, durationSec)
 	if err := CaptureFrameJPEG(capCtx, ffmpegPath, inputPath, ts, beforePath); err != nil {
 		return 0, err
 	}
