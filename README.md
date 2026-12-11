@@ -17,8 +17,11 @@ Declarative media transcoder with GPU/CPU/I/O worker pools, distributed remote `
 - **WinDirStat-Style Storage Map**: Open **Storage Map** on any library in Settings to inspect folder/file sizes and video codecs with an interactive treemap.
 - **Smart Test Mode**: Automatically picks one file per unique media signature and transcodes into an isolated output folder so you can verify your profile before running on your live library.
 - **Before / After Frame Quality Comparison**: For every video transcode, Squisharr automatically samples the peak-bitrate frame from the source and output so you can interactively inspect visual quality in the File Job History drawer.
+- **Node Scheduling**: Configure a 7×24 active-hours grid per node with **Active**, **Off** (graceful drain), and **Custom Worker Limits** modes so nodes only process during the hours you choose.
 
 ![Squisharr Before/After Frame Quality Comparison](docs/before-after.gif)
+
+![Squisharr Node Scheduling](docs/node-scheduling.gif)
 
 ![Squisharr Library Storage Map](docs/storage-map.png)
 
