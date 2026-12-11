@@ -119,7 +119,7 @@ export function BeforeAfterSlider({ jobId, timestampSec }: Props) {
         <span className="pointer-events-none absolute top-2 left-2 rounded bg-black/75 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-neutral-200 backdrop-blur-xs">
           Before
         </span>
-        <span className="pointer-events-none absolute top-2 right-2 rounded bg-emerald-950/80 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-emerald-300 backdrop-blur-xs">
+        <span className="pointer-events-none absolute top-2 right-2 rounded bg-black/75 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-neutral-200 backdrop-blur-xs">
           After
         </span>
       </div>
