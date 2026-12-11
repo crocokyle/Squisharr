@@ -23,6 +23,7 @@ import (
 	"github.com/crocokyle/Squisharr/internal/logs"
 	"github.com/crocokyle/Squisharr/internal/metrics"
 	"github.com/crocokyle/Squisharr/internal/nodegrpc"
+	"github.com/crocokyle/Squisharr/internal/preview"
 	"github.com/crocokyle/Squisharr/internal/progress"
 	"github.com/crocokyle/Squisharr/internal/version"
 	"google.golang.org/grpc"
@@ -559,7 +560,7 @@ func runRemoteJob(jobCtx, rootCtx context.Context, jobCancel context.CancelFunc,
 				}, &r)
 			})
 			if dlErr != nil {
-				reportCompletion(ctx, conn, nodeID, job.JobID, -1, fmt.Sprintf("gRPC download failed: %v", dlErr), logBuf.String(), time.Since(start))
+				reportCompletion(ctx, conn, nodeID, job.JobID, -1, fmt.Sprintf("gRPC download failed: %v", dlErr), logBuf.String(), time.Since(start), nil)
 				return
 			}
 			inputPath = stagedInput
@@ -685,7 +686,7 @@ func runRemoteJob(jobCtx, rootCtx context.Context, jobCancel context.CancelFunc,
 
 	if jobCtx.Err() != nil && rootCtx.Err() == nil {
 		log.Printf("Job %s cancelled by user", job.JobID)
-		reportCompletion(rootCtx, conn, nodeID, job.JobID, -1, "cancelled by user", logBuf.String(), time.Since(start))
+		reportCompletion(rootCtx, conn, nodeID, job.JobID, -1, "cancelled by user", logBuf.String(), time.Since(start), nil)
 		return
 	}
 	if err != nil {
@@ -694,12 +695,28 @@ func runRemoteJob(jobCtx, rootCtx context.Context, jobCancel context.CancelFunc,
 			exitCode = cmd.ProcessState.ExitCode()
 		}
 		log.Printf("Job %s failed (exit=%d): %v", job.JobID, exitCode, err)
-		reportCompletion(ctx, conn, nodeID, job.JobID, exitCode, fmt.Sprintf("ffmpeg failed: %v", err), logBuf.String(), time.Since(start))
+		reportCompletion(ctx, conn, nodeID, job.JobID, exitCode, fmt.Sprintf("ffmpeg failed: %v", err), logBuf.String(), time.Since(start), nil)
 		return
 	}
 
 	if onTranscodeDone != nil {
 		onTranscodeDone()
+	}
+
+	var prevCap *previewCapture
+	if job.HasVideoTranscode {
+		bp := filepath.Join(cacheDir, job.JobID+".before.jpg")
+		ap := filepath.Join(cacheDir, job.JobID+".after.jpg")
+		ts, prevErr := preview.CaptureComparisonPair(ctx, ffmpegPath, deriveFFprobePath(ffmpegPath), inputPath, tempOut, job.DurationSec, bp, ap)
+		if prevErr != nil {
+			log.Printf("Job %s preview capture warning: %v", job.JobID, prevErr)
+		} else if bData, err1 := os.ReadFile(bp); err1 == nil {
+			if aData, err2 := os.ReadFile(ap); err2 == nil {
+				prevCap = &previewCapture{before: bData, after: aData, ts: ts}
+			}
+		}
+		_ = os.Remove(bp)
+		_ = os.Remove(ap)
 	}
 
 	var upProgResp nodegrpc.JobProgressResponse
@@ -741,11 +758,11 @@ func runRemoteJob(jobCtx, rootCtx context.Context, jobCancel context.CancelFunc,
 	}
 	if upErr != nil {
 		log.Printf("Job %s upload failed: %v", job.JobID, upErr)
-		reportCompletion(ctx, conn, nodeID, job.JobID, -1, fmt.Sprintf("upload failed: %v", upErr), logBuf.String(), time.Since(start))
+		reportCompletion(ctx, conn, nodeID, job.JobID, -1, fmt.Sprintf("upload failed: %v", upErr), logBuf.String(), time.Since(start), nil)
 		return
 	}
 	log.Printf("Completed job %s in %s", job.JobID, time.Since(start).Round(time.Millisecond))
-	reportCompletion(ctx, conn, nodeID, job.JobID, 0, "", logBuf.String(), time.Since(start))
+	reportCompletion(ctx, conn, nodeID, job.JobID, 0, "", logBuf.String(), time.Since(start), prevCap)
 }
 
 func purgeNodeCacheDir(cacheDir string) int {
@@ -786,17 +803,39 @@ func formatLiveLogText(orchLog, stderrLog string) string {
 	return orchLog + "\n--- FFMPEG STDERR (LIVE) ---\n" + collapsedErr
 }
 
-func reportCompletion(ctx context.Context, conn *grpc.ClientConn, nodeID, jobID string, exitCode int, errSummary, logText string, dur time.Duration) {
+type previewCapture struct {
+	before []byte
+	after  []byte
+	ts     float64
+}
+
+func deriveFFprobePath(ffmpegPath string) string {
+	dir := filepath.Dir(ffmpegPath)
+	ext := filepath.Ext(filepath.Base(ffmpegPath))
+	candidate := filepath.Join(dir, "ffprobe"+ext)
+	if _, err := os.Stat(candidate); err == nil {
+		return candidate
+	}
+	return "ffprobe"
+}
+
+func reportCompletion(ctx context.Context, conn *grpc.ClientConn, nodeID, jobID string, exitCode int, errSummary, logText string, dur time.Duration, prevCap *previewCapture) {
 	collapsedLog := logs.CollapseProgress(logText, 20)
-	var resp nodegrpc.CompleteJobResponse
-	if err := conn.Invoke(ctx, "/"+nodegrpc.ServiceName+"/CompleteJob", &nodegrpc.CompleteJobRequest{
+	req := &nodegrpc.CompleteJobRequest{
 		JobID:        jobID,
 		NodeID:       nodeID,
 		ExitCode:     exitCode,
 		ErrorSummary: errSummary,
 		LogText:      collapsedLog,
 		DurationMS:   dur.Milliseconds(),
-	}, &resp); err != nil {
+	}
+	if prevCap != nil {
+		req.BeforePreviewJPEG = prevCap.before
+		req.AfterPreviewJPEG = prevCap.after
+		req.PreviewTimestampSec = prevCap.ts
+	}
+	var resp nodegrpc.CompleteJobResponse
+	if err := conn.Invoke(ctx, "/"+nodegrpc.ServiceName+"/CompleteJob", req, &resp); err != nil {
 		log.Printf("CompleteJob %s warning: %v", jobID, err)
 	}
 }

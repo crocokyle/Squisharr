@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/crocokyle/Squisharr/internal/db"
+	"github.com/crocokyle/Squisharr/internal/preview"
 	"github.com/google/uuid"
 )
 
@@ -239,7 +240,48 @@ func (s *Server) handleFileHistory(w http.ResponseWriter, r *http.Request) {
 	if jobs == nil {
 		jobs = []db.Job{}
 	}
+	for i := range jobs {
+		if jobs[i].Status != db.JobStatusSuccess {
+			continue
+		}
+		beforePath, afterPath := preview.PreviewPaths(s.cfg.ConfigDir, jobs[i].ID)
+		if _, err1 := os.Stat(beforePath); err1 == nil {
+			if _, err2 := os.Stat(afterPath); err2 == nil {
+				jobs[i].HasPreview = true
+				if ts, tsErr := s.store.GetJobPreviewTimestamp(jobs[i].ID); tsErr == nil && ts > 0 {
+					jobs[i].PreviewTSSec = ts
+				}
+			}
+		}
+	}
 	writeJSON(w, http.StatusOK, jobs)
+}
+
+func (s *Server) handleGetJobPreview(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimSpace(r.PathValue("id"))
+	kind := strings.TrimSpace(r.PathValue("kind"))
+	if id == "" || strings.Contains(id, "/") || strings.Contains(id, `\`) || strings.Contains(id, "..") {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid job id"})
+		return
+	}
+	beforePath, afterPath := preview.PreviewPaths(s.cfg.ConfigDir, id)
+	var target string
+	switch kind {
+	case "before":
+		target = beforePath
+	case "after":
+		target = afterPath
+	default:
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "preview kind must be before or after"})
+		return
+	}
+	if _, err := os.Stat(target); err != nil {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "preview not found"})
+		return
+	}
+	w.Header().Set("Content-Type", "image/jpeg")
+	w.Header().Set("Cache-Control", "public, max-age=86400")
+	http.ServeFile(w, r, target)
 }
 
 func (s *Server) handleGetLoggingSettings(w http.ResponseWriter, _ *http.Request) {

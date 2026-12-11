@@ -1687,3 +1687,58 @@ func TestSetNodeScheduleEndpoint(t *testing.T) {
 		t.Fatalf("expected local node schedule_state=scheduled_off, got %+v", nodes)
 	}
 }
+
+func TestJobPreviewEndpointsAndFileHistory(t *testing.T) {
+	t.Setenv("SQUISHARR_DISABLE_UPDATE_CHECK", "1")
+	cfg := config.Config{ConfigDir: t.TempDir(), CacheDir: t.TempDir()}
+	store, err := db.Open(filepath.Join(cfg.ConfigDir, "test.db"))
+	if err != nil {
+		t.Fatalf("db.Open: %v", err)
+	}
+	defer store.Close()
+
+	prof, _ := store.CreateProfile("Balanced", `{"container":{"mode":"any_of","target":"mkv"},"video":{"mode":"any_of","codecs":["hevc"],"quality_preset":"balanced"}}`)
+	lib, _ := store.CreateLibrary("Movies", []string{t.TempDir()}, prof.ID, true, false)
+	mf := &db.MediaFile{LibraryID: lib.ID, Path: "/movies/a.mkv", SizeBytes: 1000, MtimeNS: 1, Status: db.FileStatusSuccess}
+	_ = store.UpsertMediaFile(mf)
+	now := time.Now().UTC()
+	_ = store.CreateJob(&db.Job{
+		ID: "prev-job-1", FileID: mf.ID, LibraryID: lib.ID, WorkerType: db.WorkerGPU,
+		ProfileVersion: 1, TaskDiffJSON: `[{"type":"video_transcode"}]`, Status: db.JobStatusSuccess,
+		OriginalSizeBytes: 1000, QueuedAt: now, FinishedAt: &now,
+	})
+	_ = store.SetJobPreviewTimestamp("prev-job-1", 42.5)
+
+	prevDir := filepath.Join(cfg.ConfigDir, "previews")
+	_ = os.MkdirAll(prevDir, 0o755)
+	_ = os.WriteFile(filepath.Join(prevDir, "prev-job-1_before.jpg"), []byte("jpeg-before"), 0o644)
+	_ = os.WriteFile(filepath.Join(prevDir, "prev-job-1_after.jpg"), []byte("jpeg-after"), 0o644)
+
+	logStore, _ := logs.NewStore(t.TempDir())
+	sched := scheduler.New(store, logStore, cfg, compiler.CPUProvider{}, "ffmpeg", "ffprobe")
+	srv := New(cfg, store, logStore, sched, compiler.CPUProvider{})
+
+	histRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(histRec, httptest.NewRequest(http.MethodGet, fmt.Sprintf("/api/files/%d/history", mf.ID), nil))
+	if histRec.Code != http.StatusOK {
+		t.Fatalf("GET /api/files/%d/history failed: %d", mf.ID, histRec.Code)
+	}
+	var hist []db.Job
+	if err := json.Unmarshal(histRec.Body.Bytes(), &hist); err != nil {
+		t.Fatalf("decode history: %v", err)
+	}
+	if len(hist) != 1 || !hist[0].HasPreview || hist[0].PreviewTSSec != 42.5 {
+		t.Fatalf("expected has_preview=true and preview_ts_sec=42.5, got %+v", hist)
+	}
+
+	bRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(bRec, httptest.NewRequest(http.MethodGet, "/api/jobs/prev-job-1/preview/before", nil))
+	if bRec.Code != http.StatusOK || bRec.Body.String() != "jpeg-before" {
+		t.Fatalf("GET preview/before failed: code=%d body=%q", bRec.Code, bRec.Body.String())
+	}
+	aRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(aRec, httptest.NewRequest(http.MethodGet, "/api/jobs/prev-job-1/preview/after", nil))
+	if aRec.Code != http.StatusOK || aRec.Body.String() != "jpeg-after" {
+		t.Fatalf("GET preview/after failed: code=%d body=%q", aRec.Code, aRec.Body.String())
+	}
+}

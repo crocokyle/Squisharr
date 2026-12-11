@@ -97,6 +97,8 @@ type Job struct {
 	VerificationJSON  string     `json:"verification_json,omitempty"`
 	LogPath           string     `json:"log_path,omitempty"`
 	LogSizeBytes      int64      `json:"log_size_bytes"`
+	HasPreview        bool       `json:"has_preview,omitempty"`
+	PreviewTSSec      float64    `json:"preview_ts_sec,omitempty"`
 	QueuedAt          time.Time  `json:"queued_at"`
 	StartedAt         *time.Time `json:"started_at,omitempty"`
 	FinishedAt        *time.Time `json:"finished_at,omitempty"`

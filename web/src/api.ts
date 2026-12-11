@@ -34,6 +34,8 @@ export interface Job {
   started_at?: string;
   finished_at?: string;
   duration_ms: number;
+  has_preview?: boolean;
+  preview_ts_sec?: number;
 }
 
 export interface EnrichedJob extends Job {

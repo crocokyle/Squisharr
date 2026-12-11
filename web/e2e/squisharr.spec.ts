@@ -1450,4 +1450,108 @@ test.describe('Squisharr Web UI', () => {
 
     expect(errors).toEqual([]);
   });
+
+  test('HistoryDrawer renders Before/After frame comparison slider only for video jobs with previews', async ({ page }) => {
+    const errors = trackErrors(page);
+    // Minimal 1x1 transparent PNG so <img> loads cleanly without error events
+    const tinyPng = Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=',
+      'base64',
+    );
+
+    await page.route('**/api/jobs/success', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify([
+          {
+            id: 'job-video-ok',
+            file_id: 501,
+            library_id: 1,
+            library_name: 'Movies',
+            node_id: 'local',
+            worker_type: 'gpu',
+            profile_version: 1,
+            task_diff_json: '[{"kind":"video_transcode"}]',
+            ffmpeg_command: 'ffmpeg -i in.mkv out.mkv',
+            status: 'success',
+            exit_code: 0,
+            original_size_bytes: 2000000000,
+            output_size_bytes: 900000000,
+            queued_at: new Date().toISOString(),
+            finished_at: new Date().toISOString(),
+            duration_ms: 120000,
+            file_path: '/media/Movies/PreviewMovie.mkv',
+            video_codec: 'hevc',
+            resolution: '1920x1080',
+          },
+        ]),
+      });
+    });
+
+    await page.route('**/api/files/501/history*', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify([
+          {
+            id: 'job-video-ok',
+            file_id: 501,
+            library_id: 1,
+            node_id: 'local',
+            worker_type: 'gpu',
+            profile_version: 2,
+            task_diff_json: '[{"kind":"video_transcode"}]',
+            ffmpeg_command: 'ffmpeg -i in.mkv out.mkv',
+            status: 'success',
+            exit_code: 0,
+            original_size_bytes: 2000000000,
+            output_size_bytes: 900000000,
+            queued_at: new Date().toISOString(),
+            duration_ms: 120000,
+            has_preview: true,
+            preview_ts_sec: 85.4,
+          },
+          {
+            id: 'job-audio-ok',
+            file_id: 501,
+            library_id: 1,
+            node_id: 'local',
+            worker_type: 'cpu',
+            profile_version: 1,
+            task_diff_json: '[{"kind":"audio_transcode"}]',
+            ffmpeg_command: 'ffmpeg -i in.mkv -c:v copy -c:a aac out.mkv',
+            status: 'success',
+            exit_code: 0,
+            original_size_bytes: 2100000000,
+            output_size_bytes: 2000000000,
+            queued_at: new Date(Date.now() - 60000).toISOString(),
+            duration_ms: 15000,
+            has_preview: false,
+          },
+        ]),
+      });
+    });
+
+    await page.route('**/api/jobs/job-video-ok/preview/*', async (route) => {
+      await route.fulfill({ status: 200, contentType: 'image/png', body: tinyPng });
+    });
+
+    await page.goto('/');
+    await page.getByRole('button', { name: /^Success/ }).click();
+    await expect(page.getByText('PreviewMovie.mkv')).toBeVisible();
+    await page.locator('button[title="View Per-File Job History"]').first().click();
+
+    await expect(page.getByRole('heading', { name: 'File Job History' })).toBeVisible();
+    await expect(page.getByTestId('before-after-comparison')).toHaveCount(1);
+    await expect(page.getByText('@ 01:25')).toBeVisible();
+
+    const slider = page.getByTestId('before-after-slider');
+    await expect(slider).toHaveAttribute('aria-valuenow', '50');
+    await slider.focus();
+    await page.keyboard.press('ArrowRight');
+    await expect(slider).toHaveAttribute('aria-valuenow', '52');
+
+    expect(errors).toEqual([]);
+  });
 });

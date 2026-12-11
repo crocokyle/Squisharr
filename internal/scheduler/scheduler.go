@@ -22,6 +22,7 @@ import (
 	"github.com/crocokyle/Squisharr/internal/db"
 	"github.com/crocokyle/Squisharr/internal/logs"
 	"github.com/crocokyle/Squisharr/internal/metrics"
+	"github.com/crocokyle/Squisharr/internal/preview"
 	"github.com/crocokyle/Squisharr/internal/profile"
 	"github.com/crocokyle/Squisharr/internal/progress"
 	"github.com/crocokyle/Squisharr/internal/scanner"
@@ -876,12 +877,32 @@ func (s *Scheduler) finalizeTranscode(
 			verErr = hcErr
 		}
 	}
+	var beforePreviewPath, afterPreviewPath string
+	var previewTS float64
+	var hasLocalPreview bool
+	if verErr == nil && (job.NodeID == "" || job.NodeID == "local") && preview.HasVideoTranscode(job.TaskDiffJSON) {
+		beforePreviewPath, afterPreviewPath = preview.PreviewPaths(s.cfg.ConfigDir, job.ID)
+		ts, prevErr := preview.CaptureComparisonPair(ctx, s.ffmpegPath, s.ffprobePath, mf.Path, outputPath, 0, beforePreviewPath, afterPreviewPath)
+		if prevErr != nil {
+			log.Printf("preview capture warning (job=%s): %v", job.ID, prevErr)
+			_ = os.Remove(beforePreviewPath)
+			_ = os.Remove(afterPreviewPath)
+		} else {
+			previewTS = ts
+			hasLocalPreview = true
+		}
+	}
 	if verErr == nil {
 		finalPath, ver, verErr = VerifyAndDeliverWithCallbacks(
 			ctx, s.ffprobePath, mf.Path, outputPath,
 			targetExt, requireSmaller, maxSizeRatio,
 			lib.OutputDir, lib.Paths, stageFn, copyBackFn,
 		)
+	}
+	if verErr != nil && hasLocalPreview {
+		_ = os.Remove(beforePreviewPath)
+		_ = os.Remove(afterPreviewPath)
+		hasLocalPreview = false
 	}
 	verBytes, _ := json.Marshal(ver)
 	job.VerificationJSON = string(verBytes)
@@ -896,6 +917,9 @@ func (s *Scheduler) finalizeTranscode(
 		job.ErrorSummary = verErr.Error()
 		_ = s.store.UpdateMediaFileStatus(mf.ID, db.FileStatusFailed, "")
 		return "", ver, verErr
+	}
+	if hasLocalPreview {
+		_ = s.store.SetJobPreviewTimestamp(job.ID, previewTS)
 	}
 	job.Status = db.JobStatusSuccess
 	newPath := ""

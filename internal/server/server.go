@@ -184,6 +184,7 @@ func (s *Server) Handler() http.Handler {
 	api.HandleFunc("POST /api/jobs/{id}/ignore", s.handleIgnoreJob)
 	api.HandleFunc("DELETE /api/jobs/{id}/source", s.handleDeleteJobSource)
 	api.HandleFunc("GET /api/jobs/{id}/log", s.handleGetJobLog)
+	api.HandleFunc("GET /api/jobs/{id}/preview/{kind}", s.handleGetJobPreview)
 	api.HandleFunc("GET /api/files/{id}/history", s.handleFileHistory)
 
 	api.HandleFunc("GET /api/settings", s.handleGetSettings)

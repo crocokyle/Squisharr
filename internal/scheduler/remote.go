@@ -14,6 +14,7 @@ import (
 	"github.com/crocokyle/Squisharr/internal/compiler"
 	"github.com/crocokyle/Squisharr/internal/db"
 	"github.com/crocokyle/Squisharr/internal/nodegrpc"
+	"github.com/crocokyle/Squisharr/internal/preview"
 	"github.com/crocokyle/Squisharr/internal/profile"
 	"github.com/crocokyle/Squisharr/internal/progress"
 )
@@ -350,15 +351,16 @@ func (s *Scheduler) ClaimRemoteJob(ctx context.Context, req *nodegrpc.ClaimJobRe
 			s.Tracker.SetStage(job.ID, "Starting on node")
 		}
 		return &nodegrpc.ClaimJobResponse{
-			HasJob:         true,
-			JobID:          job.ID,
-			WorkerType:     string(slot),
-			InputPath:      mf.Path,
-			InputSizeBytes: origSize,
-			DurationSec:    probe.DurationSeconds(),
-			OutputExt:      diff.TargetContainer,
-			FFmpegArgs:     compiled.Args,
-			FFmpegCommand:  strings.Join(compiled.Args, " "),
+			HasJob:            true,
+			JobID:             job.ID,
+			WorkerType:        string(slot),
+			InputPath:         mf.Path,
+			InputSizeBytes:    origSize,
+			DurationSec:       probe.DurationSeconds(),
+			OutputExt:         diff.TargetContainer,
+			FFmpegArgs:        compiled.Args,
+			FFmpegCommand:     strings.Join(compiled.Args, " "),
+			HasVideoTranscode: preview.HasVideoTranscode(taskDiffJSON),
 		}, true
 	}
 
@@ -474,12 +476,27 @@ func (s *Scheduler) CompleteRemoteJob(ctx context.Context, req *nodegrpc.Complet
 		return &nodegrpc.CompleteJobResponse{OK: true}, nil
 	}
 
+	var beforePreviewPath, afterPreviewPath string
+	if len(req.BeforePreviewJPEG) > 0 && len(req.AfterPreviewJPEG) > 0 && preview.HasVideoTranscode(job.TaskDiffJSON) {
+		bp, ap := preview.PreviewPaths(s.cfg.ConfigDir, job.ID)
+		if err := os.MkdirAll(filepath.Dir(bp), 0755); err == nil {
+			if err1 := os.WriteFile(bp, req.BeforePreviewJPEG, 0644); err1 == nil {
+				if err2 := os.WriteFile(ap, req.AfterPreviewJPEG, 0644); err2 == nil {
+					beforePreviewPath = bp
+					afterPreviewPath = ap
+				} else {
+					_ = os.Remove(bp)
+				}
+			}
+		}
+	}
+
 	if s.Tracker != nil {
 		s.Tracker.SetStageProgress(job.ID, "Queued for server", 99, 1.0)
 	}
 	s.remoteDeliveryPending.Add(1)
 	s.activeWG.Add(1)
-	go func(j db.Job, m db.MediaFile, l db.Library, requireSmaller bool, maxSizeRatio float64, rOut, targetExt string) {
+	go func(j db.Job, m db.MediaFile, l db.Library, requireSmaller bool, maxSizeRatio float64, rOut, targetExt, bp, ap string, previewTS float64) {
 		defer s.activeWG.Done()
 		defer s.remoteDeliveryPending.Add(-1)
 		defer os.Remove(rOut)
@@ -495,9 +512,15 @@ func (s *Scheduler) CompleteRemoteJob(ctx context.Context, req *nodegrpc.Complet
 			conc, _ = s.deliveryPool.Acquire(context.Background(), func() int { return s.GetWorkerCounts().IO })
 		}
 		delivStart := time.Now()
-		_, _, _ = s.finalizeTranscode(
+		_, _, finErr := s.finalizeTranscode(
 			context.Background(), &j, m, l, requireSmaller, maxSizeRatio, rOut, targetExt, stageFn, copyBackFn,
 		)
+		if finErr == nil && j.Status == db.JobStatusSuccess && bp != "" && ap != "" {
+			_ = s.store.SetJobPreviewTimestamp(j.ID, previewTS)
+		} else if bp != "" {
+			_ = os.Remove(bp)
+			_ = os.Remove(ap)
+		}
 		if s.deliveryPool != nil {
 			if j.OutputSizeBytes != nil && *j.OutputSizeBytes > 0 {
 				fileSize = *j.OutputSizeBytes
@@ -509,7 +532,7 @@ func (s *Scheduler) CompleteRemoteJob(ctx context.Context, req *nodegrpc.Complet
 		if j.LogPath != "" {
 			s.PruneFileLogs(m.ID)
 		}
-	}(job, *mf, *lib, spec.Guardrail.RequireSmaller, spec.Guardrail.MaxSizeRatio, remoteOut, diff.TargetContainer)
+	}(job, *mf, *lib, spec.Guardrail.RequireSmaller, spec.Guardrail.MaxSizeRatio, remoteOut, diff.TargetContainer, beforePreviewPath, afterPreviewPath, req.PreviewTimestampSec)
 
 	return &nodegrpc.CompleteJobResponse{OK: true}, nil
 }

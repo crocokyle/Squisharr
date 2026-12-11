@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { X, ChevronDown, ChevronRight, Terminal, Copy, Check } from 'lucide-react';
 import { api, formatBytes, Job } from '../api';
 import { copyToClipboard } from '../utils/clipboard';
+import { BeforeAfterSlider } from './BeforeAfterSlider';
 
 interface Props {
   fileId: number | null;
@@ -179,6 +180,10 @@ export function HistoryDrawer({ fileId, filePath, mode = 'live', onClose }: Prop
                   <p className="mt-2 rounded-lg bg-rose-950/40 px-3 py-1.5 text-xs text-rose-300">
                     {job.error_summary}
                   </p>
+                )}
+
+                {job.status === 'success' && job.has_preview && (
+                  <BeforeAfterSlider jobId={job.id} timestampSec={job.preview_ts_sec} />
                 )}
 
                 {job.ffmpeg_command && (

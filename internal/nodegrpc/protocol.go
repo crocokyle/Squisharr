@@ -112,18 +112,22 @@ type ClaimJobResponse struct {
 	OutputExt      string   `json:"output_ext,omitempty"`
 	FFmpegArgs     []string `json:"ffmpeg_args,omitempty"`
 	FFmpegCommand  string   `json:"ffmpeg_command,omitempty"`
-	StreamPath     string   `json:"stream_path,omitempty"`
-	HTTPPort       int      `json:"http_port,omitempty"`
+	StreamPath       string   `json:"stream_path,omitempty"`
+	HTTPPort         int      `json:"http_port,omitempty"`
+	HasVideoTranscode bool    `json:"has_video_transcode,omitempty"`
 }
 
 // CompleteJobRequest is sent by a remote node after executing a claimed job.
 type CompleteJobRequest struct {
-	JobID        string `json:"job_id"`
-	NodeID       string `json:"node_id"`
-	ExitCode     int    `json:"exit_code"`
-	ErrorSummary string `json:"error_summary,omitempty"`
-	LogText      string `json:"log_text,omitempty"`
-	DurationMS   int64  `json:"duration_ms"`
+	JobID               string  `json:"job_id"`
+	NodeID              string  `json:"node_id"`
+	ExitCode            int     `json:"exit_code"`
+	ErrorSummary        string  `json:"error_summary,omitempty"`
+	LogText             string  `json:"log_text,omitempty"`
+	DurationMS          int64   `json:"duration_ms"`
+	BeforePreviewJPEG   []byte  `json:"before_preview_jpeg,omitempty"`
+	AfterPreviewJPEG    []byte  `json:"after_preview_jpeg,omitempty"`
+	PreviewTimestampSec float64 `json:"preview_timestamp_sec,omitempty"`
 }
 
 // CompleteJobResponse acknowledges job completion on the server.
