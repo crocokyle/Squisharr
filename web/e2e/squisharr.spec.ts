@@ -1552,6 +1552,13 @@ test.describe('Squisharr Web UI', () => {
     await page.keyboard.press('ArrowRight');
     await expect(slider).toHaveAttribute('aria-valuenow', '52');
 
+    // Open and close fullscreen comparison modal
+    await page.getByRole('button', { name: 'Open fullscreen comparison' }).click();
+    await expect(page.getByTestId('before-after-slider-fullscreen')).toBeVisible();
+    await expect(page.getByTestId('before-after-slider-fullscreen')).toHaveAttribute('aria-valuenow', '52');
+    await page.getByRole('button', { name: 'Close fullscreen comparison' }).click();
+    await expect(page.getByTestId('before-after-slider-fullscreen')).toHaveCount(0);
+
     expect(errors).toEqual([]);
   });
 });
