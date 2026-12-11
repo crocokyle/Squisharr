@@ -1511,6 +1511,12 @@ test.describe('Squisharr Web UI', () => {
             duration_ms: 120000,
             has_preview: true,
             preview_ts_sec: 85.4,
+            verification_json: JSON.stringify({
+              original_width: 3840,
+              original_height: 2160,
+              output_width: 1920,
+              output_height: 1080,
+            }),
           },
           {
             id: 'job-audio-ok',
@@ -1545,6 +1551,7 @@ test.describe('Squisharr Web UI', () => {
     await expect(page.getByRole('heading', { name: 'File Job History' })).toBeVisible();
     await expect(page.getByTestId('before-after-comparison')).toHaveCount(1);
     await expect(page.getByText('@ 01:25')).toBeVisible();
+    await expect(page.getByTestId('before-after-resolution')).toHaveText('4K > 1080p');
 
     const slider = page.getByTestId('before-after-slider');
     await expect(slider).toHaveAttribute('aria-valuenow', '50');

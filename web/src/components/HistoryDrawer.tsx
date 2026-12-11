@@ -183,7 +183,11 @@ export function HistoryDrawer({ fileId, filePath, mode = 'live', onClose }: Prop
                 )}
 
                 {job.status === 'success' && job.has_preview && (
-                  <BeforeAfterSlider jobId={job.id} timestampSec={job.preview_ts_sec} />
+                  <BeforeAfterSlider
+                    jobId={job.id}
+                    timestampSec={job.preview_ts_sec}
+                    verificationJson={job.verification_json}
+                  />
                 )}
 
                 {job.ffmpeg_command && (

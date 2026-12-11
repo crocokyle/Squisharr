@@ -43,6 +43,10 @@ type VerificationResult struct {
 	OriginalSize     int64   `json:"original_size_bytes"`
 	OutputSize       int64   `json:"output_size_bytes"`
 	SizeRatio        float64 `json:"size_ratio"`
+	OriginalWidth    int     `json:"original_width,omitempty"`
+	OriginalHeight   int     `json:"original_height,omitempty"`
+	OutputWidth      int     `json:"output_width,omitempty"`
+	OutputHeight     int     `json:"output_height,omitempty"`
 }
 
 func formatHumanBytes(b int64) string {
@@ -175,6 +179,14 @@ func VerifyAndDeliverWithCallbacks(
 		_ = os.Remove(tempOutPath)
 		ver.Reason = "ffprobe output contains zero streams"
 		return "", ver, fmt.Errorf("%s", ver.Reason)
+	}
+	if vs := origProbe.VideoStreams(); len(vs) > 0 {
+		ver.OriginalWidth = vs[0].Width
+		ver.OriginalHeight = vs[0].Height
+	}
+	if vs := outProbe.VideoStreams(); len(vs) > 0 {
+		ver.OutputWidth = vs[0].Width
+		ver.OutputHeight = vs[0].Height
 	}
 
 	origDur := origProbe.VideoDurationSeconds()

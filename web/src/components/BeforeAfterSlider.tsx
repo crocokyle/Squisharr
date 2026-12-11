@@ -4,6 +4,37 @@ import { ChevronsLeftRight, Image as ImageIcon, Maximize2, X } from 'lucide-reac
 interface Props {
   jobId: string;
   timestampSec?: number;
+  verificationJson?: string;
+}
+
+function formatResolutionLabel(width?: number, height?: number): string {
+  const w = width ?? 0;
+  const h = height ?? 0;
+  if (w <= 0 && h <= 0) return '';
+  if (w >= 3800 || h >= 2100) return '4K';
+  if (w >= 2500 || h >= 1400) return '1440p';
+  if (w >= 1900 || h >= 1000) return '1080p';
+  if (w >= 1260 || h >= 700) return '720p';
+  if (h >= 480) return '480p';
+  return h > 0 ? `${h}p` : `${w}w`;
+}
+
+function parseResolutionChange(verificationJson?: string): string {
+  if (!verificationJson) return '';
+  try {
+    const v = JSON.parse(verificationJson) as {
+      original_width?: number;
+      original_height?: number;
+      output_width?: number;
+      output_height?: number;
+    };
+    const before = formatResolutionLabel(v.original_width, v.original_height);
+    const after = formatResolutionLabel(v.output_width, v.output_height);
+    if (before && after) return `${before} > ${after}`;
+  } catch {
+    // ignore malformed verification JSON
+  }
+  return '';
 }
 
 function formatTimestamp(sec?: number): string {
@@ -17,7 +48,7 @@ function formatTimestamp(sec?: number): string {
   return hrs > 0 ? `${hrs}:${mm}:${ss}` : `${mm}:${ss}`;
 }
 
-export function BeforeAfterSlider({ jobId, timestampSec }: Props) {
+export function BeforeAfterSlider({ jobId, timestampSec, verificationJson }: Props) {
   const inlineRef = useRef<HTMLDivElement>(null);
   const modalRef = useRef<HTMLDivElement>(null);
   const [position, setPosition] = useState(50);
@@ -66,6 +97,7 @@ export function BeforeAfterSlider({ jobId, timestampSec }: Props) {
   };
 
   const tsLabel = formatTimestamp(timestampSec);
+  const resLabel = parseResolutionChange(verificationJson);
 
   if (loadError) {
     return null;
@@ -146,6 +178,14 @@ export function BeforeAfterSlider({ jobId, timestampSec }: Props) {
               </span>
             )}
           </span>
+          {resLabel && (
+            <span
+              data-testid="before-after-resolution"
+              className="rounded bg-neutral-900 px-2 py-0.5 font-mono text-[10px] text-neutral-300"
+            >
+              {resLabel}
+            </span>
+          )}
           <div className="flex items-center gap-2">
             <span className="text-[10px] text-neutral-500">Drag slider to compare Before / After</span>
             <button
@@ -181,6 +221,11 @@ export function BeforeAfterSlider({ jobId, timestampSec }: Props) {
               {tsLabel && (
                 <span className="rounded bg-neutral-900 px-2 py-0.5 font-mono text-[11px] text-neutral-400">
                   @ {tsLabel}
+                </span>
+              )}
+              {resLabel && (
+                <span className="rounded bg-neutral-900 px-2 py-0.5 font-mono text-[11px] text-neutral-300">
+                  {resLabel}
                 </span>
               )}
               <span className="hidden text-neutral-500 sm:inline">Drag slider to compare Before / After</span>
