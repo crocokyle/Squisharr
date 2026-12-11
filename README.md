@@ -18,7 +18,7 @@ Declarative media transcoder with GPU/CPU/I/O worker pools, distributed remote `
 - **Smart Test Mode**: Automatically picks one file per unique media signature and transcodes into an isolated output folder so you can verify your profile before running on your live library.
 - **Before / After Frame Quality Comparison**: For every video transcode, Squisharr automatically samples the peak-bitrate frame from the source and output so you can interactively inspect visual quality in the File Job History drawer.
 
-![Squisharr Before/After Frame Quality Comparison](docs/frame-comparison.png)
+![Squisharr Before/After Frame Quality Comparison](docs/before-after.gif)
 
 ![Squisharr Library Storage Map](docs/storage-map.png)
 
