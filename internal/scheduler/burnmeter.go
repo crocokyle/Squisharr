@@ -545,14 +545,11 @@ func (s *Scheduler) ClusterStatusReason(paused bool) string {
 		return fmt.Sprintf("Giving the disks a sec... pacing streams (%d deliveries queued)", srvPending)
 	}
 
-	var clusterBurn, activeWork float64
+	var clusterBurn float64
 	var activeCount, probingNodes int
 	if s.burnMeter != nil {
 		s.burnMeter.mu.Lock()
 		clusterBurn = s.burnMeter.clusterBurnLocked()
-		for _, st := range s.burnMeter.active {
-			activeWork += st.WorkSec
-		}
 		activeCount = len(s.burnMeter.active)
 		probingNodes = len(s.burnMeter.probes)
 		s.burnMeter.mu.Unlock()
@@ -565,10 +562,10 @@ func (s *Scheduler) ClusterStatusReason(paused bool) string {
 		return "Manual mode... chilling"
 	}
 	if probingNodes > 0 {
-		return fmt.Sprintf("Testing +1 job... (%.2f wu/s · %d active)", clusterBurn, activeCount)
+		return fmt.Sprintf("Testing +1 job... (%.2f work/s · %d active)", clusterBurn, activeCount)
 	}
 	if activeCount > 0 {
-		return fmt.Sprintf("Cruising at %.2f wu/s · %d active jobs", clusterBurn, activeCount)
+		return fmt.Sprintf("Cruising at %.2f work/s · %d active jobs", clusterBurn, activeCount)
 	}
 	return "All quiet... waiting for more media to squish"
 }
