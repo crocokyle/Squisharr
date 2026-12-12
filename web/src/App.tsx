@@ -382,7 +382,7 @@ export default function App() {
                   onMouseLeave={() => setIqTooltipHover(false)}
                   className="absolute left-0 top-full z-50 mt-2 w-80 rounded-xl border border-neutral-800 bg-neutral-950/95 p-3 text-xs leading-relaxed text-neutral-300 shadow-2xl ring-1 ring-white/5 backdrop-blur-sm"
                 >
-                  Intelligent hardware queuing empirically measures total cluster queue-work burn rate, mixes complementary jobs across nodes, and automatically scales concurrency up to each node's max worker caps. Disable for static worker counts and manual queue sorting. Work units normalize each job's estimated solo runtime (seconds on a baseline worker) so throughput across different codecs, resolutions, and tasks can be compared directly.
+                  Intelligent hardware queuing empirically measures total cluster queue-work burn rate, mixes complementary jobs across nodes, and automatically scales concurrency up to each node's max worker caps. Disable for static worker counts and manual queue sorting. Work units are a universal way to measure effort across different codecs, resolutions, and file types.
                 </div>
               )}
             </div>
