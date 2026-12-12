@@ -1355,6 +1355,9 @@ test.describe('Squisharr Web UI', () => {
     await page.goto('/');
     const activeCard = page.locator('.rounded-xl', { has: page.getByRole('heading', { name: 'Active Jobs' }) }).first();
     await expect(activeCard.getByRole('button', { name: 'Table' })).toBeVisible();
+    await expect(activeCard.getByTestId('cluster-status-ticker')).toBeVisible();
+    await expect(activeCard.getByTestId('node-status-ticker-local')).toBeVisible();
+    await expect(activeCard.getByLabel('Filter active jobs by node')).toBeVisible();
     await expect(activeCard.locator('th', { hasText: 'Squish' })).toBeVisible();
     await expect(activeCard.locator('th', { hasText: 'Done' })).toBeVisible();
 
@@ -1448,7 +1451,6 @@ test.describe('Squisharr Web UI', () => {
     await page.reload();
     await expect(page.getByText('Scheduled Off')).toBeVisible();
     await expect(page.getByTestId('cluster-status-ticker')).toBeVisible();
-    await expect(page.getByTestId('node-status-ticker-local')).toBeVisible();
 
     expect(errors).toEqual([]);
   });
