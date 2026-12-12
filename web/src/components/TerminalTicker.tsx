@@ -7,33 +7,47 @@ interface TerminalTickerProps {
   testId?: string;
 }
 
+function messageTemplateKey(s: string): string {
+  return s.replace(/\d+(\.\d+)?/g, '#');
+}
+
 /**
  * Skinny terminal-style status line that streams/types out updates character-by-character
- * whenever `text` changes, staying steady without flicker across identical polls.
+ * when the underlying message template changes, while updating numeric values in-place.
  */
 export function TerminalTicker({ text, prefix = '>', className = '', testId }: TerminalTickerProps) {
   const [displayed, setDisplayed] = useState(text);
   const [typing, setTyping] = useState(false);
-  const targetRef = useRef(text);
+  const templateRef = useRef(messageTemplateKey(text));
+  const latestTextRef = useRef(text);
+  latestTextRef.current = text;
 
   useEffect(() => {
-    if (text === targetRef.current && displayed === text) {
+    const nextTemplate = messageTemplateKey(text);
+    if (nextTemplate === templateRef.current) {
+      // Only numeric values inside the same message changed — update in-place without re-typing.
+      if (!typing) {
+        setDisplayed(text);
+      }
       return;
     }
-    targetRef.current = text;
+
+    templateRef.current = nextTemplate;
     if (!text) {
       setDisplayed('');
       setTyping(false);
       return;
     }
+
     setDisplayed('');
     setTyping(true);
     let idx = 0;
     const stepMs = text.length > 60 ? 12 : 18;
     const timer = window.setInterval(() => {
       idx += 1;
-      setDisplayed(text.slice(0, idx));
-      if (idx >= text.length) {
+      const cur = latestTextRef.current;
+      setDisplayed(cur.slice(0, idx));
+      if (idx >= cur.length) {
         window.clearInterval(timer);
         setTyping(false);
       }
