@@ -324,7 +324,7 @@ func (s *Scheduler) SelectBestQueuedJob(
 		allowGPUForCPU = false
 	}
 	if !gpuHardwareAllowed {
-		allowCPUForGPU = false
+		allowGPUForCPU = false
 	}
 	if !s.burnMeter.CanAdmitAdditional(nodeID, now) {
 		return zeroJob, "", zeroFeat, 0, false
@@ -383,7 +383,7 @@ func (s *Scheduler) SelectBestQueuedJob(
 		if !cpuHardwareAllowed && (j.WorkerType == db.WorkerCPU || slot == db.WorkerCPU || usesCPUTonemap || f.AudioEncodeCount > 0) {
 			continue
 		}
-		if !gpuHardwareAllowed && j.WorkerType == db.WorkerGPU {
+		if !gpuHardwareAllowed && slot == db.WorkerGPU {
 			continue
 		}
 		w := works[i]

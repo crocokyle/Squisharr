@@ -342,3 +342,16 @@ func TestOpenCLTonemapModelAndStatusReasons(t *testing.T) {
 		t.Fatalf("expected GPU HDR crunching status reason, got %q", got)
 	}
 }
+
+func TestCPUOnlyNodeBackfillsGPUJobsWhenAllowed(t *testing.T) {
+	sched := New(nil, nil, config.Config{}, compiler.CPUProvider{}, "nonexistent-ffmpeg", "ffprobe")
+	now := time.Now()
+	slotOK := func(st db.WorkerType) bool { return st == db.WorkerCPU } // GPU=0, CPU=1
+	queued := []db.Job{
+		{ID: "q-gpu-1", WorkerType: db.WorkerGPU, TaskDiffJSON: `[{"type":"video_transcode"}]`, QueuedAt: now},
+	}
+	best, slot, feat, _, ok := sched.SelectBestQueuedJob("local", queued, false, slotOK, true, false, true, false, now)
+	if !ok || best.ID != "q-gpu-1" || slot != db.WorkerCPU || !feat.OnCPUOverflow {
+		t.Fatalf("expected CPU-only node with allowCPUForGPU to backfill q-gpu-1 on CPU slot, got ok=%v id=%s slot=%s overflow=%v", ok, best.ID, slot, feat.OnCPUOverflow)
+	}
+}

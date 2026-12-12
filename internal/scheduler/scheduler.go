@@ -1304,7 +1304,7 @@ func (s *Scheduler) Start(ctx context.Context) {
 				if best, bestSlot, _, _, ok := s.SelectBestQueuedJob(
 					"local", queued, false, localSlotOK,
 					allowCPU, allowGPU,
-					baseCaps.CPU > 0, baseCaps.GPU > 0,
+					baseCaps.CPU > 0, baseCaps.GPU > 0 && hasNVENC,
 					time.Now(),
 				); ok {
 					tryDispatch(best, bestSlot, bestSlot == db.WorkerCPU && best.WorkerType == db.WorkerGPU)
@@ -1349,8 +1349,8 @@ func (s *Scheduler) Start(ctx context.Context) {
 				j := queued[i]
 				allowCPU, allowGPU := s.GetLocalOverflow()
 				schedSpec := profile.SchedulingSpec{
-					AllowCPUForGPU: allowCPU && baseCaps.CPU > 0 && baseCaps.GPU > 0,
-					AllowGPUForCPU: allowGPU && baseCaps.CPU > 0 && baseCaps.GPU > 0,
+					AllowCPUForGPU: allowCPU && baseCaps.CPU > 0,
+					AllowGPUForCPU: allowGPU && baseCaps.GPU > 0 && hasNVENC,
 				}
 				if effectiveAuto {
 					if schedSpec.AllowCPUForGPU && (localHR.CPUPercent >= 65 || bnCtx.HasCPUBound) {
