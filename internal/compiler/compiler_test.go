@@ -92,6 +92,39 @@ func TestCompileTonemapPreservesHLGTransfer(t *testing.T) {
 	}
 }
 
+func TestCompileTonemapDownscalesBeforeTonemapAndUsesNVDEC(t *testing.T) {
+	spec := profile.TargetProfileSpec{
+		Video:      profile.VideoSpec{Mode: profile.ModeAnyOf, Codecs: []string{"hevc"}, HDRMode: profile.HDRTonemapSDR},
+		Resolution: profile.ResolutionSpec{Operator: profile.ResLTE, Height: 1080},
+	}
+	probe := &scanner.ProbeResult{
+		Streams: []scanner.ProbeStream{
+			{Index: 0, CodecType: "video", CodecName: "hevc", PixFmt: "yuv420p10le", Height: 2160, ColorPrimaries: "bt2020", ColorTransfer: "smpte2084", ColorSpace: "bt2020nc"},
+		},
+	}
+	diff := profile.Evaluate(spec, probe, "/media/4k_hdr.mkv")
+	cmd := Compile(diff, spec, probe, NVENCProvider{}, "/media/4k_hdr.mkv", "/cache/4k_hdr.tmp.mkv")
+
+	if cmd.PipelineMode != "hybrid" {
+		t.Fatalf("expected hybrid pipeline, got %s", cmd.PipelineMode)
+	}
+	hwIdx := slices.Index(cmd.Args, "-hwaccel")
+	if hwIdx < 0 || hwIdx+1 >= len(cmd.Args) || cmd.Args[hwIdx+1] != "cuda" {
+		t.Fatalf("expected -hwaccel cuda (NVDEC decode) in hybrid tonemap command: %v", cmd.Args)
+	}
+	if slices.Contains(cmd.Args, "-hwaccel_output_format") {
+		t.Fatalf("did not expect -hwaccel_output_format cuda in hybrid tonemap command: %v", cmd.Args)
+	}
+	vfIdx := slices.Index(cmd.Args, "-vf")
+	if vfIdx < 0 || vfIdx+1 >= len(cmd.Args) {
+		t.Fatalf("expected -vf filter in hybrid tonemap command: %v", cmd.Args)
+	}
+	wantPrefix := "setparams=color_primaries=bt2020:color_trc=smpte2084:colorspace=bt2020nc:range=tv,scale=-2:1080,zscale=t=linear"
+	if !strings.Contains(cmd.Args[vfIdx+1], wantPrefix) {
+		t.Fatalf("expected scale=-2:1080 after setparams and before zscale=t=linear, got %q", cmd.Args[vfIdx+1])
+	}
+}
+
 func TestCompileIOOnlyRemux(t *testing.T) {
 	spec := profile.TargetProfileSpec{
 		Container: profile.ContainerSpec{Mode: profile.ModeAnyOf, Target: "mkv"},

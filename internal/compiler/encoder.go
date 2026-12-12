@@ -85,8 +85,12 @@ func (NVENCProvider) BuildDecodeArgs(in scanner.ProbeStream, tonemapSDR bool) ([
 	is10BitH264 := codec == "h264" && strings.Contains(pixFmt, "10")
 	isNon420 := strings.Contains(pixFmt, "444") || strings.Contains(pixFmt, "422")
 	nvdecSupported := codec == "h264" || codec == "hevc" || codec == "vp9" || codec == "av1" || codec == "mpeg2video" || codec == "vc1"
-	if tonemapSDR || is10BitH264 || isNon420 || !nvdecSupported {
+	if is10BitH264 || isNon420 || !nvdecSupported {
 		return nil, false
+	}
+	if tonemapSDR {
+		// Decode on NVDEC and transfer frames to system RAM for safe CPU tonemapping.
+		return []string{"-hwaccel", "cuda"}, false
 	}
 	return []string{"-hwaccel", "cuda", "-hwaccel_output_format", "cuda"}, true
 }

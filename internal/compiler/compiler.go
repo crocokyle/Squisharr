@@ -109,14 +109,31 @@ func Compile(
 	if videoTask != nil && provider != nil {
 		gpuPipe := pipelineMode == "gpu"
 		var filters []string
-		if videoTask.TonemapSDR {
-			filters = append(filters, buildTonemapFilter(probe))
-		}
 		tenBit := videoTask.PreserveHDR10
 		if spec.Video.Advanced.TenBit != nil {
 			tenBit = *spec.Video.Advanced.TenBit
 		}
-		if sf := provider.BuildScaleFilter(videoTask.TargetHeight, gpuPipe, tenBit); sf != "" {
+		sf := provider.BuildScaleFilter(videoTask.TargetHeight, gpuPipe, tenBit)
+		if videoTask.TonemapSDR {
+			// When downscaling + tonemapping, scale after setparams but before
+			// linear float conversion/tonemap so we process ~4x fewer pixels on 4K->1080p.
+			preScale := ""
+			postScale := sf
+			if sf != "" && videoTask.TargetHeight > 0 {
+				srcHeight := 0
+				if probe != nil && len(probe.VideoStreams()) > 0 {
+					srcHeight = probe.VideoStreams()[0].Height
+				}
+				if srcHeight == 0 || srcHeight > videoTask.TargetHeight {
+					preScale = sf
+					postScale = ""
+				}
+			}
+			filters = append(filters, buildTonemapFilter(probe, preScale))
+			if postScale != "" {
+				filters = append(filters, postScale)
+			}
+		} else if sf != "" {
 			filters = append(filters, sf)
 		}
 		if len(filters) > 0 {
@@ -215,7 +232,7 @@ func hasSubtitleCodec(probe *scanner.ProbeResult, codec string) bool {
 	return false
 }
 
-func buildTonemapFilter(probe *scanner.ProbeResult) string {
+func buildTonemapFilter(probe *scanner.ProbeResult, preScaleFilter string) string {
 	primaries := "bt2020"
 	transfer := "smpte2084"
 	colorspace := "bt2020nc"
@@ -232,9 +249,13 @@ func buildTonemapFilter(probe *scanner.ProbeResult) string {
 			}
 		}
 	}
+	scalePart := ""
+	if preScaleFilter != "" {
+		scalePart = preScaleFilter + ","
+	}
 	return fmt.Sprintf(
-		"setparams=color_primaries=%s:color_trc=%s:colorspace=%s:range=tv,zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv,format=yuv420p",
-		primaries, transfer, colorspace,
+		"setparams=color_primaries=%s:color_trc=%s:colorspace=%s:range=tv,%szscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv,format=yuv420p",
+		primaries, transfer, colorspace, scalePart,
 	)
 }
 
