@@ -239,7 +239,11 @@ func (bm *BurnMeter) nodeMixLocked(nodeID string) (ActiveMix, float64) {
 			continue
 		}
 		mix.TotalJobs++
-		mix.ActiveVideo += st.Features.HasVideoTranscode
+		if st.Features.OnCPUOverflow {
+			mix.ActiveCPUVideo += 1.0
+		} else {
+			mix.ActiveVideo += st.Features.HasVideoTranscode
+		}
 		mix.ActiveTonemap += st.Features.HasTonemap
 		if st.Features.AudioEncodeCount > 0 {
 			mix.ActiveAudio += 1.0
@@ -249,7 +253,7 @@ func (bm *BurnMeter) nodeMixLocked(nodeID string) (ActiveMix, float64) {
 	return mix, clusterIO
 }
 
-func (s *Scheduler) loadJobFeaturesAndWork(nodeID string, j db.Job) (JobFeatures, float64) {
+func (s *Scheduler) loadJobFeaturesAndWork(nodeID string, j db.Job, onCPUOverflow bool) (JobFeatures, float64) {
 	var mf *db.MediaFile
 	var probe *scanner.ProbeResult
 	if s.store != nil {
@@ -264,6 +268,12 @@ func (s *Scheduler) loadJobFeaturesAndWork(nodeID string, j db.Job) (JobFeatures
 		}
 	}
 	feat := ExtractJobFeatures(mf, probe, j.TaskDiffJSON)
+	if onCPUOverflow && feat.HasVideoTranscode > 0 {
+		feat.OnCPUOverflow = true
+		if feat.HasTonemap == 0 {
+			feat.WorkloadClass = ClassVideoCPU
+		}
+	}
 	workSec := s.workModel.EstimateSoloWorkSec(nodeID, feat)
 	return feat, workSec
 }
@@ -307,7 +317,7 @@ func (s *Scheduler) SelectBestQueuedJob(
 	feats := make([]JobFeatures, limit)
 	works := make([]float64, limit)
 	for i := 0; i < limit; i++ {
-		f, w := s.loadJobFeaturesAndWork(nodeID, queued[i])
+		f, w := s.loadJobFeaturesAndWork(nodeID, queued[i], false)
 		feats[i] = f
 		works[i] = w
 		bucketWork[f.WorkloadClass] += w
@@ -347,6 +357,13 @@ func (s *Scheduler) SelectBestQueuedJob(
 
 		f := feats[i]
 		w := works[i]
+		if j.WorkerType == db.WorkerGPU && slot == db.WorkerCPU && f.HasVideoTranscode > 0 {
+			f.OnCPUOverflow = true
+			if f.HasTonemap == 0 {
+				f.WorkloadClass = ClassVideoCPU
+			}
+			w = s.workModel.EstimateSoloWorkSec(nodeID, f)
+		}
 		fv := BuildFeatureVector(f, activeMix, isRemote, clusterIO)
 		predGain := s.workModel.PredictGain(nodeID, fv)
 		if activeMix.TotalJobs > 0 && predGain < minAdmissionGain {

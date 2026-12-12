@@ -19,6 +19,7 @@ type WorkloadClass string
 const (
 	ClassTonemap  WorkloadClass = "tonemap"
 	ClassVideoGPU WorkloadClass = "video_gpu"
+	ClassVideoCPU WorkloadClass = "video_cpu"
 	ClassAudioCPU WorkloadClass = "audio_cpu"
 	ClassIOOnly   WorkloadClass = "io_only"
 )
@@ -37,16 +38,18 @@ type JobFeatures struct {
 	HasDownscale      float64
 	AudioEncodeCount  float64
 	IsIOOnly          float64
+	OnCPUOverflow     bool
 	WorkloadClass     WorkloadClass
 }
 
 // ActiveMix summarizes the currently running workload on a single node.
 type ActiveMix struct {
-	TotalJobs    int
-	ActiveVideo  float64
-	ActiveTonemap float64
-	ActiveAudio  float64
-	ActiveIO     float64
+	TotalJobs      int
+	ActiveVideo    float64
+	ActiveCPUVideo float64
+	ActiveTonemap  float64
+	ActiveAudio    float64
+	ActiveIO       float64
 }
 
 // ExtractJobFeatures builds engineered input features from a job's media metadata and task diff.
@@ -122,13 +125,17 @@ func BuildFeatureVector(f JobFeatures, mix ActiveMix, isRemote bool, clusterActi
 	if isRemote {
 		remote = 1.0
 	}
-	hasAudio := 0.0
-	if f.AudioEncodeCount > 0 {
-		hasAudio = 1.0
+	usesCPULoad := 0.0
+	if f.AudioEncodeCount > 0 || f.OnCPUOverflow {
+		usesCPULoad = 1.0
+	}
+	usesGPUVideo := f.HasVideoTranscode
+	if f.OnCPUOverflow {
+		usesGPUVideo = 0
 	}
 	return [featureVecLen]float64{
 		1.0,                                                   // 0: bias
-		f.HasVideoTranscode,                                   // 1: video transcode
+		usesGPUVideo,                                          // 1: video transcode on GPU
 		f.HasTonemap,                                          // 2: CPU tonemap
 		math.Min(2.0, f.Megapixels/8.29),                      // 3: resolution normalized to 4K
 		math.Min(2.0, f.AudioEncodeCount/4.0),                 // 4: audio encode tracks
@@ -136,9 +143,9 @@ func BuildFeatureVector(f JobFeatures, mix ActiveMix, isRemote bool, clusterActi
 		math.Min(2.5, f.FileSizeGB/20.0),                      // 6: file size pressure
 		remote,                                                // 7: remote HTTP streaming
 		f.HasTonemap * mix.ActiveTonemap,                      // 8: tonemap CPU contention
-		f.HasVideoTranscode * mix.ActiveVideo,                 // 9: GPU/NVENC contention
-		hasAudio * (mix.ActiveAudio + mix.ActiveTonemap),      // 10: CPU audio contention
-		(remote + f.IsIOOnly) * math.Min(4.0, clusterActiveIO), // 11: server disk/NIC I/O contention
+		usesGPUVideo * mix.ActiveVideo,                        // 9: GPU/NVENC contention
+		usesCPULoad * (mix.ActiveAudio + mix.ActiveTonemap + mix.ActiveCPUVideo), // 10: CPU audio/software-video contention
+		(remote + f.IsIOOnly) * math.Min(4.0, clusterActiveIO),                   // 11: server disk/NIC I/O contention
 	}
 }
 
@@ -184,6 +191,10 @@ func (m *WorkModel) EstimateSoloWorkSec(nodeID string, f JobFeatures) float64 {
 	case ClassTonemap:
 		// 4K tonemap is ~1.2x realtime; 1080p is ~0.4x realtime
 		scaleFactor := math.Max(0.35, f.Megapixels/6.5)
+		prior = dur*scaleFactor + f.AudioEncodeCount*dur*0.04 + f.FileSizeGB*0.8
+	case ClassVideoCPU:
+		// Software CPU video encode (overflowed GPU job) is significantly slower than NVENC
+		scaleFactor := math.Max(0.75, f.Megapixels/2.2)
 		prior = dur*scaleFactor + f.AudioEncodeCount*dur*0.04 + f.FileSizeGB*0.8
 	case ClassVideoGPU:
 		// 4K NVENC ~0.35x realtime; 1080p ~0.15x realtime

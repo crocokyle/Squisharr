@@ -351,7 +351,7 @@ func (s *Scheduler) ClaimRemoteJob(ctx context.Context, req *nodegrpc.ClaimJobRe
 			s.Tracker.SetStage(job.ID, "Starting on node")
 		}
 		if s.burnMeter != nil {
-			feat, workSec := s.loadJobFeaturesAndWork(req.NodeID, *job)
+			feat, workSec := s.loadJobFeaturesAndWork(req.NodeID, *job, forceCPU)
 			s.burnMeter.RegisterDispatch(job.ID, req.NodeID, feat, workSec, true, time.Now())
 		}
 		return &nodegrpc.ClaimJobResponse{

@@ -1156,7 +1156,7 @@ func (s *Scheduler) Start(ctx context.Context) {
 				j.WorkerType = slotType
 				jobStart := time.Now()
 				if s.burnMeter != nil {
-					feat, workSec := s.loadJobFeaturesAndWork("local", j)
+					feat, workSec := s.loadJobFeaturesAndWork("local", j, forceCPU)
 					s.burnMeter.RegisterDispatch(j.ID, "local", feat, workSec, false, jobStart)
 				}
 				s.activeWG.Add(1)

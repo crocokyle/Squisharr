@@ -148,3 +148,24 @@ func TestClusterAndNodeStatusReasons(t *testing.T) {
 		t.Fatalf("expected probing reason, got %q", got)
 	}
 }
+
+func TestCPUOverflowJobModelsCPUContentionAndSlowerSoloWork(t *testing.T) {
+	wm := NewWorkModel()
+	gpuFeat := JobFeatures{HasVideoTranscode: 1, Megapixels: 2.07, DurationSec: 1800, WorkloadClass: ClassVideoGPU}
+	cpuOverflowFeat := JobFeatures{HasVideoTranscode: 1, Megapixels: 2.07, DurationSec: 1800, OnCPUOverflow: true, WorkloadClass: ClassVideoCPU}
+
+	gpuWork := wm.EstimateSoloWorkSec("local", gpuFeat)
+	cpuWork := wm.EstimateSoloWorkSec("local", cpuOverflowFeat)
+	if cpuWork <= gpuWork*2 {
+		t.Fatalf("expected CPU-overflowed video work (%v) to significantly exceed GPU work (%v)", cpuWork, gpuWork)
+	}
+
+	mix := ActiveMix{TotalJobs: 1, ActiveVideo: 1, ActiveCPUVideo: 1}
+	fv := BuildFeatureVector(cpuOverflowFeat, mix, false, 0)
+	if fv[9] != 0 {
+		t.Fatalf("expected CPU-overflowed video job to have 0 GPU contention feature, got %v", fv[9])
+	}
+	if fv[10] <= 0 {
+		t.Fatalf("expected CPU-overflowed video job to contribute to CPU contention feature, got %v", fv[10])
+	}
+}
