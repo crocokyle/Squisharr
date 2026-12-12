@@ -410,3 +410,44 @@ func TestActiveBurnRateByNode(t *testing.T) {
 		t.Fatalf("expected local burn rate=0.75 after unregister, got %v", got["local"])
 	}
 }
+
+func TestNodeStatusReasonScaleBack(t *testing.T) {
+	sched := New(nil, nil, config.Config{}, compiler.NVENCProvider{}, "nonexistent-ffmpeg", "ffprobe")
+	sched.SetIntelligentQueuing(true)
+	now := time.Now()
+	feat := JobFeatures{HasVideoTranscode: 1, Megapixels: 2.07, DurationSec: 1800, WorkloadClass: ClassVideoGPU}
+
+	sched.burnMeter.RegisterDispatch("j1", "anuhea", feat, 200, true, now)
+	sched.burnMeter.mu.Lock()
+	sched.burnMeter.active["j1"].BurnEMA = 1.0
+	sched.burnMeter.mu.Unlock()
+
+	sched.burnMeter.RegisterDispatch("j2", "anuhea", feat, 200, true, now.Add(time.Second))
+
+	// Simulate failed +1 probe on j2 (total burn stayed 1.0 -> delta=0.0) -> enters cooldown & sets scaleBackTarget = 1.
+	sched.burnMeter.mu.Lock()
+	sched.burnMeter.active["j1"].BurnEMA = 0.5
+	sched.burnMeter.active["j2"].BurnEMA = 0.5
+	sched.burnMeter.active["j2"].Samples = 2
+	sched.burnMeter.mu.Unlock()
+	sched.burnMeter.SampleAndEvaluateProbes(nil, now.Add(probeSettleDuration+2*time.Second))
+
+	caps := WorkerCounts{GPU: 4, CPU: 2, IO: 1}
+	msgCooldown := sched.NodeStatusReason("anuhea", true, false, "active", caps, now.Add(probeSettleDuration+3*time.Second))
+	if msgCooldown != "Whoa, too much! Scaling back as jobs finish" {
+		t.Fatalf("expected cooldown scale-back message, got %q", msgCooldown)
+	}
+
+	// After cooldown expires, while 2 jobs are still running (> target 1), should still report scaling back.
+	msgAfterCooldown := sched.NodeStatusReason("anuhea", true, false, "active", caps, now.Add(probeSettleDuration+probeFailCooldown+5*time.Second))
+	if msgAfterCooldown != "Model learned we're overloaded... scaling back as jobs finish" {
+		t.Fatalf("expected post-cooldown scale-back message, got %q", msgAfterCooldown)
+	}
+
+	// Once j2 finishes and count drops to target (1), scale-back clears.
+	sched.burnMeter.UnregisterJob("j2", true, 120)
+	msgDrained := sched.NodeStatusReason("anuhea", true, false, "active", caps, now.Add(probeSettleDuration+probeFailCooldown+10*time.Second))
+	if msgDrained == msgCooldown || msgDrained == msgAfterCooldown {
+		t.Fatalf("expected scale-back message to clear after draining to target, got %q", msgDrained)
+	}
+}

@@ -44,12 +44,13 @@ type admissionProbe struct {
 // BurnMeter tracks cluster-wide queue work burn rate (B_cluster) and runs 10-second
 // empirical before/after probes whenever concurrency increases on a node.
 type BurnMeter struct {
-	mu            sync.Mutex
-	model         *WorkModel
-	active        map[string]*activeBurnJob
-	probes        map[string]*admissionProbe
-	cooldownUntil map[string]time.Time
-	lastExplore   map[string]time.Time
+	mu              sync.Mutex
+	model           *WorkModel
+	active          map[string]*activeBurnJob
+	probes          map[string]*admissionProbe
+	cooldownUntil   map[string]time.Time
+	lastExplore     map[string]time.Time
+	scaleBackTarget map[string]int
 }
 
 func NewBurnMeter(model *WorkModel) *BurnMeter {
@@ -57,11 +58,12 @@ func NewBurnMeter(model *WorkModel) *BurnMeter {
 		model = NewWorkModel()
 	}
 	return &BurnMeter{
-		model:         model,
-		active:        make(map[string]*activeBurnJob),
-		probes:        make(map[string]*admissionProbe),
-		cooldownUntil: make(map[string]time.Time),
-		lastExplore:   make(map[string]time.Time),
+		model:           model,
+		active:          make(map[string]*activeBurnJob),
+		probes:          make(map[string]*admissionProbe),
+		cooldownUntil:   make(map[string]time.Time),
+		lastExplore:     make(map[string]time.Time),
+		scaleBackTarget: make(map[string]int),
 	}
 }
 
@@ -103,6 +105,19 @@ func (bm *BurnMeter) UnregisterJob(jobID string, completed bool, actualDurSec fl
 	st, ok := bm.active[jobID]
 	delete(bm.active, jobID)
 	delete(bm.probes, jobID)
+	if ok {
+		if target, has := bm.scaleBackTarget[st.NodeID]; has {
+			rem := 0
+			for _, a := range bm.active {
+				if a.NodeID == st.NodeID {
+					rem++
+				}
+			}
+			if rem <= target {
+				delete(bm.scaleBackTarget, st.NodeID)
+			}
+		}
+	}
 	bm.mu.Unlock()
 
 	if ok && completed && actualDurSec > 1.0 {
@@ -249,8 +264,20 @@ func (bm *BurnMeter) SampleAndEvaluateProbes(tracker *progress.Tracker, now time
 		})
 		if delta <= minAdmissionGain {
 			bm.cooldownUntil[p.NodeID] = now.Add(probeFailCooldown)
+			activeOnNode := 0
+			for _, a := range bm.active {
+				if a.NodeID == p.NodeID {
+					activeOnNode++
+				}
+			}
+			target := activeOnNode - 1
+			if target < 1 {
+				target = 1
+			}
+			bm.scaleBackTarget[p.NodeID] = target
 		} else {
 			delete(bm.cooldownUntil, p.NodeID)
+			delete(bm.scaleBackTarget, p.NodeID)
 		}
 		delete(bm.probes, jobID)
 	}
@@ -560,13 +587,18 @@ func (s *Scheduler) NodeStatusReason(nodeID string, isRemote, paused bool, sched
 	}
 	until, hasCooldown := s.burnMeter.cooldownUntil[nodeID]
 	inCooldown := hasCooldown && now.Before(until)
+	target, hasScaleBack := s.burnMeter.scaleBackTarget[nodeID]
+	scalingBack := hasScaleBack && mix.TotalJobs > target
 	s.burnMeter.mu.Unlock()
 
 	if hasProbe {
 		return "Testing the waters with +1 more job..."
 	}
 	if inCooldown {
-		return "Whoa, too much! Holding steady here"
+		return "Whoa, too much! Scaling back as jobs finish"
+	}
+	if scalingBack {
+		return "Model learned we're overloaded... scaling back as jobs finish"
 	}
 	if mix.TotalJobs == 0 && totalActive == 0 {
 		if isRemote && (s.GetServerIOWait() >= 55 || s.remoteDeliveryPending.Load() >= 2) {
