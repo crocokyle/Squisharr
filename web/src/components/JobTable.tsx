@@ -905,7 +905,15 @@ export function JobTable({ tab, mode = 'live', refreshKey = 0, searchQuery = '',
       )}
 
       {deleteTarget && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4" role="dialog" aria-modal="true" aria-label="Delete Source File">
+        <div
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setDeleteTarget(null);
+          }}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Delete Source File"
+        >
           <div className="w-full max-w-md space-y-4 rounded-xl border border-rose-500/30 bg-neutral-950 p-5 shadow-2xl">
             <h3 className="text-sm font-semibold text-rose-300">Permanently Delete Source File?</h3>
             <p className="text-xs text-neutral-300">

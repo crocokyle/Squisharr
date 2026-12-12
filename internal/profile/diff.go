@@ -21,16 +21,19 @@ const (
 
 // Task represents a single declarative diff item required to reach the TargetProfile.
 type Task struct {
-	Type          TaskType `json:"type"`
-	TargetCodec   string   `json:"target_codec,omitempty"`
-	TargetHeight  int      `json:"target_height,omitempty"`
-	QualityPreset string   `json:"quality_preset,omitempty"`
-	TonemapSDR    bool     `json:"tonemap_sdr,omitempty"`
-	PreserveHDR10 bool     `json:"preserve_hdr10,omitempty"`
-	KeepIndices   []int    `json:"keep_indices,omitempty"`
-	MaxChannels   int      `json:"max_channels,omitempty"`
-	TargetFormat  string   `json:"target_format,omitempty"`
-	StripAll      bool     `json:"strip_all,omitempty"`
+	Type             TaskType `json:"type"`
+	SourceCodec      string   `json:"source_codec,omitempty"`
+	TargetCodec      string   `json:"target_codec,omitempty"`
+	TargetHeight     int      `json:"target_height,omitempty"`
+	MaxBitrateKbps   int      `json:"max_bitrate_kbps,omitempty"`
+	QualityPreset    string   `json:"quality_preset,omitempty"`
+	TonemapSDR       bool     `json:"tonemap_sdr,omitempty"`
+	PreserveHDR10    bool     `json:"preserve_hdr10,omitempty"`
+	KeepIndices      []int    `json:"keep_indices,omitempty"`
+	MaxChannels      int      `json:"max_channels,omitempty"`
+	LanguageFiltered bool     `json:"language_filtered,omitempty"`
+	TargetFormat     string   `json:"target_format,omitempty"`
+	StripAll         bool     `json:"strip_all,omitempty"`
 }
 
 // DiffResult holds the evaluation outcome of a file against a TargetProfile.
@@ -72,8 +75,10 @@ func Evaluate(spec TargetProfileSpec, probe *scanner.ProbeResult, filePath strin
 	if len(videos) > 0 {
 		v := videos[0]
 		needVideoTranscode := false
-		targetCodec := strings.ToLower(v.CodecName)
+		sourceCodec := strings.ToLower(v.CodecName)
+		targetCodec := sourceCodec
 		targetHeight := 0
+		maxBitrateCap := 0
 		tonemapSDR := false
 		preserveHDR10 := v.IsHDR() && spec.Video.HDRMode == HDRPreserve
 
@@ -119,6 +124,7 @@ func Evaluate(spec TargetProfileSpec, probe *scanner.ProbeResult, filePath strin
 			thresholdKbps := int(float64(maxKbps) * 1.15)
 			if v.BitrateKbps(probe.Format.BitRate) > thresholdKbps {
 				needVideoTranscode = true
+				maxBitrateCap = maxKbps
 			}
 		}
 
@@ -126,12 +132,14 @@ func Evaluate(spec TargetProfileSpec, probe *scanner.ProbeResult, filePath strin
 			res.Compliant = false
 			res.WorkerType = db.WorkerGPU
 			res.Tasks = append(res.Tasks, Task{
-				Type:          TaskVideoTranscode,
-				TargetCodec:   targetCodec,
-				TargetHeight:  targetHeight,
-				QualityPreset: string(spec.Video.QualityPreset),
-				TonemapSDR:    tonemapSDR,
-				PreserveHDR10: preserveHDR10,
+				Type:           TaskVideoTranscode,
+				SourceCodec:    sourceCodec,
+				TargetCodec:    targetCodec,
+				TargetHeight:   targetHeight,
+				MaxBitrateKbps: maxBitrateCap,
+				QualityPreset:  string(spec.Video.QualityPreset),
+				TonemapSDR:     tonemapSDR,
+				PreserveHDR10:  preserveHDR10,
 			})
 		}
 	}
@@ -142,6 +150,7 @@ func Evaluate(spec TargetProfileSpec, probe *scanner.ProbeResult, filePath strin
 		keepIndices := make([]int, 0, len(audios))
 		droppedAny := false
 		needAudioTranscode := false
+		needChannelDownmix := false
 
 		if len(spec.Audio.KeepLanguages) > 0 {
 			for _, a := range audios {
@@ -176,6 +185,7 @@ func Evaluate(spec TargetProfileSpec, probe *scanner.ProbeResult, filePath strin
 			}
 			if spec.Audio.MaxChannels > 0 && a.Channels > spec.Audio.MaxChannels {
 				needAudioTranscode = true
+				needChannelDownmix = true
 			}
 		}
 
@@ -188,11 +198,16 @@ func Evaluate(spec TargetProfileSpec, probe *scanner.ProbeResult, filePath strin
 			if needAudioTranscode && spec.Audio.Codec != "" && spec.Audio.Codec != "ignore" {
 				codec = spec.Audio.Codec
 			}
+			maxCh := 0
+			if needChannelDownmix {
+				maxCh = spec.Audio.MaxChannels
+			}
 			res.Tasks = append(res.Tasks, Task{
-				Type:        TaskAudioFilter,
-				KeepIndices: keepIndices,
-				TargetCodec: codec,
-				MaxChannels: spec.Audio.MaxChannels,
+				Type:             TaskAudioFilter,
+				KeepIndices:      keepIndices,
+				TargetCodec:      codec,
+				MaxChannels:      maxCh,
+				LanguageFiltered: droppedAny,
 			})
 		}
 	}

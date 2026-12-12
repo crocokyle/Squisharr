@@ -2,11 +2,14 @@ import { EnrichedJob } from '../api';
 
 export interface TaskDiffItem {
   type: 'video_transcode' | 'audio_filter' | 'subtitle_filter' | 'container_remux';
+  source_codec?: string;
   target_codec?: string;
   target_height?: number;
+  max_bitrate_kbps?: number;
   tonemap_sdr?: boolean;
   preserve_hdr10?: boolean;
   max_channels?: number;
+  language_filtered?: boolean;
   target_format?: string;
   strip_all?: boolean;
 }
@@ -93,7 +96,10 @@ export function getWorkerCriteriaBadges(job: Pick<EnrichedJob, 'task_diff_json'>
 
   for (const t of tasks) {
     if (t.type === 'video_transcode') {
-      if (t.target_codec) {
+      const codecChanged = Boolean(
+        t.target_codec && (!t.source_codec || t.target_codec.toLowerCase() !== t.source_codec.toLowerCase()),
+      );
+      if (codecChanged && t.target_codec) {
         badges.push({
           label: 'video codec',
           title: `Target Video: ${t.target_codec.toUpperCase()} (GPU video transcode)`,
@@ -104,6 +110,13 @@ export function getWorkerCriteriaBadges(job: Pick<EnrichedJob, 'task_diff_json'>
         badges.push({
           label: 'resolution',
           title: `Scale video to ${t.target_height}p (GPU video transcode)`,
+          tone: 'gpu',
+        });
+      }
+      if (t.max_bitrate_kbps && t.max_bitrate_kbps > 0) {
+        badges.push({
+          label: 'max bitrate',
+          title: `Source bitrate exceeds ${t.max_bitrate_kbps.toLocaleString()} kbps cap (GPU video transcode)`,
           tone: 'gpu',
         });
       }
@@ -123,26 +136,25 @@ export function getWorkerCriteriaBadges(job: Pick<EnrichedJob, 'task_diff_json'>
     } else if (t.type === 'audio_filter') {
       const codecReencode = t.target_codec && t.target_codec !== 'copy' && t.target_codec !== 'ignore';
       const chReencode = Boolean(t.max_channels && t.max_channels > 0);
-      if (codecReencode || chReencode) {
-        if (codecReencode) {
-          badges.push({
-            label: 'audio codec',
-            title: `Target Audio: ${t.target_codec!.toUpperCase()} (CPU task if no video transcode)`,
-            tone: 'cpu',
-          });
-        }
-        if (chReencode) {
-          badges.push({
-            label: 'audio channels',
-            title: `Max ${t.max_channels}ch audio downmix`,
-            tone: 'cpu',
-          });
-        }
-      } else {
+      if (t.language_filtered || (!codecReencode && !chReencode)) {
         badges.push({
           label: 'audio language',
           title: 'Filtering audio tracks by language (I/O stream copy)',
           tone: 'io',
+        });
+      }
+      if (codecReencode) {
+        badges.push({
+          label: 'audio codec',
+          title: `Target Audio: ${t.target_codec!.toUpperCase()} (CPU task if no video transcode)`,
+          tone: 'cpu',
+        });
+      }
+      if (chReencode) {
+        badges.push({
+          label: 'audio channels',
+          title: `Max ${t.max_channels}ch audio downmix`,
+          tone: 'cpu',
         });
       }
     } else if (t.type === 'subtitle_filter') {

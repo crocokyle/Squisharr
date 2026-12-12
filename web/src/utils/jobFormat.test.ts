@@ -35,4 +35,17 @@ describe('jobFormat utilities', () => {
     expect(badges[3].tone).toBe('cpu');
     expect(badges[4].tone).toBe('io');
   });
+
+  it('omits video codec when source_codec matches target_codec and shows max bitrate & combined audio language', () => {
+    const badges = getWorkerCriteriaBadges({
+      task_diff_json: JSON.stringify([
+        { type: 'video_transcode', source_codec: 'hevc', target_codec: 'hevc', max_bitrate_kbps: 18000 },
+        { type: 'audio_filter', target_codec: 'aac', language_filtered: true },
+      ]),
+    });
+    expect(badges.map((b) => b.label)).toEqual(['max bitrate', 'audio language', 'audio codec']);
+    expect(badges[0].tone).toBe('gpu');
+    expect(badges[1].tone).toBe('io');
+    expect(badges[2].tone).toBe('cpu');
+  });
 });

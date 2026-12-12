@@ -52,6 +52,9 @@ export function FileBrowserModal({
 
   return (
     <div
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
       className="fixed inset-0 z-[60] flex items-center justify-center bg-black/75 p-4"
       role="dialog"
       aria-modal="true"

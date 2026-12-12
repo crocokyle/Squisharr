@@ -1141,7 +1141,12 @@ export function SetupWizard({ section = 'all' }: { section?: 'profiles' | 'libra
       )}
 
       {confirmAutoDeleteLib && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 p-4">
+        <div
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setConfirmAutoDeleteLib(null);
+          }}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 p-4"
+        >
           <div className="max-w-md rounded-xl border-2 border-rose-500 bg-neutral-950 p-6 shadow-2xl">
             <div className="flex items-center gap-3 text-rose-400">
               <AlertTriangle className="h-7 w-7 shrink-0" />

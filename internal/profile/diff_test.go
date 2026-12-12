@@ -169,3 +169,31 @@ func TestEvaluatePresetDefaultMaxBitrateAndUnlimitedOverride(t *testing.T) {
 		t.Fatalf("expected MaxBitrateKbps=0 override to allow unlimited bitrate, got %+v", resUnlimited)
 	}
 }
+
+func TestEvaluateTaskReasonFields(t *testing.T) {
+	spec := TargetProfileSpec{
+		Container: ContainerSpec{Mode: ModeAnyOf, Target: "mkv"},
+		Video:     VideoSpec{Mode: ModeAnyOf, Codecs: []string{"hevc"}, QualityPreset: QualityBalanced},
+		Audio:     AudioSpec{KeepLanguages: []string{"eng"}, Codec: "aac", MaxChannels: 6},
+	}
+	probe := &scanner.ProbeResult{
+		Format: scanner.ProbeFormat{BitRate: "50879000"},
+		Streams: []scanner.ProbeStream{
+			{Index: 0, CodecType: "video", CodecName: "hevc", Width: 1920, Height: 1080, BitRate: "49786329"},
+			{Index: 1, CodecType: "audio", CodecName: "ac3", Channels: 2, Tags: map[string]string{"language": "eng"}},
+			{Index: 2, CodecType: "audio", CodecName: "ac3", Channels: 2, Tags: map[string]string{"language": "jpn"}},
+		},
+	}
+	res := Evaluate(spec, probe, "/media/dracula.mkv")
+	if len(res.Tasks) != 2 {
+		t.Fatalf("expected 2 tasks, got %+v", res.Tasks)
+	}
+	vt := res.Tasks[0]
+	if vt.SourceCodec != "hevc" || vt.TargetCodec != "hevc" || vt.MaxBitrateKbps <= 0 {
+		t.Fatalf("expected hevc->hevc with MaxBitrateKbps set, got %+v", vt)
+	}
+	at := res.Tasks[1]
+	if at.MaxChannels != 0 || !at.LanguageFiltered || at.TargetCodec != "aac" {
+		t.Fatalf("expected MaxChannels=0 (2ch <= 6ch), LanguageFiltered=true, TargetCodec=aac, got %+v", at)
+	}
+}

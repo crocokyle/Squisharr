@@ -242,7 +242,13 @@ export function BeforeAfterSlider({ jobId, timestampSec, verificationJson }: Pro
           </div>
 
           <div
-            onClick={(e) => e.stopPropagation()}
+            onClick={(e) => {
+              if (e.target === e.currentTarget) {
+                setIsFullscreen(false);
+              } else {
+                e.stopPropagation();
+              }
+            }}
             className="flex min-h-0 flex-1 items-center justify-center"
           >
             {renderSlider(true)}
