@@ -703,13 +703,32 @@ export function Dashboard({
                   <YAxis yAxisId="pct" domain={[0, 100]} stroke="#737373" fontSize={11} unit="%" width={38} />
                   <YAxis yAxisId="work" hide />
                   <Tooltip
-                    contentStyle={{ backgroundColor: '#000000', borderColor: '#262626', fontSize: '12px' }}
-                    formatter={(value, name) => {
-                      const num = typeof value === 'number' ? value : Number(value);
-                      if (!Number.isFinite(num)) return [String(value ?? ''), String(name ?? '')];
-                      if (name === 'Saved (GB)') return [num.toFixed(2), name];
-                      if (name === 'Work Units/s') return [`${num.toLocaleString(undefined, { maximumFractionDigits: 2 })} wu/s`, name];
-                      return [num.toLocaleString(), String(name ?? '')];
+                    wrapperStyle={{ pointerEvents: 'none', zIndex: 20 }}
+                    content={({ active, payload }) => {
+                      if (!active || !payload || payload.length === 0) return null;
+                      return (
+                        <div className="rounded-md border border-neutral-800 bg-black/95 px-2.5 py-1.5 text-[11px] leading-tight shadow-xl">
+                          {payload.map((item) => {
+                            if (item.value === null || item.value === undefined) return null;
+                            const name = String(item.name ?? '');
+                            const num = typeof item.value === 'number' ? item.value : Number(item.value);
+                            let formatted = String(item.value);
+                            if (Number.isFinite(num)) {
+                              if (name === 'Work Units/s') {
+                                formatted = `${num.toLocaleString(undefined, { maximumFractionDigits: 2 })} wu/s`;
+                              } else {
+                                formatted = `${num.toLocaleString()}%`;
+                              }
+                            }
+                            return (
+                              <div key={String(item.dataKey ?? name)} className="flex items-center justify-between gap-3 py-0.5" style={{ color: item.color || '#e5e5e5' }}>
+                                <span>{name.replace(' %', '')}</span>
+                                <span className="font-mono">{formatted}</span>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      );
                     }}
                   />
                   {UTIL_METRICS.filter((m) => !hiddenNodeSeries[`${n.node_id}:${m.suffix}`]).map((m) => (
