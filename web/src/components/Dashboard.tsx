@@ -653,12 +653,11 @@ export function Dashboard({
   );
 
   const nodeUtilCard = mode === 'live' && (
-    <div className={`grid gap-3 ${util.nodes.length >= 2 ? 'grid-cols-2' : 'grid-cols-1'}`}>
+    <div className={`grid h-full gap-3 ${util.nodes.length >= 2 ? 'grid-cols-2' : 'grid-cols-1'}`}>
       {util.nodes.map((n) => {
-        const chartHeight = util.nodes.length >= 3 ? 'h-28' : 'h-64';
         return (
-          <div key={n.node_id} className="rounded-xl border border-neutral-800/80 bg-neutral-950 p-4">
-            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <div key={n.node_id} className="flex h-full flex-col rounded-xl border border-neutral-800/80 bg-neutral-950 p-4">
+            <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
               <h2 className="text-sm font-semibold text-white truncate">{n.label}</h2>
               <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
                 {UTIL_METRICS.map((m) => {
@@ -681,9 +680,9 @@ export function Dashboard({
                 })}
               </div>
             </div>
-            <div className={`${chartHeight} w-full`}>
+            <div className="min-h-[7rem] w-full flex-1">
               <ResponsiveContainer width="100%" height="100%">
-                <LineChart data={util.series}>
+                <LineChart data={util.series} margin={{ top: 6, right: 8, bottom: 0, left: 0 }}>
                   <CartesianGrid strokeDasharray="3 3" stroke="#171717" />
                   <XAxis dataKey="bucket" stroke="#737373" fontSize={11} />
                   <YAxis domain={[0, 100]} stroke="#737373" fontSize={11} unit="%" width={38} />
