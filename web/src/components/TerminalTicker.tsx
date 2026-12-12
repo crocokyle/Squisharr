@@ -18,22 +18,24 @@ function messageTemplateKey(s: string): string {
 export function TerminalTicker({ text, prefix = '>', className = '', testId }: TerminalTickerProps) {
   const [displayed, setDisplayed] = useState(text);
   const [typing, setTyping] = useState(false);
-  const templateRef = useRef(messageTemplateKey(text));
+  const templateKey = messageTemplateKey(text);
+  const prevTemplateRef = useRef(templateKey);
   const latestTextRef = useRef(text);
   latestTextRef.current = text;
 
   useEffect(() => {
-    const nextTemplate = messageTemplateKey(text);
-    if (nextTemplate === templateRef.current) {
-      // Only numeric values inside the same message changed — update in-place without re-typing.
-      if (!typing) {
-        setDisplayed(text);
-      }
+    if (!typing) {
+      setDisplayed(text);
+    }
+  }, [text, typing]);
+
+  useEffect(() => {
+    if (templateKey === prevTemplateRef.current) {
       return;
     }
-
-    templateRef.current = nextTemplate;
-    if (!text) {
+    prevTemplateRef.current = templateKey;
+    const curInitial = latestTextRef.current;
+    if (!curInitial) {
       setDisplayed('');
       setTyping(false);
       return;
@@ -42,7 +44,7 @@ export function TerminalTicker({ text, prefix = '>', className = '', testId }: T
     setDisplayed('');
     setTyping(true);
     let idx = 0;
-    const stepMs = text.length > 60 ? 12 : 18;
+    const stepMs = curInitial.length > 60 ? 12 : 18;
     const timer = window.setInterval(() => {
       idx += 1;
       const cur = latestTextRef.current;
@@ -53,7 +55,7 @@ export function TerminalTicker({ text, prefix = '>', className = '', testId }: T
       }
     }, stepMs);
     return () => window.clearInterval(timer);
-  }, [text]);
+  }, [templateKey]);
 
   return (
     <div
