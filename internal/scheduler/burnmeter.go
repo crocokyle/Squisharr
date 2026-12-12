@@ -245,6 +245,9 @@ func (bm *BurnMeter) nodeMixLocked(nodeID string) (ActiveMix, float64) {
 			mix.ActiveVideo += st.Features.HasVideoTranscode
 		}
 		mix.ActiveTonemap += st.Features.HasTonemap
+		if st.Features.UsesCPUTonemap() {
+			mix.ActiveCPUTonemap += st.Features.HasTonemap
+		}
 		if st.Features.AudioEncodeCount > 0 {
 			mix.ActiveAudio += 1.0
 		}
@@ -268,6 +271,7 @@ func (s *Scheduler) loadJobFeaturesAndWork(nodeID string, j db.Job, onCPUOverflo
 		}
 	}
 	feat := ExtractJobFeatures(mf, probe, j.TaskDiffJSON)
+	feat.HasOpenCLTonemap = s.nodeHasOpenCLTonemap(nodeID)
 	if onCPUOverflow && feat.HasVideoTranscode > 0 {
 		feat.OnCPUOverflow = true
 		if feat.HasTonemap == 0 {
@@ -276,6 +280,16 @@ func (s *Scheduler) loadJobFeaturesAndWork(nodeID string, j db.Job, onCPUOverflo
 	}
 	workSec := s.workModel.EstimateSoloWorkSec(nodeID, feat)
 	return feat, workSec
+}
+
+func (s *Scheduler) nodeHasOpenCLTonemap(nodeID string) bool {
+	if nodeID == "" || nodeID == "local" {
+		return s.HasOpenCLTonemap()
+	}
+	s.remoteOpenCLMu.RLock()
+	has := s.remoteOpenCL[nodeID]
+	s.remoteOpenCLMu.RUnlock()
+	return has
 }
 
 type jobCandidate struct {
@@ -365,7 +379,8 @@ func (s *Scheduler) SelectBestQueuedJob(
 		}
 
 		f := feats[i]
-		if !cpuHardwareAllowed && (j.WorkerType == db.WorkerCPU || slot == db.WorkerCPU || f.HasTonemap > 0 || f.AudioEncodeCount > 0) {
+		usesCPUTonemap := f.HasTonemap > 0 && (!f.HasOpenCLTonemap || f.IsDV5 > 0 || slot == db.WorkerCPU)
+		if !cpuHardwareAllowed && (j.WorkerType == db.WorkerCPU || slot == db.WorkerCPU || usesCPUTonemap || f.AudioEncodeCount > 0) {
 			continue
 		}
 		if !gpuHardwareAllowed && j.WorkerType == db.WorkerGPU {
@@ -512,9 +527,11 @@ func (s *Scheduler) NodeStatusReason(nodeID string, isRemote, paused bool, sched
 	}
 
 	// Check dominant learned contention term if adding another similar job is gated.
+	hasOpenCL := s.nodeHasOpenCLTonemap(nodeID)
 	probeFeat := JobFeatures{HasVideoTranscode: 1, Megapixels: 2.07}
 	if mix.ActiveTonemap > 0 {
 		probeFeat.HasTonemap = 1
+		probeFeat.HasOpenCLTonemap = hasOpenCL && mix.ActiveCPUTonemap == 0
 		probeFeat.Megapixels = 8.29
 	} else if mix.ActiveVideo == 0 && mix.ActiveAudio > 0 {
 		probeFeat.HasVideoTranscode = 0
@@ -549,6 +566,9 @@ func (s *Scheduler) NodeStatusReason(nodeID string, isRemote, paused bool, sched
 		}
 		switch worstIdx {
 		case 8:
+			if hasOpenCL && mix.ActiveCPUTonemap == 0 {
+				return "GPU is sweating over HDR tone-mapping"
+			}
 			return "CPU is sweating over HDR tone-mapping"
 		case 9:
 			return "My GPU is cookin'!"
@@ -559,10 +579,13 @@ func (s *Scheduler) NodeStatusReason(nodeID string, isRemote, paused bool, sched
 		}
 	}
 
-	if mix.TotalJobs >= 2 && ((mix.ActiveVideo > 0 && mix.ActiveAudio > 0) || (mix.ActiveTonemap > 0 && mix.ActiveVideo > mix.ActiveTonemap)) {
+	if mix.TotalJobs >= 2 && ((mix.ActiveVideo > 0 && mix.ActiveAudio > 0) || (mix.ActiveCPUTonemap > 0 && mix.ActiveVideo > mix.ActiveCPUTonemap)) {
 		return "Multitasking like a pro (mixing GPU & CPU)"
 	}
 	if mix.ActiveTonemap > 0 {
+		if hasOpenCL && mix.ActiveCPUTonemap == 0 {
+			return "Crunching HDR tone-mapping on the GPU"
+		}
 		return "Crunching HDR tone-mapping"
 	}
 	if mix.ActiveVideo > 0 || active.GPU > 0 {

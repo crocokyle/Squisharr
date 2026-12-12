@@ -80,6 +80,21 @@ type Scheduler struct {
 	lastReconcile         map[string]time.Time
 	openclOnce            sync.Once
 	openclTonemap         bool
+	remoteOpenCLMu        sync.RWMutex
+	remoteOpenCL          map[string]bool
+}
+
+// SetNodeOpenCLTonemap records whether a remote node supports OpenCL HDR->SDR tone-mapping.
+func (s *Scheduler) SetNodeOpenCLTonemap(nodeID string, has bool) {
+	if nodeID == "" || nodeID == "local" {
+		return
+	}
+	s.remoteOpenCLMu.Lock()
+	if s.remoteOpenCL == nil {
+		s.remoteOpenCL = make(map[string]bool)
+	}
+	s.remoteOpenCL[nodeID] = has
+	s.remoteOpenCLMu.Unlock()
 }
 
 // HasOpenCLTonemap lazily probes whether the local ffmpeg supports OpenCL HDR->SDR tone-mapping.
@@ -1303,7 +1318,7 @@ func (s *Scheduler) Start(ctx context.Context) {
 					if queued[i].WorkerType == db.WorkerCPU {
 						continue
 					}
-					if f, _ := s.loadJobFeaturesAndWork("local", queued[i], false); f.HasTonemap > 0 || f.AudioEncodeCount > 0 {
+					if f, _ := s.loadJobFeaturesAndWork("local", queued[i], false); f.UsesCPUTonemap() || f.AudioEncodeCount > 0 {
 						continue
 					}
 				}

@@ -179,6 +179,7 @@ func (s *Scheduler) ClaimRemoteJob(ctx context.Context, req *nodegrpc.ClaimJobRe
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	s.SetNodeOpenCLTonemap(req.NodeID, req.HasOpenCLTonemap)
 
 	smart := s.GetIntelligentQueuing()
 	effectiveAuto := smart
@@ -334,7 +335,8 @@ func (s *Scheduler) ClaimRemoteJob(ctx context.Context, req *nodegrpc.ClaimJobRe
 				return nil, false
 			}
 			f := ExtractJobFeatures(mf, &probe, job.TaskDiffJSON)
-			if f.HasTonemap > 0 || f.AudioEncodeCount > 0 {
+			f.HasOpenCLTonemap = req.HasOpenCLTonemap
+			if f.UsesCPUTonemap() || f.AudioEncodeCount > 0 {
 				return nil, false
 			}
 		}

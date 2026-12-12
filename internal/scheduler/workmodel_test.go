@@ -174,7 +174,7 @@ func TestCPUOverflowJobModelsCPUContentionAndSlowerSoloWork(t *testing.T) {
 }
 
 func TestScheduleCPUZeroBlocksCPUJobsAndOverflow(t *testing.T) {
-	sched := New(nil, nil, config.Config{}, compiler.NVENCProvider{}, "ffmpeg", "ffprobe")
+	sched := New(nil, nil, config.Config{}, compiler.NVENCProvider{}, "nonexistent-ffmpeg", "ffprobe")
 	now := time.Now()
 	slotOK := func(st db.WorkerType) bool { return st == db.WorkerGPU } // CPU=0
 
@@ -184,7 +184,13 @@ func TestScheduleCPUZeroBlocksCPUJobsAndOverflow(t *testing.T) {
 		{ID: "q-gpu-audio", WorkerType: db.WorkerGPU, TaskDiffJSON: `[{"type":"video_transcode"},{"type":"audio_filter"}]`, QueuedAt: now},
 	}
 	if best, _, _, _, ok := sched.SelectBestQueuedJob("local", cpuAndTonemapOnly, false, slotOK, true, true, false, true, now); ok {
-		t.Fatalf("expected CPU=0 schedule to block CPU/tonemap/audio jobs even with GPU overflow on, got %s", best.ID)
+		t.Fatalf("expected CPU=0 schedule to block CPU/tonemap/audio jobs when OpenCL unavailable, got %s", best.ID)
+	}
+
+	// OpenCL-capable node can run non-DV5 HDR tonemap on GPU even when CPU=0.
+	sched.SetNodeOpenCLTonemap("gpu-node", true)
+	if best, slot, _, _, ok := sched.SelectBestQueuedJob("gpu-node", cpuAndTonemapOnly, true, slotOK, true, true, false, true, now); !ok || best.ID != "q-tm" || slot != db.WorkerGPU {
+		t.Fatalf("expected OpenCL-capable GPU node to allow non-DV5 tonemap when CPU=0, got ok=%v id=%s slot=%s", ok, best.ID, slot)
 	}
 
 	pureGPU := append(cpuAndTonemapOnly, db.Job{
@@ -283,5 +289,56 @@ func TestWorkModelPersistsAcrossSchedulerRestarts(t *testing.T) {
 	sched3 := New(store, nil, config.Config{}, compiler.NVENCProvider{}, "ffmpeg", "ffprobe")
 	if got := sched3.workModel.EstimateSoloWorkSec("kyles-pc", tm); got == soloBefore {
 		t.Fatalf("expected ResetAutoScaleState to reset soloScale, still got %v", got)
+	}
+}
+
+func TestOpenCLTonemapModelAndStatusReasons(t *testing.T) {
+	wm := NewWorkModel()
+	cpuTM := JobFeatures{HasVideoTranscode: 1, HasTonemap: 1, Megapixels: 8.29, DurationSec: 1800, WorkloadClass: ClassTonemap}
+	gpuTM := JobFeatures{HasVideoTranscode: 1, HasTonemap: 1, Megapixels: 8.29, DurationSec: 1800, HasOpenCLTonemap: true, WorkloadClass: ClassTonemap}
+	dv5TM := JobFeatures{HasVideoTranscode: 1, HasTonemap: 1, IsDV5: 1, Megapixels: 8.29, DurationSec: 1800, HasOpenCLTonemap: true, WorkloadClass: ClassTonemap}
+
+	if gpuWork, cpuWork := wm.EstimateSoloWorkSec("n", gpuTM), wm.EstimateSoloWorkSec("n", cpuTM); gpuWork >= cpuWork*0.5 {
+		t.Fatalf("expected OpenCL GPU tonemap solo work (%v) to be much faster than CPU tonemap (%v)", gpuWork, cpuWork)
+	}
+	if dv5Work, cpuWork := wm.EstimateSoloWorkSec("n", dv5TM), wm.EstimateSoloWorkSec("n", cpuTM); dv5Work != cpuWork {
+		t.Fatalf("expected DV5 to fall back to CPU tonemap work (%v), got %v", cpuWork, dv5Work)
+	}
+
+	cpuMix := ActiveMix{TotalJobs: 1, ActiveVideo: 1, ActiveTonemap: 1, ActiveCPUTonemap: 1}
+	gpuMix := ActiveMix{TotalJobs: 1, ActiveVideo: 1, ActiveTonemap: 1, ActiveCPUTonemap: 0}
+	if fv := BuildFeatureVector(gpuTM, gpuMix, false, 0); fv[10] != 0 {
+		t.Fatalf("expected OpenCL tonemap to have 0 CPU contention feature, got %v", fv[10])
+	}
+	if fv := BuildFeatureVector(cpuTM, cpuMix, false, 0); fv[10] <= 0 {
+		t.Fatalf("expected CPU tonemap to contribute to CPU contention feature, got %v", fv[10])
+	}
+
+	sched := New(nil, nil, config.Config{}, compiler.NVENCProvider{}, "nonexistent-ffmpeg", "ffprobe")
+	now := time.Now()
+	sched.SetNodeOpenCLTonemap("gpu-node", true)
+	// With 2 active OpenCL tonemaps and saturation on weight[8], worstIdx==8 must report GPU sweating, not CPU.
+	sched.burnMeter.RegisterDispatch("j-gpu-tm1", "gpu-node", gpuTM, 400, true, now)
+	sched.burnMeter.RegisterDispatch("j-gpu-tm2", "gpu-node", gpuTM, 400, true, now)
+	delete(sched.burnMeter.probes, "j-gpu-tm2")
+	if got := sched.NodeStatusReason("gpu-node", true, false, "active", WorkerCounts{GPU: 4, CPU: 4, IO: 2}, now); got != "GPU is sweating over HDR tone-mapping" {
+		t.Fatalf("expected GPU HDR sweating status reason, got %q", got)
+	}
+
+	schedCPU := New(nil, nil, config.Config{}, compiler.NVENCProvider{}, "nonexistent-ffmpeg", "ffprobe")
+	schedCPU.SetNodeOpenCLTonemap("cpu-node", false)
+	schedCPU.burnMeter.RegisterDispatch("j-cpu-tm1", "cpu-node", cpuTM, 1800, true, now)
+	schedCPU.burnMeter.RegisterDispatch("j-cpu-tm2", "cpu-node", cpuTM, 1800, true, now)
+	delete(schedCPU.burnMeter.probes, "j-cpu-tm2")
+	if got := schedCPU.NodeStatusReason("cpu-node", true, false, "active", WorkerCounts{GPU: 4, CPU: 4, IO: 2}, now); got != "CPU is sweating over HDR tone-mapping" {
+		t.Fatalf("expected CPU HDR sweating status reason, got %q", got)
+	}
+
+	// Single local OpenCL tonemap when not saturated reports GPU HDR crunching.
+	sched2 := New(nil, nil, config.Config{}, compiler.NVENCProvider{}, "nonexistent-ffmpeg", "ffprobe")
+	sched2.SetNodeOpenCLTonemap("gpu-node", true)
+	sched2.burnMeter.RegisterDispatch("j-local-tm", "gpu-node", gpuTM, 400, false, now)
+	if got := sched2.NodeStatusReason("gpu-node", false, false, "active", WorkerCounts{GPU: 4, CPU: 4, IO: 2}, now); got != "Crunching HDR tone-mapping on the GPU" {
+		t.Fatalf("expected GPU HDR crunching status reason, got %q", got)
 	}
 }

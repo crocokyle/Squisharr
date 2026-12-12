@@ -382,6 +382,18 @@ func (h *Hub) IsJobCancelled(jobID string) bool {
 	return cancelled
 }
 
+// HasOpenCLTonemap reports whether the registered node supports OpenCL HDR->SDR tone-mapping.
+func (h *Hub) HasOpenCLTonemap(nodeID string) bool {
+	if h == nil || nodeID == "" {
+		return false
+	}
+	h.mu.RLock()
+	n, ok := h.nodes[nodeID]
+	has := ok && n.HasOpenCLTonemap
+	h.mu.RUnlock()
+	return has
+}
+
 // NodeCapabilities returns the list of worker capabilities supported by a node.
 func NodeCapabilities(hasNVENC bool) []string {
 	if hasNVENC {
