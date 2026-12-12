@@ -455,7 +455,7 @@ export function Dashboard({
               {([
                 { key: 'transcodes', label: 'Jobs', dotClass: 'bg-sky-400' },
                 { key: 'failures', label: 'Failures', dotClass: 'bg-rose-500' },
-                { key: 'work_units', label: 'Work/s', dotClass: 'bg-purple-400' },
+                { key: 'work_units', label: 'Work Units', dotClass: 'bg-purple-400' },
                 { key: 'saved_gb', label: 'Saved (GB)', dotClass: 'bg-emerald-400' },
               ] as const).map((s) => {
                 const active = !hiddenHistorySeries[s.key];
@@ -509,7 +509,7 @@ export function Dashboard({
                         let formatted = String(item.value);
                         if (Number.isFinite(num)) {
                           if (baseName === 'Saved (GB)') formatted = num.toFixed(2);
-                          else if (baseName === 'Work Units/s') formatted = `${num.toLocaleString(undefined, { maximumFractionDigits: num > 0 && num < 0.05 ? 3 : 2 })} wu/s`;
+                          else if (baseName === 'Work Units') formatted = num.toLocaleString(undefined, { maximumFractionDigits: 1 });
                           else formatted = num.toLocaleString();
                         }
                         rows.push({
@@ -590,7 +590,7 @@ export function Dashboard({
                       yAxisId="work"
                       type="monotone"
                       dataKey="work_units"
-                      name="Work Units/s"
+                      name="Work Units"
                       stroke="#a855f7"
                       strokeWidth={2}
                       dot={historyData.length <= 1 ? { r: 3 } : false}
@@ -602,7 +602,7 @@ export function Dashboard({
                       yAxisId="work"
                       type="linear"
                       dataKey="work_units_proj"
-                      name="Work Units/s (in progress)"
+                      name="Work Units (in progress)"
                       stroke="#a855f7"
                       strokeWidth={2}
                       strokeDasharray="4 4"
