@@ -223,15 +223,31 @@ func (d *DB) GetThroughputStats(granularity string, isTest bool, tzOffsetMinutes
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
+	bucketSec := throughputBucketSeconds(granularity)
 	for i := range out {
 		out[i].SavedGB = float64(out[i].SavedBytes) / (1024 * 1024 * 1024)
-		out[i].WorkUnits = math.Round(out[i].WorkUnits*10) / 10
+		out[i].WorkUnits = math.Round((out[i].WorkUnits/bucketSec)*10000) / 10000
 	}
 	// Reverse so the most recent 60 buckets are returned in chronological order.
 	for i, j := 0, len(out)-1; i < j; i, j = i+1, j-1 {
 		out[i], out[j] = out[j], out[i]
 	}
 	return out, nil
+}
+
+func throughputBucketSeconds(granularity string) float64 {
+	switch granularity {
+	case "minute":
+		return 60
+	case "10m":
+		return 600
+	case "hourly":
+		return 3600
+	case "weekly":
+		return 604800
+	default: // daily
+		return 86400
+	}
 }
 
 func estimateJobWorkUnits(origBytes int64, durSec float64, width, height int, taskDiffJSON string) float64 {

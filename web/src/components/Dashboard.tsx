@@ -20,7 +20,7 @@ const UTIL_METRICS = [
   { suffix: 'gpu', label: 'GPU', color: '#f97316' },
   { suffix: 'dec', label: 'DECODER', color: '#06b6d4' },
   { suffix: 'iowait', label: 'I/O', color: '#38bdf8' },
-  { suffix: 'work_units', label: 'Work Units', color: '#a855f7' },
+  { suffix: 'work_units', label: 'Work/s', color: '#a855f7' },
 ] as const;
 
 interface DashboardProps {
@@ -453,7 +453,7 @@ export function Dashboard({
               {([
                 { key: 'transcodes', label: 'Jobs', dotClass: 'bg-sky-400' },
                 { key: 'failures', label: 'Failures', dotClass: 'bg-rose-500' },
-                { key: 'work_units', label: 'Work Units', dotClass: 'bg-purple-400' },
+                { key: 'work_units', label: 'Work/s', dotClass: 'bg-purple-400' },
                 { key: 'saved_gb', label: 'Saved (GB)', dotClass: 'bg-emerald-400' },
               ] as const).map((s) => {
                 const active = !hiddenHistorySeries[s.key];
@@ -507,7 +507,7 @@ export function Dashboard({
                         let formatted = String(item.value);
                         if (Number.isFinite(num)) {
                           if (baseName === 'Saved (GB)') formatted = num.toFixed(2);
-                          else if (baseName === 'Work Units') formatted = num.toLocaleString(undefined, { maximumFractionDigits: 1 });
+                          else if (baseName === 'Work Units/s') formatted = `${num.toLocaleString(undefined, { maximumFractionDigits: num > 0 && num < 0.05 ? 3 : 2 })} wu/s`;
                           else formatted = num.toLocaleString();
                         }
                         rows.push({
@@ -588,7 +588,7 @@ export function Dashboard({
                       yAxisId="work"
                       type="monotone"
                       dataKey="work_units"
-                      name="Work Units"
+                      name="Work Units/s"
                       stroke="#a855f7"
                       strokeWidth={2}
                       dot={historyData.length <= 1 ? { r: 3 } : false}
@@ -600,7 +600,7 @@ export function Dashboard({
                       yAxisId="work"
                       type="linear"
                       dataKey="work_units_proj"
-                      name="Work Units (in progress)"
+                      name="Work Units/s (in progress)"
                       stroke="#a855f7"
                       strokeWidth={2}
                       strokeDasharray="4 4"
@@ -708,7 +708,7 @@ export function Dashboard({
                       const num = typeof value === 'number' ? value : Number(value);
                       if (!Number.isFinite(num)) return [String(value ?? ''), String(name ?? '')];
                       if (name === 'Saved (GB)') return [num.toFixed(2), name];
-                      if (name === 'Work Units') return [num.toLocaleString(undefined, { maximumFractionDigits: 1 }), name];
+                      if (name === 'Work Units/s') return [`${num.toLocaleString(undefined, { maximumFractionDigits: 2 })} wu/s`, name];
                       return [num.toLocaleString(), String(name ?? '')];
                     }}
                   />
@@ -718,7 +718,7 @@ export function Dashboard({
                       yAxisId={m.suffix === 'work_units' ? 'work' : 'pct'}
                       type="monotone"
                       dataKey={`${n.node_id}_${m.suffix}`}
-                      name={m.suffix === 'work_units' ? 'Work Units' : `${m.label} %`}
+                      name={m.suffix === 'work_units' ? 'Work Units/s' : `${m.label} %`}
                       stroke={m.color}
                       strokeWidth={2}
                       dot={false}

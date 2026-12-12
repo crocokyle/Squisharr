@@ -170,8 +170,8 @@ func (bm *BurnMeter) ClusterBurnRate() float64 {
 	return bm.clusterBurnLocked()
 }
 
-// ActiveWorkUnitsByNode returns the sum of active job work units (WorkSec) per node ID.
-func (s *Scheduler) ActiveWorkUnitsByNode() map[string]float64 {
+// ActiveBurnRateByNode returns the sum of active job burn rates (BurnEMA, in work units/sec) per node ID.
+func (s *Scheduler) ActiveBurnRateByNode() map[string]float64 {
 	out := make(map[string]float64)
 	if s == nil || s.burnMeter == nil {
 		return out
@@ -182,7 +182,7 @@ func (s *Scheduler) ActiveWorkUnitsByNode() map[string]float64 {
 		if nodeID == "" {
 			nodeID = "local"
 		}
-		out[nodeID] += st.WorkSec
+		out[nodeID] += st.BurnEMA
 	}
 	s.burnMeter.mu.Unlock()
 	return out

@@ -382,25 +382,31 @@ func TestBurnMeterExploresAfterExploreIntervalEvenWhenPredictedNegative(t *testi
 	}
 }
 
-func TestActiveWorkUnitsByNode(t *testing.T) {
+func TestActiveBurnRateByNode(t *testing.T) {
 	sched := New(nil, nil, config.Config{}, compiler.NVENCProvider{}, "nonexistent-ffmpeg", "ffprobe")
 	now := time.Now()
 	feat := JobFeatures{HasVideoTranscode: 1, Megapixels: 2.07, DurationSec: 1800, WorkloadClass: ClassVideoGPU}
-	sched.burnMeter.RegisterDispatch("j1", "local", feat, 120.5, false, now)
-	sched.burnMeter.RegisterDispatch("j2", "local", feat, 79.5, false, now)
-	sched.burnMeter.RegisterDispatch("j3", "anuhea", feat, 340.0, true, now)
+	sched.burnMeter.RegisterDispatch("j1", "local", feat, 120.0, false, now)
+	sched.burnMeter.RegisterDispatch("j2", "local", feat, 80.0, false, now)
+	sched.burnMeter.RegisterDispatch("j3", "anuhea", feat, 300.0, true, now)
 
-	got := sched.ActiveWorkUnitsByNode()
-	if got["local"] != 200.0 {
-		t.Fatalf("expected local work units=200.0, got %v", got["local"])
+	sched.burnMeter.mu.Lock()
+	sched.burnMeter.active["j1"].BurnEMA = 1.25
+	sched.burnMeter.active["j2"].BurnEMA = 0.75
+	sched.burnMeter.active["j3"].BurnEMA = 2.40
+	sched.burnMeter.mu.Unlock()
+
+	got := sched.ActiveBurnRateByNode()
+	if got["local"] != 2.0 {
+		t.Fatalf("expected local burn rate=2.0, got %v", got["local"])
 	}
-	if got["anuhea"] != 340.0 {
-		t.Fatalf("expected anuhea work units=340.0, got %v", got["anuhea"])
+	if got["anuhea"] != 2.40 {
+		t.Fatalf("expected anuhea burn rate=2.40, got %v", got["anuhea"])
 	}
 
 	sched.burnMeter.UnregisterJob("j1", true, 10)
-	got = sched.ActiveWorkUnitsByNode()
-	if got["local"] != 79.5 {
-		t.Fatalf("expected local work units=79.5 after unregister, got %v", got["local"])
+	got = sched.ActiveBurnRateByNode()
+	if got["local"] != 0.75 {
+		t.Fatalf("expected local burn rate=0.75 after unregister, got %v", got["local"])
 	}
 }
