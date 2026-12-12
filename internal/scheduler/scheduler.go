@@ -166,6 +166,9 @@ func New(store *db.DB, logStore *logs.Store, cfg config.Config, encoder compiler
 
 // CancelJob cancels a currently running job by ID, returning true if it was active.
 func (s *Scheduler) CancelJob(jobID string) bool {
+	if s.burnMeter != nil {
+		s.burnMeter.UnregisterJob(jobID, false, 0)
+	}
 	s.cancelMu.Lock()
 	cancel, ok := s.activeCancels[jobID]
 	s.cancelMu.Unlock()
@@ -1157,6 +1160,15 @@ func (s *Scheduler) Start(ctx context.Context) {
 		case <-ticker.C:
 			if s.burnMeter != nil {
 				nowTick := time.Now()
+				if s.store != nil {
+					if running, rErr := s.store.ListJobsByStatus(db.JobStatusRunning, 500); rErr == nil {
+						activeIDs := make(map[string]struct{}, len(running))
+						for _, rj := range running {
+							activeIDs[rj.ID] = struct{}{}
+						}
+						s.burnMeter.PruneInactive(activeIDs, nowTick)
+					}
+				}
 				s.burnMeter.SampleAndEvaluateProbes(s.Tracker, nowTick)
 				s.saveWorkModelState(false, nowTick)
 			}

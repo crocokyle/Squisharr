@@ -501,3 +501,32 @@ func TestBurnMeterUsesPerNodeDeltaIgnoringOtherNodes(t *testing.T) {
 		t.Fatal("expected kyles-pc to enter cooldown despite Anuhea spiking")
 	}
 }
+
+func TestCancelAndPruneInactiveClearsGhostBurnMeterJobs(t *testing.T) {
+	sched := New(nil, nil, config.Config{}, compiler.NVENCProvider{}, "nonexistent-ffmpeg", "ffprobe")
+	sched.SetIntelligentQueuing(true)
+	now := time.Now()
+	feat := JobFeatures{HasVideoTranscode: 1, Megapixels: 2.07, DurationSec: 1800, WorkloadClass: ClassVideoGPU}
+
+	// Register two remote jobs on anuhea and simulate scaleBackTarget=1.
+	sched.burnMeter.RegisterDispatch("remote-1", "anuhea", feat, 200, true, now)
+	sched.burnMeter.RegisterDispatch("remote-2", "anuhea", feat, 200, true, now)
+	sched.burnMeter.mu.Lock()
+	sched.burnMeter.scaleBackTarget["anuhea"] = 1
+	sched.burnMeter.mu.Unlock()
+
+	// CancelJob on a remote job (not in activeCancels) must immediately unregister it from BurnMeter.
+	sched.CancelJob("remote-2")
+	if got := sched.ClusterStatusReason(false); got == "Cruising at 0.00 work/s · 2 active jobs" {
+		t.Fatalf("expected remote-2 to be unregistered on CancelJob, got %q", got)
+	}
+	if !sched.burnMeter.CanAdmitAdditional("anuhea", now.Add(time.Second)) {
+		t.Fatal("expected CanAdmitAdditional=true after remote-2 cancelled down to target=1")
+	}
+
+	// PruneInactive must clear any remaining ghost job not in DB running set after 5s grace.
+	sched.burnMeter.PruneInactive(map[string]struct{}{}, now.Add(6*time.Second))
+	if got := sched.ClusterStatusReason(false); got != "All quiet... waiting for more media to squish" {
+		t.Fatalf("expected quiet cluster status after PruneInactive, got %q", got)
+	}
+}

@@ -125,6 +125,34 @@ func (bm *BurnMeter) UnregisterJob(jobID string, completed bool, actualDurSec fl
 	}
 }
 
+// PruneInactive removes any tracked jobs that are no longer running in the database
+// (e.g. cancelled or recovered) so ghost jobs cannot block new admissions or skew status.
+func (bm *BurnMeter) PruneInactive(runningIDs map[string]struct{}, now time.Time) {
+	bm.mu.Lock()
+	defer bm.mu.Unlock()
+	for jobID, st := range bm.active {
+		if _, ok := runningIDs[jobID]; ok {
+			continue
+		}
+		if now.Sub(st.LastSampleAt) < 5*time.Second {
+			continue
+		}
+		delete(bm.active, jobID)
+		delete(bm.probes, jobID)
+		if target, has := bm.scaleBackTarget[st.NodeID]; has {
+			rem := 0
+			for _, a := range bm.active {
+				if a.NodeID == st.NodeID {
+					rem++
+				}
+			}
+			if rem <= target {
+				delete(bm.scaleBackTarget, st.NodeID)
+			}
+		}
+	}
+}
+
 // CanAdmitAdditional returns true when nodeID is not waiting on an active 10s probe
 // or in a post-saturation cooldown. Idle nodes (0 active jobs) always return true.
 func (bm *BurnMeter) CanAdmitAdditional(nodeID string, now time.Time) bool {
