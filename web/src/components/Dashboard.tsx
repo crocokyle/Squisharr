@@ -44,7 +44,8 @@ export function Dashboard({
   jobTabsNode,
 }: DashboardProps) {
   const [granularity, setGranularity] = useState<'minute' | '10m' | 'hourly' | 'daily' | 'weekly'>('minute');
-  const [showSavedGB, setShowSavedGB] = useState(true);
+  const [hiddenHistorySeries, setHiddenHistorySeries] = useState<Record<string, boolean>>({});
+  const [hiddenNodeSeries, setHiddenNodeSeries] = useState<Record<string, boolean>>({});
   const [stats, setStats] = useState<DashboardStats | null>(null);
   const [nodes, setNodes] = useState<RemoteNode[]>([]);
   const [intelligentQueuing, setIntelligentQueuing] = useState<boolean>(true);
@@ -447,38 +448,29 @@ export function Dashboard({
               <h2 className="text-base font-semibold text-white">Job History</h2>
               <p className="text-xs text-neutral-400">Completed files, failures, and storage space saved over time</p>
             </div>
-            <div className="flex flex-wrap items-center gap-3">
-              <div className="flex flex-wrap items-center gap-2.5 text-[11px]" aria-label="Job history legend">
-                <span className="inline-flex items-center gap-1 text-neutral-300">
-                  <span className="h-2 w-2 rounded-full bg-sky-400" />
-                  Transcodes
-                </span>
-                <span className="inline-flex items-center gap-1 text-neutral-300">
-                  <span className="h-2 w-2 rounded-full bg-rose-500" />
-                  Failures
-                </span>
-                <span className="inline-flex items-center gap-1 text-neutral-300">
-                  <span className="h-2 w-2 rounded-full bg-purple-400" />
-                  Work Units
-                </span>
-                {showSavedGB && (
-                  <span className="inline-flex items-center gap-1 text-neutral-300">
-                    <span className="h-2 w-2 rounded-full bg-emerald-400" />
-                    Saved (GB)
-                  </span>
-                )}
-              </div>
-              <label htmlFor={`overlay-saved-${mode}`} className="flex items-center gap-2 text-xs text-neutral-300">
-                <input
-                  id={`overlay-saved-${mode}`}
-                  name={`overlay-saved-${mode}`}
-                  type="checkbox"
-                  checked={showSavedGB}
-                  onChange={(e) => setShowSavedGB(e.target.checked)}
-                  className="rounded border-neutral-700 bg-black"
-                />
-                Overlay Space Saved (GB)
-              </label>
+            <div className="flex flex-wrap items-center gap-2.5 text-[11px]" aria-label="Job history legend">
+              {([
+                { key: 'transcodes', label: 'Jobs', dotClass: 'bg-sky-400' },
+                { key: 'failures', label: 'Failures', dotClass: 'bg-rose-500' },
+                { key: 'work_units', label: 'Work Units', dotClass: 'bg-purple-400' },
+                { key: 'saved_gb', label: 'Saved (GB)', dotClass: 'bg-emerald-400' },
+              ] as const).map((s) => {
+                const active = !hiddenHistorySeries[s.key];
+                return (
+                  <button
+                    key={s.key}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => setHiddenHistorySeries((prev) => ({ ...prev, [s.key]: !prev[s.key] }))}
+                    className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 transition-opacity hover:bg-neutral-900 ${
+                      active ? 'text-neutral-300' : 'text-neutral-600 line-through opacity-50'
+                    }`}
+                  >
+                    <span className={`h-2 w-2 rounded-full ${s.dotClass}`} />
+                    {s.label}
+                  </button>
+                );
+              })}
             </div>
           </div>
 
@@ -498,7 +490,7 @@ export function Dashboard({
                   <XAxis dataKey="bucket" stroke="#737373" fontSize={12} />
                   <YAxis yAxisId="left" stroke="#38bdf8" fontSize={12} allowDecimals={false} width={36} />
                   <YAxis yAxisId="work" hide />
-                  {showSavedGB && <YAxis yAxisId="right" orientation="right" stroke="#34d399" fontSize={12} width={44} />}
+                  {!hiddenHistorySeries.saved_gb && <YAxis yAxisId="right" orientation="right" stroke="#34d399" fontSize={12} width={44} />}
                   <Tooltip
                     content={({ active, payload, label }) => {
                       if (!active || !payload || payload.length === 0) return null;
@@ -538,67 +530,79 @@ export function Dashboard({
                       );
                     }}
                   />
-                  <Line
-                    yAxisId="left"
-                    type="monotone"
-                    dataKey="count"
-                    name="Transcodes"
-                    stroke="#38bdf8"
-                    strokeWidth={2}
-                    dot={historyData.length <= 1 ? { r: 3 } : false}
-                  />
-                  <Line
-                    yAxisId="left"
-                    type="linear"
-                    dataKey="count_proj"
-                    name="Transcodes (in progress)"
-                    stroke="#38bdf8"
-                    strokeWidth={2}
-                    strokeDasharray="4 4"
-                    strokeOpacity={0.8}
-                    dot={false}
-                  />
-                  <Line
-                    yAxisId="left"
-                    type="monotone"
-                    dataKey="failed_count"
-                    name="Failures"
-                    stroke="#f43f5e"
-                    strokeWidth={2}
-                    dot={historyData.length <= 1 ? { r: 3 } : false}
-                  />
-                  <Line
-                    yAxisId="left"
-                    type="linear"
-                    dataKey="failed_count_proj"
-                    name="Failures (in progress)"
-                    stroke="#f43f5e"
-                    strokeWidth={2}
-                    strokeDasharray="4 4"
-                    strokeOpacity={0.8}
-                    dot={false}
-                  />
-                  <Line
-                    yAxisId="work"
-                    type="monotone"
-                    dataKey="work_units"
-                    name="Work Units"
-                    stroke="#a855f7"
-                    strokeWidth={2}
-                    dot={historyData.length <= 1 ? { r: 3 } : false}
-                  />
-                  <Line
-                    yAxisId="work"
-                    type="linear"
-                    dataKey="work_units_proj"
-                    name="Work Units (in progress)"
-                    stroke="#a855f7"
-                    strokeWidth={2}
-                    strokeDasharray="4 4"
-                    strokeOpacity={0.8}
-                    dot={false}
-                  />
-                  {showSavedGB && (
+                  {!hiddenHistorySeries.transcodes && (
+                    <>
+                      <Line
+                        yAxisId="left"
+                        type="monotone"
+                        dataKey="count"
+                        name="Jobs"
+                        stroke="#38bdf8"
+                        strokeWidth={2}
+                        dot={historyData.length <= 1 ? { r: 3 } : false}
+                      />
+                      <Line
+                        yAxisId="left"
+                        type="linear"
+                        dataKey="count_proj"
+                        name="Jobs (in progress)"
+                        stroke="#38bdf8"
+                        strokeWidth={2}
+                        strokeDasharray="4 4"
+                        strokeOpacity={0.8}
+                        dot={false}
+                      />
+                    </>
+                  )}
+                  {!hiddenHistorySeries.failures && (
+                    <>
+                      <Line
+                        yAxisId="left"
+                        type="monotone"
+                        dataKey="failed_count"
+                        name="Failures"
+                        stroke="#f43f5e"
+                        strokeWidth={2}
+                        dot={historyData.length <= 1 ? { r: 3 } : false}
+                      />
+                      <Line
+                        yAxisId="left"
+                        type="linear"
+                        dataKey="failed_count_proj"
+                        name="Failures (in progress)"
+                        stroke="#f43f5e"
+                        strokeWidth={2}
+                        strokeDasharray="4 4"
+                        strokeOpacity={0.8}
+                        dot={false}
+                      />
+                    </>
+                  )}
+                  {!hiddenHistorySeries.work_units && (
+                    <>
+                      <Line
+                        yAxisId="work"
+                        type="monotone"
+                        dataKey="work_units"
+                        name="Work Units"
+                        stroke="#a855f7"
+                        strokeWidth={2}
+                        dot={historyData.length <= 1 ? { r: 3 } : false}
+                      />
+                      <Line
+                        yAxisId="work"
+                        type="linear"
+                        dataKey="work_units_proj"
+                        name="Work Units (in progress)"
+                        stroke="#a855f7"
+                        strokeWidth={2}
+                        strokeDasharray="4 4"
+                        strokeOpacity={0.8}
+                        dot={false}
+                      />
+                    </>
+                  )}
+                  {!hiddenHistorySeries.saved_gb && (
                     <>
                       <Line
                         yAxisId="right"
@@ -656,13 +660,25 @@ export function Dashboard({
           <div key={n.node_id} className="rounded-xl border border-neutral-800/80 bg-neutral-950 p-4">
             <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
               <h2 className="text-sm font-semibold text-white truncate">{n.label}</h2>
-              <div className="flex flex-wrap items-center gap-2.5 text-[11px]">
-                {UTIL_METRICS.map((m) => (
-                  <span key={m.suffix} className="inline-flex items-center gap-1 text-neutral-300">
-                    <span className="h-2 w-2 rounded-full" style={{ backgroundColor: m.color }} />
-                    {m.label}
-                  </span>
-                ))}
+              <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                {UTIL_METRICS.map((m) => {
+                  const seriesKey = `${n.node_id}:${m.suffix}`;
+                  const active = !hiddenNodeSeries[seriesKey];
+                  return (
+                    <button
+                      key={m.suffix}
+                      type="button"
+                      aria-pressed={active}
+                      onClick={() => setHiddenNodeSeries((prev) => ({ ...prev, [seriesKey]: !prev[seriesKey] }))}
+                      className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 transition-opacity hover:bg-neutral-900 ${
+                        active ? 'text-neutral-300' : 'text-neutral-600 line-through opacity-50'
+                      }`}
+                    >
+                      <span className="h-2 w-2 rounded-full" style={{ backgroundColor: m.color }} />
+                      {m.label}
+                    </button>
+                  );
+                })}
               </div>
             </div>
             <div className={`${chartHeight} w-full`}>
@@ -681,7 +697,7 @@ export function Dashboard({
                       return [num.toLocaleString(), String(name ?? '')];
                     }}
                   />
-                  {UTIL_METRICS.map((m) => (
+                  {UTIL_METRICS.filter((m) => !hiddenNodeSeries[`${n.node_id}:${m.suffix}`]).map((m) => (
                     <Line
                       key={`${n.node_id}_${m.suffix}`}
                       type="monotone"
