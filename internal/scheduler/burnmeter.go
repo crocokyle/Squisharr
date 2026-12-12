@@ -544,10 +544,10 @@ func (s *Scheduler) ClusterStatusReason(paused bool) string {
 		return "Manual mode... chilling"
 	}
 	if probingNodes > 0 {
-		return fmt.Sprintf("Seeing if we can push +1 more job... (%.2fx speed · %.0f wu · %d active)", clusterBurn, activeWork, activeCount)
+		return fmt.Sprintf("Testing +1 job... (%.2f wu/s · %d active)", clusterBurn, activeCount)
 	}
 	if activeCount > 0 {
-		return fmt.Sprintf("Cruising at %.2fx cluster speed (%.0f work units) · %d active jobs", clusterBurn, activeWork, activeCount)
+		return fmt.Sprintf("Cruising at %.2f wu/s · %d active jobs", clusterBurn, activeCount)
 	}
 	return "All quiet... waiting for more media to squish"
 }
@@ -558,13 +558,13 @@ func (s *Scheduler) NodeStatusReason(nodeID string, isRemote, paused bool, sched
 		return "On a coffee break (paused)"
 	}
 	if schedState == "scheduled_off" {
-		return "Clocked out... finishing up current jobs"
+		return "Off the clock... finishing current jobs only"
 	}
 	active := s.countRunningJobsForNode(nodeID)
 	totalActive := active.GPU + active.CPU + active.IO
 	if !s.GetIntelligentQueuing() {
 		if totalActive > 0 {
-			return "Manual mode... sticking to fixed workers"
+			return "Manual mode... running fixed worker limits"
 		}
 		return "Manual mode... standing by"
 	}
@@ -592,17 +592,17 @@ func (s *Scheduler) NodeStatusReason(nodeID string, isRemote, paused bool, sched
 	s.burnMeter.mu.Unlock()
 
 	if hasProbe {
-		return "Testing the waters with +1 more job..."
+		return "Testing +1 job to see if burn rate climbs..."
 	}
 	if inCooldown {
-		return "Whoa, too much! Scaling back as jobs finish"
+		return "Burn rate stalled on +1... cooling down & scaling back"
 	}
 	if scalingBack {
 		return "Model learned we're overloaded... scaling back as jobs finish"
 	}
 	if mix.TotalJobs == 0 && totalActive == 0 {
 		if isRemote && (s.GetServerIOWait() >= 55 || s.remoteDeliveryPending.Load() >= 2) {
-			return "Waiting for the server's disks to catch up"
+			return "Holding off... waiting for server disk I/O to clear"
 		}
 		if schedState == "throttled" {
 			return "Taking it easy on schedule"
@@ -634,7 +634,7 @@ func (s *Scheduler) NodeStatusReason(nodeID string, isRemote, paused bool, sched
 			if (now.Unix()/20)%2 == 1 {
 				return "This is heavy man...do not disturb"
 			}
-			return "Locked in on one massive job... don't bother me"
+			return "Model says 1 heavy job is plenty... holding steady"
 		}
 		s.workModel.mu.RLock()
 		w, ok := s.workModel.weights[nodeID]
@@ -654,38 +654,34 @@ func (s *Scheduler) NodeStatusReason(nodeID string, isRemote, paused bool, sched
 		switch worstIdx {
 		case 8:
 			if mix.ActiveCPUTonemap > 0 {
-				return "CPU is sweating over HDR tone-mapping"
+				return "Model sees CPU tone-mapping at cap... holding steady"
 			}
-			return "GPU is sweating over HDR tone-mapping"
+			return "Model sees GPU tone-mapping at cap... holding steady"
 		case 9:
-			return "My GPU is cookin'!"
+			return "Model sees GPU encode at cap... holding steady"
 		case 10:
-			if mix.ActiveCPUVideo > 0 || mix.ActiveCPUTonemap > 0 {
-				return "CPU is busy juggling video & audio"
-			}
-			return "CPU is busy juggling audio & filters"
+			return "Model sees CPU threads at cap... holding steady"
 		case 11:
-			return "Waiting for the server's disks to catch up"
+			return "Model sees server disk/network I/O at cap... holding"
+		default:
+			return "Model predicts no gain from +1... holding steady"
 		}
 	}
 
 	if mix.TotalJobs >= 2 && ((active.GPU > 0 && active.CPU > 0) || (mix.ActiveVideo > 0 && (mix.ActiveCPUVideo > 0 || mix.ActiveCPUTonemap > 0))) {
-		return "Multitasking like a pro (mixing GPU & CPU)"
+		return "Balancing GPU & CPU mix... room for more work"
 	}
 	if mix.ActiveCPUVideo > 0 {
-		return "Helping out the GPU on CPU video"
+		return "Backfilling GPU work on CPU... looking for headroom"
 	}
 	if mix.ActiveTonemap > 0 {
-		if mix.ActiveCPUTonemap > 0 {
-			return "Crunching HDR tone-mapping on the CPU"
-		}
-		return "Crunching HDR tone-mapping on the GPU"
+		return "Headroom looks good... cruising on HDR tone-mapping"
 	}
 	if mix.ActiveVideo > 0 || active.GPU > 0 {
-		return "Squishing video on the GPU"
+		return "Headroom looks good... ready to scale if queue allows"
 	}
 	if mix.ActiveAudio > 0 || active.CPU > 0 {
-		return "Encoding audio on the CPU"
+		return "Light CPU audio load... plenty of room to scale"
 	}
-	return "Shuffling tracks (remuxing)"
+	return "Light I/O remux... plenty of room to scale"
 }
