@@ -3,31 +3,29 @@ export const BEST_RATIO = 0.01; // 99% squished
 
 type RGB = [number, number, number];
 
-const HEATMAP_STOPS: { t: number; rgb: RGB }[] = [
-  { t: 0.0, rgb: [52, 211, 153] },  // emerald-400 (#34d399) at -99%
-  { t: 0.45, rgb: [250, 204, 21] }, // yellow-400 (#facc15)
-  { t: 0.75, rgb: [251, 146, 60] }, // orange-400 (#fb923c)
-  { t: 1.0, rgb: [248, 113, 113] }, // red-400 (#f87171) at >= max_size_ratio
-];
+const GREEN_RGB: RGB = [52, 211, 153];  // emerald-400 (#34d399) at -100%
+const YELLOW_RGB: RGB = [250, 204, 21]; // yellow-400 (#facc15) at 0%
+const ORANGE_RGB: RGB = [251, 146, 60]; // orange-400 (#fb923c) above 0%
+const RED_RGB: RGB = [248, 113, 113];   // red-400 (#f87171) at >= maxRatio
+
+function lerpRGB(a: RGB, b: RGB, u: number): string {
+  const t = Math.min(1, Math.max(0, u));
+  const r = Math.round(a[0] + (b[0] - a[0]) * t);
+  const g = Math.round(a[1] + (b[1] - a[1]) * t);
+  const bl = Math.round(a[2] + (b[2] - a[2]) * t);
+  return `rgb(${r}, ${g}, ${bl})`;
+}
 
 export function computeSquishHeatmapColor(ratio: number, maxRatio = DEFAULT_MAX_RATIO): string {
-  const worst = maxRatio > BEST_RATIO ? maxRatio : DEFAULT_MAX_RATIO;
-  const denom = Math.max(0.01, worst - BEST_RATIO);
-  const t = Math.min(1, Math.max(0, (ratio - BEST_RATIO) / denom));
-
-  for (let i = 0; i < HEATMAP_STOPS.length - 1; i++) {
-    const a = HEATMAP_STOPS[i];
-    const b = HEATMAP_STOPS[i + 1];
-    if (t <= b.t) {
-      const u = (t - a.t) / (b.t - a.t);
-      const r = Math.round(a.rgb[0] + (b.rgb[0] - a.rgb[0]) * u);
-      const g = Math.round(a.rgb[1] + (b.rgb[1] - a.rgb[1]) * u);
-      const bl = Math.round(a.rgb[2] + (b.rgb[2] - a.rgb[2]) * u);
-      return `rgb(${r}, ${g}, ${bl})`;
-    }
+  // 0% to -100% (ratio <= 1.0): yellow -> green
+  if (ratio <= 1.0) {
+    return lerpRGB(YELLOW_RGB, GREEN_RGB, 1.0 - ratio);
   }
-  const last = HEATMAP_STOPS[HEATMAP_STOPS.length - 1].rgb;
-  return `rgb(${last[0]}, ${last[1]}, ${last[2]})`;
+  // > 0% up to maxRatio (ratio > 1.0): orange -> red (clamps to red if maxRatio <= 1.0 or ratio >= maxRatio)
+  if (maxRatio <= 1.0 || ratio >= maxRatio) {
+    return lerpRGB(ORANGE_RGB, RED_RGB, 1);
+  }
+  return lerpRGB(ORANGE_RGB, RED_RGB, (ratio - 1.0) / (maxRatio - 1.0));
 }
 
 export interface SquishDisplay {

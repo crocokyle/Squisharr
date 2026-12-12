@@ -2,22 +2,17 @@ import { describe, expect, it } from 'vitest';
 import { computeSquishHeatmapColor, formatSquishDisplay } from './compression';
 
 describe('computeSquishHeatmapColor', () => {
-  it('returns emerald green at or below 99% squished (ratio <= 0.01)', () => {
-    expect(computeSquishHeatmapColor(0.01, 0.98)).toBe('rgb(52, 211, 153)');
-    expect(computeSquishHeatmapColor(0.001, 0.98)).toBe('rgb(52, 211, 153)');
+  it('interpolates yellow to green from 0% (1.0) to -100% (0.0)', () => {
+    expect(computeSquishHeatmapColor(0.0, 0.98)).toBe('rgb(52, 211, 153)');
+    expect(computeSquishHeatmapColor(1.0, 0.98)).toBe('rgb(250, 204, 21)');
+    expect(computeSquishHeatmapColor(0.5, 0.98)).toBe('rgb(151, 208, 87)');
   });
 
-  it('returns red at or above maxRatio', () => {
-    expect(computeSquishHeatmapColor(0.98, 0.98)).toBe('rgb(248, 113, 113)');
-    expect(computeSquishHeatmapColor(1.25, 0.98)).toBe('rgb(248, 113, 113)');
-    expect(computeSquishHeatmapColor(0.85, 0.85)).toBe('rgb(248, 113, 113)');
-  });
-
-  it('interpolates through yellow and orange between best and maxRatio', () => {
-    const mid = computeSquishHeatmapColor(0.45, 0.98);
-    expect(mid).not.toBe('rgb(52, 211, 153)');
-    expect(mid).not.toBe('rgb(248, 113, 113)');
-    expect(mid).toMatch(/^rgb\(\d+, \d+, \d+\)$/);
+  it('interpolates orange to red from >0% to maxRatio and clamps to red at or above maxRatio', () => {
+    expect(computeSquishHeatmapColor(1.001, 1.2)).not.toBe('rgb(248, 113, 113)');
+    expect(computeSquishHeatmapColor(1.1, 1.2)).toBe('rgb(250, 129, 87)');
+    expect(computeSquishHeatmapColor(1.2, 1.2)).toBe('rgb(248, 113, 113)');
+    expect(computeSquishHeatmapColor(1.05, 0.98)).toBe('rgb(248, 113, 113)');
   });
 });
 
