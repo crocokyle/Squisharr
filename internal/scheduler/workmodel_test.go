@@ -192,3 +192,54 @@ func TestScheduleCPUZeroBlocksCPUJobsAndOverflow(t *testing.T) {
 		t.Fatalf("expected pure GPU job to run when GPU>0 and CPU=0, got ok=%v id=%s slot=%s", ok, best.ID, slot)
 	}
 }
+
+func TestOverflowPrefersLightestJobsOverHeavy4K(t *testing.T) {
+	store, err := db.Open(":memory:")
+	if err != nil {
+		t.Fatalf("db.Open: %v", err)
+	}
+	defer store.Close()
+
+	prof, _ := store.CreateProfile("HEVC", "{}")
+	lib, _ := store.CreateLibrary("Movies", []string{"/media"}, prof.ID, false, false)
+
+	heavyMF := &db.MediaFile{
+		LibraryID: lib.ID,
+		Path:      "/media/80gb_4k.mkv",
+		SizeBytes: 80 * 1024 * 1024 * 1024,
+		MtimeNS:   1,
+		FFprobeJSON: `{"format":{"duration":"7200"},"streams":[{"index":0,"codec_type":"video","codec_name":"hevc","width":3840,"height":2160,"color_transfer":"smpte2084"}]}`,
+		Status:    db.FileStatusQueued,
+	}
+	lightMF := &db.MediaFile{
+		LibraryID: lib.ID,
+		Path:      "/media/500mb_720p.mkv",
+		SizeBytes: 500 * 1024 * 1024,
+		MtimeNS:   2,
+		FFprobeJSON: `{"format":{"duration":"1200"},"streams":[{"index":0,"codec_type":"video","codec_name":"h264","width":1280,"height":720}]}`,
+		Status:    db.FileStatusQueued,
+	}
+	_ = store.UpsertMediaFile(heavyMF)
+	_ = store.UpsertMediaFile(lightMF)
+
+	sched := New(store, nil, config.Config{}, compiler.NVENCProvider{}, "ffmpeg", "ffprobe")
+	now := time.Now()
+	queued := []db.Job{
+		{ID: "heavy-4k", FileID: heavyMF.ID, LibraryID: lib.ID, WorkerType: db.WorkerGPU, TaskDiffJSON: `[{"type":"video_transcode","tonemap_sdr":true}]`, QueuedAt: now},
+		{ID: "light-720p", FileID: lightMF.ID, LibraryID: lib.ID, WorkerType: db.WorkerGPU, TaskDiffJSON: `[{"type":"video_transcode"}]`, QueuedAt: now},
+	}
+
+	// Only CPU slot is free (GPU busy): CPU overflow must pick the 500MB 720p job, NOT the 80GB 4K tonemap.
+	cpuOnlySlot := func(st db.WorkerType) bool { return st == db.WorkerCPU }
+	bestOverflow, slotOverflow, _, _, ok := sched.SelectBestQueuedJob("local", queued, false, cpuOnlySlot, true, false, true, true, now)
+	if !ok || bestOverflow.ID != "light-720p" || slotOverflow != db.WorkerCPU {
+		t.Fatalf("expected CPU overflow to pick light-720p, got ok=%v id=%s slot=%s", ok, bestOverflow.ID, slotOverflow)
+	}
+
+	// When native GPU slot is free: GPU must pick the heavy 80GB 4K job first (LPT).
+	gpuSlot := func(st db.WorkerType) bool { return st == db.WorkerGPU }
+	bestNative, slotNative, _, _, ok := sched.SelectBestQueuedJob("local", queued, false, gpuSlot, true, false, true, true, now)
+	if !ok || bestNative.ID != "heavy-4k" || slotNative != db.WorkerGPU {
+		t.Fatalf("expected native GPU to pick heavy-4k, got ok=%v id=%s slot=%s", ok, bestNative.ID, slotNative)
+	}
+}

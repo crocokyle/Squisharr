@@ -385,10 +385,18 @@ func (s *Scheduler) SelectBestQueuedJob(
 			continue
 		}
 
-		lptBoost := math.Min(0.25, (w/3600.0)*0.15)
 		bucketShare := bucketWork[f.WorkloadClass] / totalWork
 		ageBoost := math.Min(0.20, (now.Sub(j.QueuedAt).Minutes()/120.0)*0.20)
-		score := predGain + 0.15*bucketShare + lptBoost + ageBoost
+		var sizeWeight float64
+		if slot != j.WorkerType {
+			// Comparative advantage: overflow slots should pick the lightest jobs
+			// so heavy 4K/HDR jobs are preserved for native GPU/CPU hardware.
+			sizeWeight = -math.Min(0.85, (f.Megapixels/8.29)*0.35+(f.FileSizeGB/20.0)*0.25+(w/3600.0)*0.15)
+		} else {
+			// Native slots use LPT anchoring so heavy jobs start early and don't pile up at the end.
+			sizeWeight = math.Min(0.25, (w/3600.0)*0.15)
+		}
+		score := predGain + 0.15*bucketShare + sizeWeight + ageBoost
 
 		if best == nil || score > best.score {
 			best = &jobCandidate{
