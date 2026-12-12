@@ -654,13 +654,13 @@ export function Dashboard({
   );
 
   const nodeUtilCard = mode === 'live' && (
-    <div className={`grid h-full gap-3 ${util.nodes.length >= 2 ? 'grid-cols-2' : 'grid-cols-1'}`}>
+    <div className={`grid h-full min-h-0 auto-rows-fr gap-3 ${util.nodes.length >= 2 ? 'grid-cols-2' : 'grid-cols-1'}`}>
       {util.nodes.map((n) => {
         return (
-          <div key={n.node_id} className="flex h-full flex-col rounded-xl border border-neutral-800/80 bg-neutral-950 p-4">
-            <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+          <div key={n.node_id} className="flex h-full min-h-0 flex-col rounded-xl border border-neutral-800/80 bg-neutral-950 p-3">
+            <div className="mb-1.5 flex flex-wrap items-center justify-between gap-1.5">
               <h2 className="text-sm font-semibold text-white truncate">{n.label}</h2>
-              <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+              <div className="flex flex-wrap items-center gap-1 text-[10px]">
                 {UTIL_METRICS.map((m) => {
                   const seriesKey = `${n.node_id}:${m.suffix}`;
                   const active = !hiddenNodeSeries[seriesKey];
@@ -670,7 +670,7 @@ export function Dashboard({
                       type="button"
                       aria-pressed={active}
                       onClick={() => setHiddenNodeSeries((prev) => ({ ...prev, [seriesKey]: !prev[seriesKey] }))}
-                      className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 transition-opacity hover:bg-neutral-900 ${
+                      className={`inline-flex items-center gap-1 rounded px-1 py-0.5 transition-opacity hover:bg-neutral-900 ${
                         active ? 'text-neutral-300' : 'text-neutral-600 line-through opacity-50'
                       }`}
                     >
@@ -681,7 +681,7 @@ export function Dashboard({
                 })}
               </div>
             </div>
-            <div className="min-h-[7rem] w-full flex-1">
+            <div className="min-h-[5rem] w-full flex-1">
               <ResponsiveContainer width="100%" height="100%">
                 <LineChart data={util.series} margin={{ top: 6, right: 8, bottom: 0, left: 0 }}>
                   <CartesianGrid strokeDasharray="3 3" stroke="#171717" />
