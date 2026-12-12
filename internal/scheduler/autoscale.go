@@ -493,13 +493,17 @@ func (s *Scheduler) GetAutoScaleSnapshot() []AutoScaleNodeSnapshot {
 	return out
 }
 
-// ResetAutoScaleState clears all learned auto-scaler weights in memory and SQLite.
+// ResetAutoScaleState clears all learned auto-scaler and WorkModel weights in memory and SQLite.
 func (s *Scheduler) ResetAutoScaleState() error {
 	s.autoScaleMu.Lock()
 	s.autoScale = make(map[string]*nodeAutoScaleState)
 	s.lastAutoScaleSave = time.Time{}
 	s.autoScaleMu.Unlock()
+	if s.workModel != nil {
+		s.workModel.Reset()
+	}
 	if s.store != nil {
+		_ = s.store.SetAppSetting(workModelSettingKey, "{}")
 		return s.store.SetAppSetting(autoScaleSettingKey, "{}")
 	}
 	return nil

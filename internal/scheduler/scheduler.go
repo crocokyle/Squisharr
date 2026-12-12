@@ -133,6 +133,7 @@ func New(store *db.DB, logStore *logs.Store, cfg config.Config, encoder compiler
 	s.workModel = NewWorkModel()
 	s.burnMeter = NewBurnMeter(s.workModel)
 	s.loadAutoScaleState()
+	s.loadWorkModelState()
 	return s
 }
 
@@ -498,6 +499,41 @@ func (s *Scheduler) RecoverNodeJobs(nodeID string) (int64, error) {
 	return int64(len(jobIDs)), nil
 }
 
+func (s *Scheduler) loadWorkModelState() {
+	if s.store == nil || s.workModel == nil {
+		return
+	}
+	if raw, err := s.store.GetAppSetting(workModelSettingKey); err == nil && raw != "" {
+		_ = s.workModel.UnmarshalState(raw)
+	}
+}
+
+func (s *Scheduler) saveWorkModelState(force bool, now time.Time) {
+	if s.store == nil || s.workModel == nil {
+		return
+	}
+	s.workModel.mu.RLock()
+	dirty := s.workModel.dirty
+	lastSaved := s.workModel.lastSaved
+	s.workModel.mu.RUnlock()
+	if !dirty {
+		return
+	}
+	if !force && !lastSaved.IsZero() && now.Sub(lastSaved) < 30*time.Second {
+		return
+	}
+	raw, err := s.workModel.MarshalState()
+	if err != nil {
+		return
+	}
+	if err := s.store.SetAppSetting(workModelSettingKey, raw); err == nil {
+		s.workModel.mu.Lock()
+		s.workModel.dirty = false
+		s.workModel.lastSaved = now
+		s.workModel.mu.Unlock()
+	}
+}
+
 // Wait blocks until all in-flight local worker goroutines exit (so child ffmpeg processes are
 // killed and reaped on shutdown) or until timeout elapses.
 func (s *Scheduler) Wait(timeout time.Duration) {
@@ -510,6 +546,7 @@ func (s *Scheduler) Wait(timeout time.Duration) {
 	case <-done:
 	case <-time.After(timeout):
 	}
+	s.saveWorkModelState(true, time.Now())
 }
 
 // EnqueueLibrary evaluates pending files in lib against its TargetProfile and queues non-compliant ones.
@@ -1086,7 +1123,9 @@ func (s *Scheduler) Start(ctx context.Context) {
 			s.PurgeOrphanedCacheFiles(time.Now())
 		case <-ticker.C:
 			if s.burnMeter != nil {
-				s.burnMeter.SampleAndEvaluateProbes(s.Tracker, time.Now())
+				nowTick := time.Now()
+				s.burnMeter.SampleAndEvaluateProbes(s.Tracker, nowTick)
+				s.saveWorkModelState(false, nowTick)
 			}
 			if s.IsPaused() {
 				continue

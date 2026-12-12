@@ -5,6 +5,7 @@ import (
 	"math"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/crocokyle/Squisharr/internal/db"
 	"github.com/crocokyle/Squisharr/internal/profile"
@@ -166,11 +167,20 @@ func defaultGainWeights() [featureVecLen]float64 {
 	}
 }
 
+const workModelSettingKey = "work_model_v1"
+
+type persistedWorkModel struct {
+	Weights   map[string][featureVecLen]float64     `json:"weights,omitempty"`
+	SoloScale map[string]map[WorkloadClass]float64 `json:"solo_scale,omitempty"`
+}
+
 // WorkModel learns solo job durations (W_j) and empirical cluster burn-rate gains (delta B_cluster) per node.
 type WorkModel struct {
 	mu        sync.RWMutex
 	weights   map[string][featureVecLen]float64
 	soloScale map[string]map[WorkloadClass]float64
+	dirty     bool
+	lastSaved time.Time
 }
 
 func NewWorkModel() *WorkModel {
@@ -178,6 +188,59 @@ func NewWorkModel() *WorkModel {
 		weights:   make(map[string][featureVecLen]float64),
 		soloScale: make(map[string]map[WorkloadClass]float64),
 	}
+}
+
+func (m *WorkModel) Reset() {
+	m.mu.Lock()
+	m.weights = make(map[string][featureVecLen]float64)
+	m.soloScale = make(map[string]map[WorkloadClass]float64)
+	m.dirty = false
+	m.lastSaved = time.Time{}
+	m.mu.Unlock()
+}
+
+func (m *WorkModel) MarshalState() (string, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	snap := persistedWorkModel{
+		Weights:   make(map[string][featureVecLen]float64, len(m.weights)),
+		SoloScale: make(map[string]map[WorkloadClass]float64, len(m.soloScale)),
+	}
+	for k, v := range m.weights {
+		snap.Weights[k] = v
+	}
+	for nid, byClass := range m.soloScale {
+		cp := make(map[WorkloadClass]float64, len(byClass))
+		for c, s := range byClass {
+			cp[c] = s
+		}
+		snap.SoloScale[nid] = cp
+	}
+	b, err := json.Marshal(snap)
+	if err != nil {
+		return "", err
+	}
+	return string(b), nil
+}
+
+func (m *WorkModel) UnmarshalState(raw string) error {
+	if strings.TrimSpace(raw) == "" {
+		return nil
+	}
+	var snap persistedWorkModel
+	if err := json.Unmarshal([]byte(raw), &snap); err != nil {
+		return err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if snap.Weights != nil {
+		m.weights = snap.Weights
+	}
+	if snap.SoloScale != nil {
+		m.soloScale = snap.SoloScale
+	}
+	m.dirty = false
+	return nil
 }
 
 // EstimateSoloWorkSec predicts end-to-end solo wall-clock seconds (W_j) for a job on a baseline worker.
@@ -247,6 +310,7 @@ func (m *WorkModel) ObserveCompletion(nodeID string, f JobFeatures, actualSec fl
 		ratio = 5.0
 	}
 	byClass[f.WorkloadClass] = 0.85*cur + 0.15*ratio
+	m.dirty = true
 }
 
 // PredictGain predicts marginal cluster work burn-rate gain (delta B_cluster) from adding job f onto nodeID.
@@ -299,4 +363,5 @@ func (m *WorkModel) ObserveGain(nodeID string, x [featureVecLen]float64, observe
 		w[i] += lr*(err*x[i])/normSq - l2*(w[i]-prior[i])
 	}
 	m.weights[nodeID] = w
+	m.dirty = true
 }

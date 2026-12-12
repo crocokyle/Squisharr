@@ -246,3 +246,42 @@ func TestOverflowPrefersLightestJobsOverHeavy4K(t *testing.T) {
 		t.Fatalf("expected native GPU to pick heavy-4k, got ok=%v id=%s slot=%s", ok, bestNative.ID, slotNative)
 	}
 }
+
+func TestWorkModelPersistsAcrossSchedulerRestarts(t *testing.T) {
+	store, err := db.Open(":memory:")
+	if err != nil {
+		t.Fatalf("db.Open: %v", err)
+	}
+	defer store.Close()
+
+	sched1 := New(store, nil, config.Config{}, compiler.NVENCProvider{}, "ffmpeg", "ffprobe")
+	tm := JobFeatures{HasVideoTranscode: 1, HasTonemap: 1, Megapixels: 8.29, DurationSec: 1800, WorkloadClass: ClassTonemap}
+	fv := BuildFeatureVector(tm, ActiveMix{TotalJobs: 1, ActiveVideo: 1, ActiveTonemap: 1}, false, 0)
+	for i := 0; i < 4; i++ {
+		sched1.workModel.ObserveGain("kyles-pc", fv, -0.8)
+	}
+	sched1.workModel.ObserveCompletion("kyles-pc", tm, 3600)
+	predBefore := sched1.workModel.PredictGain("kyles-pc", fv)
+	soloBefore := sched1.workModel.EstimateSoloWorkSec("kyles-pc", tm)
+	sched1.Wait(time.Second)
+
+	// New scheduler sharing same DB must restore learned weights and solo scale.
+	sched2 := New(store, nil, config.Config{}, compiler.NVENCProvider{}, "ffmpeg", "ffprobe")
+	predAfter := sched2.workModel.PredictGain("kyles-pc", fv)
+	soloAfter := sched2.workModel.EstimateSoloWorkSec("kyles-pc", tm)
+	if predAfter != predBefore {
+		t.Fatalf("expected persisted PredictGain %v, got %v", predBefore, predAfter)
+	}
+	if soloAfter != soloBefore {
+		t.Fatalf("expected persisted EstimateSoloWorkSec %v, got %v", soloBefore, soloAfter)
+	}
+
+	// ResetAutoScaleState must also clear WorkModel weights in memory and DB.
+	if err := sched2.ResetAutoScaleState(); err != nil {
+		t.Fatalf("ResetAutoScaleState: %v", err)
+	}
+	sched3 := New(store, nil, config.Config{}, compiler.NVENCProvider{}, "ffmpeg", "ffprobe")
+	if got := sched3.workModel.EstimateSoloWorkSec("kyles-pc", tm); got == soloBefore {
+		t.Fatalf("expected ResetAutoScaleState to reset soloScale, still got %v", got)
+	}
+}
