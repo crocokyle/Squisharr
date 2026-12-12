@@ -96,6 +96,12 @@ jobs:
           docker logs --since "$RESTART_AT" squisharr-ci
           exit 1
 
+      - name: Cache web node_modules
+        uses: actions/cache@v4
+        with:
+          path: web/node_modules
+          key: ${{ runner.os }}-web-nm-${{ hashFiles('web/package-lock.json') }}
+
       - name: Run Playwright E2E tests
         run: |
           docker run --rm --network host \
@@ -103,7 +109,7 @@ jobs:
             -v "${{ github.workspace }}/web:/work" \
             -w /work \
             mcr.microsoft.com/playwright:v1.52.0-noble \
-            sh -c "npm install --no-audit --no-fund && npx playwright test"
+            sh -c "[ -x node_modules/.bin/playwright ] || npm ci --no-audit --no-fund; npx playwright test"
 
       - name: Dump E2E failure diagnostics
         if: failure()
