@@ -140,7 +140,7 @@ func TestClusterAndNodeStatusReasons(t *testing.T) {
 	if got := sched.NodeStatusReason("local", false, false, "active", WorkerCounts{GPU: 4, CPU: 4, IO: 4}, time.Unix(0, 0)); got != "Locked in on one massive job... don't bother me" {
 		t.Fatalf("expected single heavy task reason (slot 0), got %q", got)
 	}
-	if got := sched.NodeStatusReason("local", false, false, "active", WorkerCounts{GPU: 4, CPU: 4, IO: 4}, time.Unix(20, 0)); got != "This is heavy man...do not disturb." {
+	if got := sched.NodeStatusReason("local", false, false, "active", WorkerCounts{GPU: 4, CPU: 4, IO: 4}, time.Unix(20, 0)); got != "This is heavy man...do not disturb" {
 		t.Fatalf("expected single heavy task reason (slot 1), got %q", got)
 	}
 

@@ -74,7 +74,7 @@ export function ActiveJobsCard({
   const nodeStatusReasons = useMemo(() => {
     const map: Record<string, string> = {};
     for (const n of nodes) {
-      map[n.node_id] = n.status_reason || (n.online ? 'Being lazy... nothing for me to do.' : 'Offline');
+      map[n.node_id] = n.status_reason || (n.online ? 'Being lazy... nothing for me to do' : 'Offline');
     }
     return map;
   }, [nodes]);

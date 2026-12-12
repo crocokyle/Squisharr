@@ -490,7 +490,7 @@ func (s *Scheduler) NodeStatusReason(nodeID string, isRemote, paused bool, sched
 		if totalActive > 0 {
 			return "Squishing away..."
 		}
-		return "Being lazy... nothing for me to do."
+		return "Being lazy... nothing for me to do"
 	}
 
 	s.burnMeter.mu.Lock()
@@ -519,7 +519,7 @@ func (s *Scheduler) NodeStatusReason(nodeID string, isRemote, paused bool, sched
 		if schedState == "throttled" {
 			return "Taking it easy on schedule"
 		}
-		return "Being lazy... nothing for me to do."
+		return "Being lazy... nothing for me to do"
 	}
 
 	if active.GPU >= caps.GPU && active.CPU >= caps.CPU && active.IO >= caps.IO && totalActive > 0 {
@@ -545,7 +545,7 @@ func (s *Scheduler) NodeStatusReason(nodeID string, isRemote, paused bool, sched
 	if mix.TotalJobs > 0 && predGain < minAdmissionGain {
 		if mix.TotalJobs == 1 && mix.ActiveTonemap >= 1 {
 			if (now.Unix()/20)%2 == 1 {
-				return "This is heavy man...do not disturb."
+				return "This is heavy man...do not disturb"
 			}
 			return "Locked in on one massive job... don't bother me"
 		}
