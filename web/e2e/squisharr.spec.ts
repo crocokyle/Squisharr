@@ -311,7 +311,7 @@ test.describe('Squisharr Web UI', () => {
     });
 
     await page.goto('/');
-    await page.getByRole('button', { name: /^Failures/ }).click();
+    await page.getByRole('button', { name: /^Failures\s+\d+/ }).click();
 
     const requeueBtn = page.getByRole('button', { name: 'Requeue', exact: true });
     const ignoreBtn = page.getByRole('button', { name: 'Ignore', exact: true });
@@ -1378,7 +1378,7 @@ test.describe('Squisharr Web UI', () => {
     await expect(page.locator('th', { hasText: 'Squish' })).toBeVisible();
     await expect(page.locator('tbody tr').first()).toContainText('LatestSuccess.mkv');
 
-    await page.getByRole('button', { name: /^Failures/ }).click();
+    await page.getByRole('button', { name: /^Failures\s+\d+/ }).click();
     await expect(page.locator('tbody tr').first()).toContainText('LatestFail.mkv');
 
     // Logging settings export sections
