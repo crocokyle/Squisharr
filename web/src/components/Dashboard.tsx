@@ -417,6 +417,29 @@ export function Dashboard({
     </div>
   );
 
+  const historyData = (() => {
+    const pts = stats?.throughput ?? [];
+    if (pts.length <= 1) return pts;
+    const lastIdx = pts.length - 1;
+    return pts.map((p, idx) => {
+      const failed = p.failed_count ?? 0;
+      const wu = p.work_units ?? 0;
+      const isLast = idx === lastIdx;
+      const isBridge = idx === lastIdx - 1;
+      return {
+        bucket: p.bucket,
+        count: isLast ? null : p.count,
+        failed_count: isLast ? null : failed,
+        work_units: isLast ? null : wu,
+        saved_gb: isLast ? null : p.saved_gb,
+        count_proj: isLast || isBridge ? p.count : null,
+        failed_count_proj: isLast || isBridge ? failed : null,
+        work_units_proj: isLast || isBridge ? wu : null,
+        saved_gb_proj: isLast || isBridge ? p.saved_gb : null,
+      };
+    });
+  })();
+
   const jobHistoryCard = (
     <div className="flex h-full flex-col rounded-xl border border-neutral-800/80 bg-neutral-950 p-5">
           <div className="mb-4 flex flex-wrap items-start justify-between gap-3">
@@ -470,20 +493,49 @@ export function Dashboard({
               </div>
             ) : (
               <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={192}>
-                <LineChart data={stats?.throughput ?? []} margin={{ top: 8, right: 8, bottom: 4, left: 0 }}>
+                <LineChart data={historyData} margin={{ top: 8, right: 8, bottom: 4, left: 0 }}>
                   <CartesianGrid strokeDasharray="3 3" stroke="#171717" />
                   <XAxis dataKey="bucket" stroke="#737373" fontSize={12} />
                   <YAxis yAxisId="left" stroke="#38bdf8" fontSize={12} allowDecimals={false} width={36} />
                   <YAxis yAxisId="work" hide />
                   {showSavedGB && <YAxis yAxisId="right" orientation="right" stroke="#34d399" fontSize={12} width={44} />}
                   <Tooltip
-                    contentStyle={{ backgroundColor: '#000000', borderColor: '#262626', fontSize: '12px' }}
-                    formatter={(value, name) => {
-                      const num = typeof value === 'number' ? value : Number(value);
-                      if (!Number.isFinite(num)) return [String(value ?? ''), String(name ?? '')];
-                      if (name === 'Saved (GB)') return [num.toFixed(2), name];
-                      if (name === 'Work Units') return [num.toLocaleString(undefined, { maximumFractionDigits: 1 }), name];
-                      return [num.toLocaleString(), String(name ?? '')];
+                    content={({ active, payload, label }) => {
+                      if (!active || !payload || payload.length === 0) return null;
+                      const seen = new Set<string>();
+                      const rows: Array<{ key: string; name: string; color: string; formatted: string }> = [];
+                      for (const item of payload) {
+                        if (item.value === null || item.value === undefined) continue;
+                        const rawName = String(item.name ?? '');
+                        const baseName = rawName.replace(' (in progress)', '');
+                        if (seen.has(baseName)) continue;
+                        seen.add(baseName);
+                        const num = typeof item.value === 'number' ? item.value : Number(item.value);
+                        let formatted = String(item.value);
+                        if (Number.isFinite(num)) {
+                          if (baseName === 'Saved (GB)') formatted = num.toFixed(2);
+                          else if (baseName === 'Work Units') formatted = num.toLocaleString(undefined, { maximumFractionDigits: 1 });
+                          else formatted = num.toLocaleString();
+                        }
+                        rows.push({
+                          key: String(item.dataKey ?? baseName),
+                          name: rawName,
+                          color: item.color || '#e5e5e5',
+                          formatted,
+                        });
+                      }
+                      if (rows.length === 0) return null;
+                      return (
+                        <div className="rounded-lg border border-neutral-800 bg-black px-3 py-2 text-xs shadow-xl">
+                          <div className="mb-1 font-medium text-neutral-200">{label}</div>
+                          {rows.map((r) => (
+                            <div key={r.key} className="flex items-center justify-between gap-4 py-0.5" style={{ color: r.color }}>
+                              <span>{r.name}</span>
+                              <span className="font-mono">{r.formatted}</span>
+                            </div>
+                          ))}
+                        </div>
+                      );
                     }}
                   />
                   <Line
@@ -493,7 +545,18 @@ export function Dashboard({
                     name="Transcodes"
                     stroke="#38bdf8"
                     strokeWidth={2}
-                    dot={(stats?.throughput?.length ?? 0) <= 1 ? { r: 3 } : false}
+                    dot={historyData.length <= 1 ? { r: 3 } : false}
+                  />
+                  <Line
+                    yAxisId="left"
+                    type="linear"
+                    dataKey="count_proj"
+                    name="Transcodes (in progress)"
+                    stroke="#38bdf8"
+                    strokeWidth={2}
+                    strokeDasharray="4 4"
+                    strokeOpacity={0.8}
+                    dot={false}
                   />
                   <Line
                     yAxisId="left"
@@ -502,7 +565,18 @@ export function Dashboard({
                     name="Failures"
                     stroke="#f43f5e"
                     strokeWidth={2}
-                    dot={(stats?.throughput?.length ?? 0) <= 1 ? { r: 3 } : false}
+                    dot={historyData.length <= 1 ? { r: 3 } : false}
+                  />
+                  <Line
+                    yAxisId="left"
+                    type="linear"
+                    dataKey="failed_count_proj"
+                    name="Failures (in progress)"
+                    stroke="#f43f5e"
+                    strokeWidth={2}
+                    strokeDasharray="4 4"
+                    strokeOpacity={0.8}
+                    dot={false}
                   />
                   <Line
                     yAxisId="work"
@@ -511,18 +585,42 @@ export function Dashboard({
                     name="Work Units"
                     stroke="#a855f7"
                     strokeWidth={2}
-                    dot={(stats?.throughput?.length ?? 0) <= 1 ? { r: 3 } : false}
+                    dot={historyData.length <= 1 ? { r: 3 } : false}
+                  />
+                  <Line
+                    yAxisId="work"
+                    type="linear"
+                    dataKey="work_units_proj"
+                    name="Work Units (in progress)"
+                    stroke="#a855f7"
+                    strokeWidth={2}
+                    strokeDasharray="4 4"
+                    strokeOpacity={0.8}
+                    dot={false}
                   />
                   {showSavedGB && (
-                    <Line
-                      yAxisId="right"
-                      type="monotone"
-                      dataKey="saved_gb"
-                      name="Saved (GB)"
-                      stroke="#34d399"
-                      strokeWidth={2}
-                      dot={(stats?.throughput?.length ?? 0) <= 1 ? { r: 3 } : false}
-                    />
+                    <>
+                      <Line
+                        yAxisId="right"
+                        type="monotone"
+                        dataKey="saved_gb"
+                        name="Saved (GB)"
+                        stroke="#34d399"
+                        strokeWidth={2}
+                        dot={historyData.length <= 1 ? { r: 3 } : false}
+                      />
+                      <Line
+                        yAxisId="right"
+                        type="linear"
+                        dataKey="saved_gb_proj"
+                        name="Saved (GB) (in progress)"
+                        stroke="#34d399"
+                        strokeWidth={2}
+                        strokeDasharray="4 4"
+                        strokeOpacity={0.8}
+                        dot={false}
+                      />
+                    </>
                   )}
                 </LineChart>
               </ResponsiveContainer>
