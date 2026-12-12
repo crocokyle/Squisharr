@@ -56,6 +56,7 @@ type RemoteNode struct {
 	CPUCores              int         `json:"cpu_cores"`
 	HasNVENC              bool        `json:"has_nvenc"`
 	NVENCCodecs           []string    `json:"nvenc_codecs,omitempty"`
+	HasOpenCLTonemap      bool        `json:"has_opencl_tonemap,omitempty"`
 	Capabilities          []string    `json:"capabilities"`
 	CacheDir              string      `json:"cache_dir"`
 	CacheInput            bool        `json:"cache_input"`
@@ -559,6 +560,7 @@ func (h *Hub) RegisterNode(_ context.Context, req *RegisterRequest) (*RegisterRe
 		CPUCores:              req.CPUCores,
 		HasNVENC:              req.HasNVENC,
 		NVENCCodecs:           req.NVENCCodecs,
+		HasOpenCLTonemap:      req.HasOpenCLTonemap,
 		Capabilities:          NodeCapabilities(req.HasNVENC),
 		CacheDir:              cacheDir,
 		CacheFreeBytes:        req.CacheFreeBytes,
@@ -841,13 +843,14 @@ func (h *Hub) ClaimJob(ctx context.Context, req *ClaimJobRequest) (*ClaimJobResp
 	paused := registered && n.Paused
 	incompatible := registered && (!version.IsCompatible(n.Version) || n.UpdatePending)
 	var wCopy NodeWorkers
-	var allowCPUForGPU, allowGPUForCPU, autoWorkers bool
+	var allowCPUForGPU, allowGPUForCPU, autoWorkers, hasOpenCLTonemap bool
 	var cpuPct, gpuPct, encPct, decPct, ioWaitPct float64
 	if registered {
 		wCopy = n.Workers
 		allowCPUForGPU = n.AllowCPUForGPU
 		allowGPUForCPU = n.AllowGPUForCPU
 		autoWorkers = n.AutoWorkers
+		hasOpenCLTonemap = n.HasOpenCLTonemap
 		cpuPct = n.CPUPercent
 		gpuPct = n.GPUPercent
 		encPct = n.EncoderPercent
@@ -880,6 +883,7 @@ func (h *Hub) ClaimJob(ctx context.Context, req *ClaimJobRequest) (*ClaimJobResp
 	reqCopy.DecoderPercent = decPct
 	reqCopy.IOWaitPercent = ioWaitPct
 	reqCopy.OtherNVENCOnline = otherNVENCOnline
+	reqCopy.HasOpenCLTonemap = hasOpenCLTonemap
 	resp, err := cb(ctx, &reqCopy)
 	if err != nil || resp == nil || !resp.HasJob {
 		return resp, err

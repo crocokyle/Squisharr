@@ -35,10 +35,11 @@ type RegisterRequest struct {
 	OS             string   `json:"os,omitempty"`
 	Arch           string   `json:"arch,omitempty"`
 	CPUCores       int      `json:"cpu_cores"`
-	HasNVENC       bool     `json:"has_nvenc"`
-	NVENCCodecs    []string `json:"nvenc_codecs,omitempty"`
-	CacheDir       string   `json:"cache_dir,omitempty"`
-	CacheFreeBytes int64    `json:"cache_free_bytes"`
+	HasNVENC         bool     `json:"has_nvenc"`
+	NVENCCodecs      []string `json:"nvenc_codecs,omitempty"`
+	HasOpenCLTonemap bool     `json:"has_opencl_tonemap,omitempty"`
+	CacheDir         string   `json:"cache_dir,omitempty"`
+	CacheFreeBytes   int64    `json:"cache_free_bytes"`
 }
 
 // RegisterResponse acknowledges node registration.
@@ -99,6 +100,7 @@ type ClaimJobRequest struct {
 	IOWaitPercent     float64      `json:"iowait_percent,omitempty"`
 	OtherNVENCOnline  bool         `json:"other_nvenc_online,omitempty"`
 	PendingDeliveries int          `json:"pending_deliveries,omitempty"`
+	HasOpenCLTonemap  bool         `json:"has_opencl_tonemap,omitempty"`
 }
 
 // ClaimJobResponse returns a claimed job and FFmpeg arguments with {{INPUT}}/{{OUTPUT}} placeholders.

@@ -351,7 +351,9 @@ func (s *Scheduler) ClaimRemoteJob(ctx context.Context, req *nodegrpc.ClaimJobRe
 		if err := s.store.MarkJobStartedForNode(job.ID, req.NodeID, time.Now().UTC(), slot); err != nil {
 			return nil, false
 		}
-		compiled := compiler.Compile(diff, spec, &probe, enc, "{{INPUT}}", "{{OUTPUT}}")
+		compiled := compiler.CompileWithOptions(diff, spec, &probe, enc, "{{INPUT}}", "{{OUTPUT}}", compiler.CompileOptions{
+			UseOpenCLTonemap: req.HasOpenCLTonemap,
+		})
 		origSize := mf.SizeBytes
 		taskDiffJSON := job.TaskDiffJSON
 		if diffBytes, mErr := json.Marshal(diff.Tasks); mErr == nil {

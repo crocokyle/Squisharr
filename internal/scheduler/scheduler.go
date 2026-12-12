@@ -78,6 +78,18 @@ type Scheduler struct {
 	serverIORemoteCapAt   time.Time
 	reconcileMu           sync.Mutex
 	lastReconcile         map[string]time.Time
+	openclOnce            sync.Once
+	openclTonemap         bool
+}
+
+// HasOpenCLTonemap lazily probes whether the local ffmpeg supports OpenCL HDR->SDR tone-mapping.
+func (s *Scheduler) HasOpenCLTonemap() bool {
+	s.openclOnce.Do(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		s.openclTonemap = compiler.ProbeOpenCLTonemap(ctx, s.ffmpegPath)
+	})
+	return s.openclTonemap
 }
 
 // New creates a new Scheduler with default Easy Does It / Lookahead worker counts.
@@ -799,6 +811,12 @@ func (s *Scheduler) executeJob(ctx context.Context, job *db.Job, mf db.MediaFile
 			fmt.Fprintf(&logBuf, "[orchestration] fallback_command=%s %s\n", s.ffmpegPath, strings.Join(fallbackArgs, " "))
 			s.setLiveLog(job.ID, logBuf.String())
 			cmd, runErr = runAttempt(fallbackArgs)
+		} else if fallbackArgs, ok := compiler.StripOpenCLToCPUTonemap(compiled.Args); ok {
+			_ = os.Remove(compiled.Args[len(compiled.Args)-1])
+			fmt.Fprintf(&logBuf, "\n--- FFMPEG OPENCL TONEMAP FAILURE (RETRYING ON CPU ZSCALE+TONEMAP) ---\n%s\n", stderrBuf.String())
+			fmt.Fprintf(&logBuf, "[orchestration] fallback_command=%s %s\n", s.ffmpegPath, strings.Join(fallbackArgs, " "))
+			s.setLiveLog(job.ID, logBuf.String())
+			cmd, runErr = runAttempt(fallbackArgs)
 		}
 	}
 	if s.Tracker != nil {
@@ -1407,7 +1425,9 @@ func (s *Scheduler) dispatchJobWithHandoff(ctx context.Context, job *db.Job, for
 	if forceCPU {
 		enc = compiler.CPUProvider{}
 	}
-	compiled := compiler.Compile(diff, spec, &probe, enc, inputPath, tempOut)
+	compiled := compiler.CompileWithOptions(diff, spec, &probe, enc, inputPath, tempOut, compiler.CompileOptions{
+		UseOpenCLTonemap: s.HasOpenCLTonemap(),
+	})
 	if diffBytes, mErr := json.Marshal(diff.Tasks); mErr == nil {
 		job.TaskDiffJSON = string(diffBytes)
 	}

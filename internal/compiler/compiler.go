@@ -18,6 +18,11 @@ type CompiledCommand struct {
 	PipelineMode string // "gpu", "hybrid", "cpu", "io"
 }
 
+// CompileOptions configures optional runtime-probed acceleration features.
+type CompileOptions struct {
+	UseOpenCLTonemap bool
+}
+
 // Compile merges all diff tasks into a single-pass FFmpeg argument list.
 func Compile(
 	diff profile.DiffResult,
@@ -26,6 +31,19 @@ func Compile(
 	provider EncoderProvider,
 	inputPath string,
 	outputPath string,
+) CompiledCommand {
+	return CompileWithOptions(diff, spec, probe, provider, inputPath, outputPath, CompileOptions{})
+}
+
+// CompileWithOptions merges all diff tasks into a single-pass FFmpeg argument list with optional acceleration flags.
+func CompileWithOptions(
+	diff profile.DiffResult,
+	spec profile.TargetProfileSpec,
+	probe *scanner.ProbeResult,
+	provider EncoderProvider,
+	inputPath string,
+	outputPath string,
+	opts CompileOptions,
 ) CompiledCommand {
 	ext := strings.TrimPrefix(strings.ToLower(filepath.Ext(outputPath)), ".")
 	if diff.TargetContainer != "" {
@@ -48,6 +66,12 @@ func Compile(
 
 	args := []string{"-y", "-hide_banner", "-stats_period", "0.5"}
 	pipelineMode := string(diff.WorkerType)
+
+	isDV5 := probe != nil && len(probe.VideoStreams()) > 0 && probe.VideoStreams()[0].DolbyVisionProfile() == 5
+	useOpenCL := opts.UseOpenCLTonemap && videoTask != nil && videoTask.TonemapSDR && !isDV5
+	if useOpenCL {
+		args = append(args, "-init_hw_device", "opencl=ocl:0", "-filter_hw_device", "ocl")
+	}
 
 	// Decode args (GPU vs Hybrid)
 	if videoTask != nil && provider != nil && probe != nil && len(probe.VideoStreams()) > 0 {
@@ -129,7 +153,7 @@ func Compile(
 					postScale = ""
 				}
 			}
-			filters = append(filters, buildTonemapFilter(probe, preScale))
+			filters = append(filters, buildTonemapFilter(probe, preScale, useOpenCL))
 			if postScale != "" {
 				filters = append(filters, postScale)
 			}
@@ -232,7 +256,7 @@ func hasSubtitleCodec(probe *scanner.ProbeResult, codec string) bool {
 	return false
 }
 
-func buildTonemapFilter(probe *scanner.ProbeResult, preScaleFilter string) string {
+func buildTonemapFilter(probe *scanner.ProbeResult, preScaleFilter string, useOpenCL bool) string {
 	primaries := "bt2020"
 	transfer := "smpte2084"
 	colorspace := "bt2020nc"
@@ -252,6 +276,12 @@ func buildTonemapFilter(probe *scanner.ProbeResult, preScaleFilter string) strin
 	scalePart := ""
 	if preScaleFilter != "" {
 		scalePart = preScaleFilter + ","
+	}
+	if useOpenCL {
+		return fmt.Sprintf(
+			"setparams=color_primaries=%s:color_trc=%s:colorspace=%s:range=tv,%shwupload,tonemap_opencl=tonemap=hable:desat=0:format=nv12,hwdownload,format=nv12",
+			primaries, transfer, colorspace, scalePart,
+		)
 	}
 	return fmt.Sprintf(
 		"setparams=color_primaries=%s:color_trc=%s:colorspace=%s:range=tv,%szscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv,format=yuv420p",

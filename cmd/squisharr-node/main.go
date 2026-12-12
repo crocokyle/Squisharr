@@ -66,6 +66,8 @@ func main() {
 	if !hasNVENC {
 		log.Printf("NVENC unavailable (ffmpeg=%q): %v", ffmpegPath, nvErr)
 	}
+	hasOpenCL := compiler.ProbeOpenCLTonemap(ctx, ffmpegPath)
+	log.Printf("OpenCL HDR tonemap available=%v (ffmpeg=%q)", hasOpenCL, ffmpegPath)
 
 	conn, err := grpc.NewClient(
 		serverAddr,
@@ -90,9 +92,10 @@ func main() {
 			OS:          runtime.GOOS,
 			Arch:        runtime.GOARCH,
 			CPUCores:    runtime.NumCPU(),
-			HasNVENC:    hasNVENC,
-			NVENCCodecs: nvCaps.Codecs,
-			CacheDir:    cacheDir,
+			HasNVENC:         hasNVENC,
+			NVENCCodecs:      nvCaps.Codecs,
+			HasOpenCLTonemap: hasOpenCL,
+			CacheDir:         cacheDir,
 		}, &resp)
 		return resp, rerr
 	}
@@ -678,6 +681,11 @@ func runRemoteJob(jobCtx, rootCtx context.Context, jobCancel context.CancelFunc,
 		if fallbackArgs, ok := compiler.StripCUDAOutputFormatFallback(args, stderr.String()); ok {
 			_ = os.Remove(tempOut)
 			fmt.Fprintf(&logBuf, "\n--- FFMPEG FILTER REINIT FAILURE (RETRYING WITHOUT -hwaccel_output_format cuda) ---\n%s\n", stderr.String())
+			fmt.Fprintf(&logBuf, "[orchestration] fallback_command=%s %s\n", ffmpegPath, strings.Join(fallbackArgs, " "))
+			cmd, err = runAttempt(fallbackArgs)
+		} else if fallbackArgs, ok := compiler.StripOpenCLToCPUTonemap(args); ok {
+			_ = os.Remove(tempOut)
+			fmt.Fprintf(&logBuf, "\n--- FFMPEG OPENCL TONEMAP FAILURE (RETRYING ON CPU ZSCALE+TONEMAP) ---\n%s\n", stderr.String())
 			fmt.Fprintf(&logBuf, "[orchestration] fallback_command=%s %s\n", ffmpegPath, strings.Join(fallbackArgs, " "))
 			cmd, err = runAttempt(fallbackArgs)
 		}
