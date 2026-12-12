@@ -418,15 +418,15 @@ func (s *Scheduler) SelectBestQueuedJob(
 // ClusterStatusReason returns a concise human-readable summary of global cluster scheduling state.
 func (s *Scheduler) ClusterStatusReason(paused bool) string {
 	if paused {
-		return "Paused — queue idle"
+		return "Taking a breather — queue paused"
 	}
 	srvPending := s.remoteDeliveryPending.Load()
 	srvIOWait := s.GetServerIOWait()
 	if srvIOWait >= 70 || srvPending >= 4 {
-		return fmt.Sprintf("Server disk I/O at capacity (%.0f%% wait · %d deliveries pending)", srvIOWait, srvPending)
+		return fmt.Sprintf("Disks are sweating! (%.0f%% I/O wait · %d deliveries queued)", srvIOWait, srvPending)
 	}
 	if srvIOWait >= 55 || srvPending >= 2 {
-		return fmt.Sprintf("Pacing remote streams — server disk I/O busy (%d deliveries pending)", srvPending)
+		return fmt.Sprintf("Giving the disks a sec — pacing streams (%d deliveries queued)", srvPending)
 	}
 
 	var clusterBurn float64
@@ -441,41 +441,41 @@ func (s *Scheduler) ClusterStatusReason(paused bool) string {
 
 	if !s.GetIntelligentQueuing() {
 		if activeCount > 0 {
-			return fmt.Sprintf("Manual mode · %d active jobs", activeCount)
+			return fmt.Sprintf("Manual mode — %d active jobs", activeCount)
 		}
-		return "Manual mode · idle"
+		return "Manual mode — chilling"
 	}
 	if probingNodes > 0 {
-		return fmt.Sprintf("Probing +1 job throughput · cluster burn %.2fx (%d active)", clusterBurn, activeCount)
+		return fmt.Sprintf("Seeing if we can push +1 more job... (%.2fx speed · %d active)", clusterBurn, activeCount)
 	}
 	if activeCount > 0 {
-		return fmt.Sprintf("Cluster burn %.2fx · %d active jobs", clusterBurn, activeCount)
+		return fmt.Sprintf("Cruising at %.2fx cluster speed · %d active jobs", clusterBurn, activeCount)
 	}
-	return "Idle — ready to dispatch queued media"
+	return "All quiet — waiting for more media to squish"
 }
 
 // NodeStatusReason returns a finite, interpretable reason for nodeID's current concurrency and job mix.
 func (s *Scheduler) NodeStatusReason(nodeID string, isRemote, paused bool, schedState string, caps WorkerCounts, now time.Time) string {
 	if paused {
-		return "Paused"
+		return "On a coffee break (paused)"
 	}
 	if schedState == "scheduled_off" {
-		return "Scheduled Off — draining active jobs"
+		return "Clocked out — finishing up current jobs"
 	}
 	active := s.countRunningJobsForNode(nodeID)
 	totalActive := active.GPU + active.CPU + active.IO
 	if !s.GetIntelligentQueuing() {
 		if totalActive > 0 {
-			return "Manual mode · running static workers"
+			return "Manual mode — sticking to fixed workers"
 		}
-		return "Manual mode · idle"
+		return "Manual mode — standing by"
 	}
 
 	if s.burnMeter == nil || s.workModel == nil {
 		if totalActive > 0 {
-			return "Transcoding"
+			return "Squishing away..."
 		}
-		return "Idle — ready for work"
+		return "Being lazy... nothing for me to do."
 	}
 
 	s.burnMeter.mu.Lock()
@@ -492,23 +492,23 @@ func (s *Scheduler) NodeStatusReason(nodeID string, isRemote, paused bool, sched
 	s.burnMeter.mu.Unlock()
 
 	if hasProbe {
-		return "Testing +1 job throughput..."
+		return "Testing the waters with +1 more job..."
 	}
 	if inCooldown {
-		return "Holding concurrency — scaling slowed cluster"
+		return "Whoa, too much! Holding steady here"
 	}
 	if mix.TotalJobs == 0 && totalActive == 0 {
 		if isRemote && (s.GetServerIOWait() >= 55 || s.remoteDeliveryPending.Load() >= 2) {
-			return "Waiting on server disk / network I/O"
+			return "Waiting for the server's disks to catch up"
 		}
 		if schedState == "throttled" {
-			return "Throttled by node schedule · idle"
+			return "Taking it easy on schedule"
 		}
-		return "Idle — ready for work"
+		return "Being lazy... nothing for me to do."
 	}
 
 	if active.GPU >= caps.GPU && active.CPU >= caps.CPU && active.IO >= caps.IO && totalActive > 0 {
-		return "At max worker caps"
+		return "Maxed out! Running all the workers you gave me"
 	}
 
 	// Check dominant learned contention term if adding another similar job is gated.
@@ -527,7 +527,7 @@ func (s *Scheduler) NodeStatusReason(nodeID string, isRemote, paused bool, sched
 	predGain := s.workModel.PredictGain(nodeID, fv)
 	if mix.TotalJobs > 0 && predGain < minAdmissionGain {
 		if mix.TotalJobs == 1 && mix.ActiveTonemap >= 1 {
-			return "Running a single heavy task"
+			return "Locked in on one massive job — don't bother me"
 		}
 		s.workModel.mu.RLock()
 		w, ok := s.workModel.weights[nodeID]
@@ -546,27 +546,27 @@ func (s *Scheduler) NodeStatusReason(nodeID string, isRemote, paused bool, sched
 		}
 		switch worstIdx {
 		case 8:
-			return "CPU saturated by HDR tone-mapping"
+			return "CPU is sweating over HDR tone-mapping"
 		case 9:
-			return "GPU at optimal throughput"
+			return "My GPU is cookin'!"
 		case 10:
-			return "CPU busy with audio & filters"
+			return "CPU is busy juggling audio & filters"
 		case 11:
-			return "Waiting on server disk / network I/O"
+			return "Waiting for the server's disks to catch up"
 		}
 	}
 
 	if mix.TotalJobs >= 2 && ((mix.ActiveVideo > 0 && mix.ActiveAudio > 0) || (mix.ActiveTonemap > 0 && mix.ActiveVideo > mix.ActiveTonemap)) {
-		return "Balancing mixed GPU & CPU tasks"
+		return "Multitasking like a pro (mixing GPU & CPU)"
 	}
 	if mix.ActiveTonemap > 0 {
-		return "Processing HDR tone-map job"
+		return "Crunching HDR tone-mapping"
 	}
 	if mix.ActiveVideo > 0 || active.GPU > 0 {
-		return "Encoding video on GPU"
+		return "Squishing video on the GPU"
 	}
 	if mix.ActiveAudio > 0 || active.CPU > 0 {
-		return "Encoding audio on CPU"
+		return "Encoding audio on the CPU"
 	}
-	return "Remuxing media"
+	return "Shuffling tracks (remuxing)"
 }

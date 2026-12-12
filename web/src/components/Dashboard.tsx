@@ -260,7 +260,7 @@ export function Dashboard({
           </div>
           <div className="border-b border-neutral-800/60 bg-black/60 px-5 py-1.5">
             <TerminalTicker
-              text={clusterStatusReason || 'Idle — ready to dispatch queued media'}
+              text={clusterStatusReason || 'All quiet — waiting for more media to squish'}
               prefix="cluster>"
               testId="cluster-status-ticker"
               className="border-0 bg-transparent px-0 py-0"
@@ -321,7 +321,7 @@ export function Dashboard({
                       )}
                     </div>
                     <TerminalTicker
-                      text={node.status_reason || (node.online ? 'Idle — ready for work' : 'Offline')}
+                      text={node.status_reason || (node.online ? 'Being lazy... nothing for me to do.' : 'Gone fishing (offline)')}
                       prefix=">"
                       testId={`node-status-ticker-${node.node_id}`}
                       className="mt-1.5 max-w-md"
