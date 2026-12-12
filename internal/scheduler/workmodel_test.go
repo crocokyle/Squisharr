@@ -133,10 +133,10 @@ func TestClusterAndNodeStatusReasons(t *testing.T) {
 	sched := New(nil, nil, config.Config{}, compiler.NVENCProvider{}, "ffmpeg", "ffprobe")
 	now := time.Now()
 
-	if got := sched.ClusterStatusReason(true); got != "Taking a breather... queue paused" {
+	if got := sched.ClusterStatusReason(true); got != "Taking a breather: queue paused" {
 		t.Fatalf("expected paused cluster reason, got %q", got)
 	}
-	if got := sched.NodeStatusReason("local", false, false, "scheduled_off", WorkerCounts{GPU: 2}, now); got != "Off the clock... finishing current jobs only" {
+	if got := sched.NodeStatusReason("local", false, false, "scheduled_off", WorkerCounts{GPU: 2}, now); got != "Off the clock: finishing current jobs only" {
 		t.Fatalf("expected scheduled off reason, got %q", got)
 	}
 
@@ -150,17 +150,17 @@ func TestClusterAndNodeStatusReasons(t *testing.T) {
 	sched.workModel.ObserveGain("local", BuildFeatureVector(tm, ActiveMix{TotalJobs: 1, ActiveVideo: 1, ActiveTonemap: 1}, false, 0), -1.0)
 	sched.workModel.ObserveGain("local", BuildFeatureVector(tm, ActiveMix{TotalJobs: 1, ActiveVideo: 1, ActiveTonemap: 1}, false, 0), -1.0)
 
-	if got := sched.NodeStatusReason("local", false, false, "active", WorkerCounts{GPU: 4, CPU: 4, IO: 4}, time.Unix(0, 0)); got != "Model says 1 heavy job is plenty... holding steady" {
+	if got := sched.NodeStatusReason("local", false, false, "active", WorkerCounts{GPU: 4, CPU: 4, IO: 4}, time.Unix(0, 0)); got != "Model says 1 heavy job is plenty: holding steady" {
 		t.Fatalf("expected single heavy task reason (slot 0), got %q", got)
 	}
-	if got := sched.NodeStatusReason("local", false, false, "active", WorkerCounts{GPU: 4, CPU: 4, IO: 4}, time.Unix(20, 0)); got != "This is heavy man...do not disturb" {
+	if got := sched.NodeStatusReason("local", false, false, "active", WorkerCounts{GPU: 4, CPU: 4, IO: 4}, time.Unix(20, 0)); got != "This is heavy man: do not disturb" {
 		t.Fatalf("expected single heavy task reason (slot 1), got %q", got)
 	}
 
 	// Pending 10s probe on remote node.
 	sched.burnMeter.RegisterDispatch("r-1", "remote-1", tm, 1800, true, now)
 	sched.burnMeter.RegisterDispatch("r-2", "remote-1", tm, 1800, true, now)
-	if got := sched.NodeStatusReason("remote-1", true, false, "active", WorkerCounts{GPU: 4, CPU: 4, IO: 4}, now); got != "Testing +1 job to see if burn rate climbs..." {
+	if got := sched.NodeStatusReason("remote-1", true, false, "active", WorkerCounts{GPU: 4, CPU: 4, IO: 4}, now); got != "Testing +1 job to see if burn rate climbs" {
 		t.Fatalf("expected probing reason, got %q", got)
 	}
 }
@@ -334,7 +334,7 @@ func TestOpenCLTonemapModelAndStatusReasons(t *testing.T) {
 	sched.burnMeter.RegisterDispatch("j-gpu-tm1", "gpu-node", gpuTM, 400, true, now)
 	sched.burnMeter.RegisterDispatch("j-gpu-tm2", "gpu-node", gpuTM, 400, true, now)
 	delete(sched.burnMeter.probes, "j-gpu-tm2")
-	if got := sched.NodeStatusReason("gpu-node", true, false, "active", WorkerCounts{GPU: 4, CPU: 4, IO: 2}, now); got != "Model sees GPU tone-mapping at cap... holding steady" {
+	if got := sched.NodeStatusReason("gpu-node", true, false, "active", WorkerCounts{GPU: 4, CPU: 4, IO: 2}, now); got != "Model sees GPU tone-mapping at cap: holding steady" {
 		t.Fatalf("expected GPU HDR sweating status reason, got %q", got)
 	}
 
@@ -343,7 +343,7 @@ func TestOpenCLTonemapModelAndStatusReasons(t *testing.T) {
 	schedCPU.burnMeter.RegisterDispatch("j-cpu-tm1", "cpu-node", cpuTM, 1800, true, now)
 	schedCPU.burnMeter.RegisterDispatch("j-cpu-tm2", "cpu-node", cpuTM, 1800, true, now)
 	delete(schedCPU.burnMeter.probes, "j-cpu-tm2")
-	if got := schedCPU.NodeStatusReason("cpu-node", true, false, "active", WorkerCounts{GPU: 4, CPU: 4, IO: 2}, now); got != "Model sees CPU tone-mapping at cap... holding steady" {
+	if got := schedCPU.NodeStatusReason("cpu-node", true, false, "active", WorkerCounts{GPU: 4, CPU: 4, IO: 2}, now); got != "Model sees CPU tone-mapping at cap: holding steady" {
 		t.Fatalf("expected CPU HDR sweating status reason, got %q", got)
 	}
 
@@ -351,7 +351,7 @@ func TestOpenCLTonemapModelAndStatusReasons(t *testing.T) {
 	sched2 := New(nil, nil, config.Config{}, compiler.NVENCProvider{}, "nonexistent-ffmpeg", "ffprobe")
 	sched2.SetNodeOpenCLTonemap("gpu-node", true)
 	sched2.burnMeter.RegisterDispatch("j-local-tm", "gpu-node", gpuTM, 400, false, now)
-	if got := sched2.NodeStatusReason("gpu-node", false, false, "active", WorkerCounts{GPU: 4, CPU: 4, IO: 2}, now); got != "Headroom looks good... cruising on HDR tone-mapping" {
+	if got := sched2.NodeStatusReason("gpu-node", false, false, "active", WorkerCounts{GPU: 4, CPU: 4, IO: 2}, now); got != "Headroom looks good: cruising on HDR tone-mapping" {
 		t.Fatalf("expected GPU HDR crunching status reason, got %q", got)
 	}
 }
@@ -455,13 +455,13 @@ func TestNodeStatusReasonScaleBack(t *testing.T) {
 
 	caps := WorkerCounts{GPU: 4, CPU: 2, IO: 1}
 	msgCooldown := sched.NodeStatusReason("anuhea", true, false, "active", caps, now.Add(probeSettleDuration+3*time.Second))
-	if msgCooldown != "Burn rate stalled on +1... cooling down & scaling back" {
+	if msgCooldown != "Burn rate stalled on +1: cooling down & scaling back" {
 		t.Fatalf("expected cooldown scale-back message, got %q", msgCooldown)
 	}
 
 	// After cooldown expires, while 2 jobs are still running (> target 1), should still report scaling back.
 	msgAfterCooldown := sched.NodeStatusReason("anuhea", true, false, "active", caps, now.Add(probeSettleDuration+probeFailCooldown+5*time.Second))
-	if msgAfterCooldown != "Model learned we're overloaded... scaling back as jobs finish" {
+	if msgAfterCooldown != "Model learned we're overloaded: scaling back as jobs finish" {
 		t.Fatalf("expected post-cooldown scale-back message, got %q", msgAfterCooldown)
 	}
 
@@ -526,7 +526,7 @@ func TestCancelAndPruneInactiveClearsGhostBurnMeterJobs(t *testing.T) {
 
 	// PruneInactive must clear any remaining ghost job not in DB running set after 5s grace.
 	sched.burnMeter.PruneInactive(map[string]struct{}{}, now.Add(6*time.Second))
-	if got := sched.ClusterStatusReason(false); got != "All quiet... waiting for more media to squish" {
+	if got := sched.ClusterStatusReason(false); got != "All quiet: waiting for more media to squish" {
 		t.Fatalf("expected quiet cluster status after PruneInactive, got %q", got)
 	}
 }
