@@ -663,6 +663,17 @@ export function Dashboard({
     </div>
   );
 
+  const sharedNodeWorkMax = (() => {
+    let maxVal = 0;
+    for (const pt of util.series) {
+      for (const n of util.nodes) {
+        const v = Number(pt[`${n.node_id}_work_units`] ?? 0);
+        if (Number.isFinite(v) && v > maxVal) maxVal = v;
+      }
+    }
+    return maxVal > 0 ? Math.ceil(maxVal * 1.1 * 100) / 100 : 1;
+  })();
+
   const nodeUtilCard = mode === 'live' && (
     <div className={`grid h-full min-h-0 auto-rows-fr gap-3 ${util.nodes.length >= 2 ? 'grid-cols-2' : 'grid-cols-1'}`}>
       {util.nodes.map((n, idx) => {
@@ -709,7 +720,7 @@ export function Dashboard({
                   <CartesianGrid strokeDasharray="3 3" stroke="#171717" />
                   <XAxis dataKey="bucket" stroke="#737373" fontSize={11} />
                   <YAxis yAxisId="pct" domain={[0, 100]} stroke="#737373" fontSize={11} unit="%" width={38} />
-                  <YAxis yAxisId="work" hide />
+                  <YAxis yAxisId="work" domain={[0, sharedNodeWorkMax]} hide />
                   <Tooltip
                     wrapperStyle={{ pointerEvents: 'none', zIndex: 20 }}
                     content={({ active, payload }) => {
