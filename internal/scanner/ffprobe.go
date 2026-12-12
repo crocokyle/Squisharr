@@ -115,6 +115,13 @@ func (p *ProbeResult) VideoDurationSeconds() float64 {
 				}
 			}
 		}
+		for k, rawVal := range v.Tags {
+			if strings.HasPrefix(strings.ToUpper(k), "DURATION-") {
+				if d := parseClockDuration(strings.TrimSpace(rawVal)); d > 0 {
+					return d
+				}
+			}
+		}
 	}
 	return p.DurationSeconds()
 }
