@@ -3,6 +3,7 @@ import { RotateCcw, EyeOff, HelpCircle, ArrowUpToLine, Search, X, Network, Table
 import { api, JobStatusCounts, RemoteNode } from '../api';
 import { JobTable } from './JobTable';
 import { ActiveJobsGraph } from './ActiveJobsGraph';
+import { TerminalTicker } from './TerminalTicker';
 
 export function ActiveJobsCard({
   mode = 'live',
@@ -14,6 +15,7 @@ export function ActiveJobsCard({
   onOpenHistory: (fileId: number, filePath: string) => void;
 }) {
   const [nodes, setNodes] = useState<RemoteNode[]>([]);
+  const [clusterStatusReason, setClusterStatusReason] = useState('');
   const [selectedNode, setSelectedNode] = useState<string>('all');
   const [viewMode, setViewMode] = useState<'graph' | 'table'>(() => {
     try {
@@ -35,9 +37,16 @@ export function ActiveJobsCard({
 
   useEffect(() => {
     if (mode === 'test') return;
-    const loadNodes = () => api.listNodes().then(setNodes).catch(() => {});
+    const loadNodes = () => {
+      api.listNodes().then(setNodes).catch(() => {});
+      api.getWorkers().then((w) => {
+        if (w.cluster_status_reason) {
+          setClusterStatusReason(w.cluster_status_reason);
+        }
+      }).catch(() => {});
+    };
     loadNodes();
-    const t = setInterval(loadNodes, 5000);
+    const t = setInterval(loadNodes, 2000);
     return () => {
       clearInterval(t);
     };
@@ -58,6 +67,14 @@ export function ActiveJobsCard({
     const map: Record<string, string> = { local: 'Host (local)' };
     for (const n of nodes) {
       map[n.node_id] = n.is_local ? 'Host (local)' : n.hostname || n.node_id;
+    }
+    return map;
+  }, [nodes]);
+
+  const nodeStatusReasons = useMemo(() => {
+    const map: Record<string, string> = {};
+    for (const n of nodes) {
+      map[n.node_id] = n.status_reason || (n.online ? 'Being lazy... nothing for me to do.' : 'Offline');
     }
     return map;
   }, [nodes]);
@@ -96,24 +113,29 @@ export function ActiveJobsCard({
             </button>
           </div>
         </div>
-        <div className="flex justify-center">
-          <div className="inline-flex rounded-lg border border-neutral-800 bg-black p-0.5 text-xs">
-            {nodeTabs.map((t) => (
-              <button
-                key={t.id}
-                onClick={() => setSelectedNode(t.id)}
-                className={`rounded-md px-2.5 py-1 font-medium transition-colors ${
-                  selectedNode === t.id
-                    ? 'bg-sky-500/20 text-sky-300'
-                    : 'text-neutral-400 hover:text-neutral-200'
-                }`}
-              >
-                {t.label}
-              </button>
-            ))}
-          </div>
+        <div className="flex min-w-0 justify-center">
+          {mode === 'live' && (
+            <TerminalTicker
+              text={clusterStatusReason || 'All quiet... waiting for more media to squish'}
+              prefix="cluster>"
+              testId="cluster-status-ticker"
+              className="max-w-full border-0 bg-transparent px-0 py-0"
+            />
+          )}
         </div>
-        <div className="flex items-center justify-end gap-4 text-xs text-neutral-400">
+        <div className="flex flex-wrap items-center justify-end gap-4 text-xs text-neutral-400">
+          <select
+            aria-label="Filter active jobs by node"
+            value={selectedNode}
+            onChange={(e) => setSelectedNode(e.target.value)}
+            className="rounded-lg border border-neutral-800 bg-black px-2.5 py-1 text-xs text-neutral-200 focus:border-sky-500 focus:outline-none"
+          >
+            {nodeTabs.map((t) => (
+              <option key={t.id} value={t.id}>
+                {t.label}
+              </option>
+            ))}
+          </select>
           <span className="inline-flex items-center gap-1.5">
             <span className="h-2.5 w-2.5 rounded-full bg-emerald-500" /> GPU
           </span>
@@ -140,6 +162,7 @@ export function ActiveJobsCard({
           refreshKey={refreshKey}
           nodeFilter={selectedNode}
           nodeLabels={nodeLabels}
+          nodeStatusReasons={nodeStatusReasons}
           onOpenHistory={onOpenHistory}
         />
       )}

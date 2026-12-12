@@ -2,6 +2,7 @@ import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import { RotateCcw, EyeOff, History, XCircle, Cpu, Zap, HardDrive, Trash2, ArrowUp, ArrowDown, ArrowUpDown, ArrowUpToLine, HelpCircle } from 'lucide-react';
 import { api, EnrichedJob, formatBytes, formatDurationSec } from '../api';
 import { ViseCompressionBadge, useMaxRatioByLibrary } from './ViseCompressionBadge';
+import { TerminalTicker } from './TerminalTicker';
 import {
   getBackfillType,
   getWorkerCriteriaBadges,
@@ -21,12 +22,13 @@ interface TableProps {
   onToggleSelectAll?: (ids: string[]) => void;
   nodeFilter?: string;
   nodeLabels?: Record<string, string>;
+  nodeStatusReasons?: Record<string, string>;
   queueSort?: string;
   onQueueSortFromHeader?: (nextSort: string) => void;
   onOpenHistory: (fileId: number, filePath: string) => void;
 }
 
-export function JobTable({ tab, mode = 'live', refreshKey = 0, searchQuery = '', selectedIds, onToggleSelect, onToggleSelectAll, nodeFilter = 'all', nodeLabels = {}, queueSort, onQueueSortFromHeader, onOpenHistory }: TableProps) {
+export function JobTable({ tab, mode = 'live', refreshKey = 0, searchQuery = '', selectedIds, onToggleSelect, onToggleSelectAll, nodeFilter = 'all', nodeLabels = {}, nodeStatusReasons = {}, queueSort, onQueueSortFromHeader, onOpenHistory }: TableProps) {
   const [jobs, setJobs] = useState<EnrichedJob[]>([]);
   const maxRatioByLibrary = useMaxRatioByLibrary();
   const [loading, setLoading] = useState(true);
@@ -574,7 +576,20 @@ export function JobTable({ tab, mode = 'live', refreshKey = 0, searchQuery = '',
                   <tr className="border-y border-neutral-800/80 bg-neutral-900/90">
                     <td />
                     <td colSpan={3} className="px-3 py-1 text-[11px] font-semibold tracking-wide text-neutral-300">
-                      <span>{getNodeLabel(nodeKey)}</span>
+                      <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-3">
+                        <span className="whitespace-nowrap">{getNodeLabel(nodeKey)}</span>
+                        {nodeStatusReasons[nodeKey] ? (
+                          <div className="min-w-0 flex justify-center">
+                            <TerminalTicker
+                              text={nodeStatusReasons[nodeKey]}
+                              prefix=">"
+                              testId={`node-status-ticker-${nodeKey}`}
+                              className="max-w-full border-0 bg-transparent px-0 py-0 text-[11px] font-normal"
+                            />
+                          </div>
+                        ) : <span />}
+                        <span />
+                      </div>
                     </td>
                     <td className="px-2.5 py-1 font-mono text-[11px] font-semibold text-neutral-200 whitespace-nowrap">
                       {totalFps > 0 ? Math.round(totalFps) : '—'}

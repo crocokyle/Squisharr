@@ -12,7 +12,6 @@ import { Cpu, HardDrive, Zap, Minus, Plus, Clock, Database, CheckCircle2, Server
 import { api, DashboardStats, formatBytes, formatDurationSec, NodeUtilizationResponse, RemoteNode, WorkerCounts } from '../api';
 import { RunPauseControl } from './RunPauseControl';
 import { NodeSettingsModal } from './NodeSettingsModal';
-import { TerminalTicker } from './TerminalTicker';
 import { DashboardGrid, DashboardWidgetDef } from './DashboardGrid';
 
 const UTIL_METRICS = [
@@ -49,7 +48,6 @@ export function Dashboard({
   const [stats, setStats] = useState<DashboardStats | null>(null);
   const [nodes, setNodes] = useState<RemoteNode[]>([]);
   const [intelligentQueuing, setIntelligentQueuing] = useState<boolean>(true);
-  const [clusterStatusReason, setClusterStatusReason] = useState('');
   const [editingNode, setEditingNode] = useState<RemoteNode | null>(null);
   const [util, setUtil] = useState<NodeUtilizationResponse>({ nodes: [], series: [] });
 
@@ -67,9 +65,6 @@ export function Dashboard({
       }).catch(() => {});
       api.getWorkers().then((w) => {
         setIntelligentQueuing(w.intelligent_queuing !== false);
-        if (w.cluster_status_reason) {
-          setClusterStatusReason(w.cluster_status_reason);
-        }
       }).catch(() => {});
       api.nodesUtilization().then(setUtil).catch(() => {});
     }
@@ -258,14 +253,6 @@ export function Dashboard({
             </div>
             <span className="text-xs text-neutral-500">{nodes.length} {nodes.length === 1 ? 'node' : 'nodes'}</span>
           </div>
-          <div className="border-b border-neutral-800/60 bg-black/60 px-5 py-1.5">
-            <TerminalTicker
-              text={clusterStatusReason || 'All quiet... waiting for more media to squish'}
-              prefix="cluster>"
-              testId="cluster-status-ticker"
-              className="border-0 bg-transparent px-0 py-0"
-            />
-          </div>
           <div className="divide-y divide-neutral-800/60">
             {nodes.map((node) => (
               <div key={node.node_id} className="flex flex-wrap items-center justify-between gap-4 px-5 py-3.5">
@@ -320,12 +307,6 @@ export function Dashboard({
                         </span>
                       )}
                     </div>
-                    <TerminalTicker
-                      text={node.status_reason || (node.online ? 'Being lazy... nothing for me to do.' : 'Offline')}
-                      prefix=">"
-                      testId={`node-status-ticker-${node.node_id}`}
-                      className="mt-1.5 max-w-md"
-                    />
                   </div>
                 </div>
 
