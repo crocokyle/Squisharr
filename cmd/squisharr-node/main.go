@@ -66,8 +66,8 @@ func main() {
 	if !hasNVENC {
 		log.Printf("NVENC unavailable (ffmpeg=%q): %v", ffmpegPath, nvErr)
 	}
-	hasOpenCL := compiler.ProbeOpenCLTonemap(ctx, ffmpegPath)
-	log.Printf("OpenCL HDR tonemap available=%v (ffmpeg=%q)", hasOpenCL, ffmpegPath)
+	hasOpenCL, openclReason := compiler.ProbeOpenCLTonemapWithReason(ctx, ffmpegPath)
+	log.Printf("OpenCL HDR tonemap available=%v reason=%q (ffmpeg=%q)", hasOpenCL, openclReason, ffmpegPath)
 
 	conn, err := grpc.NewClient(
 		serverAddr,
@@ -273,6 +273,7 @@ func main() {
 				claimErr := conn.Invoke(claimCtx, "/"+nodegrpc.ServiceName+"/ClaimJob", &nodegrpc.ClaimJobRequest{
 					NodeID:            nodeID,
 					HasNVENC:          hasNVENC,
+					HasOpenCLTonemap:  hasOpenCL,
 					ActiveWorkers:     nodegrpc.NodeWorkers{GPU: aGPU, CPU: aCPU, IO: aIO},
 					PendingDeliveries: pendingDel,
 				}, &claimResp)

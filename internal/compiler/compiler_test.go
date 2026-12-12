@@ -2,6 +2,7 @@ package compiler
 
 import (
 	"encoding/json"
+	"os/exec"
 	"slices"
 	"strings"
 	"testing"
@@ -416,4 +417,12 @@ func TestValidateNonGreenRGB24(t *testing.T) {
 	if validateNonGreenRGB24([]byte{128, 128, 128}, w, h) {
 		t.Fatal("expected truncated buffer to fail")
 	}
+}
+
+func TestOpenCLProbeDiagnostic(t *testing.T) {
+	if _, err := exec.LookPath("ffmpeg"); err != nil {
+		t.Skip("ffmpeg not on PATH")
+	}
+	ok, reason := ProbeOpenCLTonemapWithReason(t.Context(), "ffmpeg")
+	t.Logf("ProbeOpenCLTonemapWithReason: ok=%v reason=%q", ok, reason)
 }

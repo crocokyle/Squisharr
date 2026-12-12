@@ -895,7 +895,7 @@ func (h *Hub) ClaimJob(ctx context.Context, req *ClaimJobRequest) (*ClaimJobResp
 	reqCopy.DecoderPercent = decPct
 	reqCopy.IOWaitPercent = ioWaitPct
 	reqCopy.OtherNVENCOnline = otherNVENCOnline
-	reqCopy.HasOpenCLTonemap = hasOpenCLTonemap
+	reqCopy.HasOpenCLTonemap = hasOpenCLTonemap || req.HasOpenCLTonemap
 	resp, err := cb(ctx, &reqCopy)
 	if err != nil || resp == nil || !resp.HasJob {
 		return resp, err

@@ -19,10 +19,16 @@ const (
 // ProbeOpenCLTonemap verifies at runtime that ffmpeg supports OpenCL hardware init
 // and tonemap_opencl without stderr errors or color-channel corruption.
 func ProbeOpenCLTonemap(ctx context.Context, ffmpegPath string) bool {
+	ok, _ := ProbeOpenCLTonemapWithReason(ctx, ffmpegPath)
+	return ok
+}
+
+// ProbeOpenCLTonemapWithReason runs the OpenCL tonemap probe and returns a diagnostic reason on failure.
+func ProbeOpenCLTonemapWithReason(ctx context.Context, ffmpegPath string) (bool, string) {
 	if ffmpegPath == "" {
 		ffmpegPath = "ffmpeg"
 	}
-	pCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	pCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 
 	cmd := exec.CommandContext(pCtx, ffmpegPath,
@@ -42,12 +48,19 @@ func ProbeOpenCLTonemap(ctx context.Context, ffmpegPath string) bool {
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
-		return false
+		msg := strings.TrimSpace(stderr.String())
+		if msg == "" {
+			msg = err.Error()
+		}
+		return false, fmt.Sprintf("ffmpeg error: %s", msg)
 	}
-	if strings.TrimSpace(stderr.String()) != "" {
-		return false
+	if msg := strings.TrimSpace(stderr.String()); msg != "" {
+		return false, fmt.Sprintf("ffmpeg stderr: %s", msg)
 	}
-	return validateNonGreenRGB24(stdout.Bytes(), openclProbeW, openclProbeH)
+	if !validateNonGreenRGB24(stdout.Bytes(), openclProbeW, openclProbeH) {
+		return false, fmt.Sprintf("rgb24 validation failed (bytes=%d)", stdout.Len())
+	}
+	return true, "ok"
 }
 
 func validateNonGreenRGB24(rgb []byte, w, h int) bool {
