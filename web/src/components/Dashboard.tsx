@@ -532,100 +532,108 @@ export function Dashboard({
                     }}
                   />
                   {!hiddenHistorySeries.transcodes && (
-                    <>
-                      <Line
-                        yAxisId="left"
-                        type="monotone"
-                        dataKey="count"
-                        name="Jobs"
-                        stroke="#38bdf8"
-                        strokeWidth={2}
-                        dot={historyData.length <= 1 ? { r: 3 } : false}
-                      />
-                      <Line
-                        yAxisId="left"
-                        type="linear"
-                        dataKey="count_proj"
-                        name="Jobs (in progress)"
-                        stroke="#38bdf8"
-                        strokeWidth={2}
-                        strokeDasharray="4 4"
-                        strokeOpacity={0.8}
-                        dot={false}
-                      />
-                    </>
+                    <Line
+                      yAxisId="left"
+                      type="monotone"
+                      dataKey="count"
+                      name="Jobs"
+                      stroke="#38bdf8"
+                      strokeWidth={2}
+                      dot={historyData.length <= 1 ? { r: 3 } : false}
+                      isAnimationActive={false}
+                    />
+                  )}
+                  {!hiddenHistorySeries.transcodes && (
+                    <Line
+                      yAxisId="left"
+                      type="linear"
+                      dataKey="count_proj"
+                      name="Jobs (in progress)"
+                      stroke="#38bdf8"
+                      strokeWidth={2}
+                      strokeDasharray="4 4"
+                      strokeOpacity={0.8}
+                      dot={false}
+                      isAnimationActive={false}
+                    />
                   )}
                   {!hiddenHistorySeries.failures && (
-                    <>
-                      <Line
-                        yAxisId="left"
-                        type="monotone"
-                        dataKey="failed_count"
-                        name="Failures"
-                        stroke="#f43f5e"
-                        strokeWidth={2}
-                        dot={historyData.length <= 1 ? { r: 3 } : false}
-                      />
-                      <Line
-                        yAxisId="left"
-                        type="linear"
-                        dataKey="failed_count_proj"
-                        name="Failures (in progress)"
-                        stroke="#f43f5e"
-                        strokeWidth={2}
-                        strokeDasharray="4 4"
-                        strokeOpacity={0.8}
-                        dot={false}
-                      />
-                    </>
+                    <Line
+                      yAxisId="left"
+                      type="monotone"
+                      dataKey="failed_count"
+                      name="Failures"
+                      stroke="#f43f5e"
+                      strokeWidth={2}
+                      dot={historyData.length <= 1 ? { r: 3 } : false}
+                      isAnimationActive={false}
+                    />
+                  )}
+                  {!hiddenHistorySeries.failures && (
+                    <Line
+                      yAxisId="left"
+                      type="linear"
+                      dataKey="failed_count_proj"
+                      name="Failures (in progress)"
+                      stroke="#f43f5e"
+                      strokeWidth={2}
+                      strokeDasharray="4 4"
+                      strokeOpacity={0.8}
+                      dot={false}
+                      isAnimationActive={false}
+                    />
                   )}
                   {!hiddenHistorySeries.work_units && (
-                    <>
-                      <Line
-                        yAxisId="work"
-                        type="monotone"
-                        dataKey="work_units"
-                        name="Work Units"
-                        stroke="#a855f7"
-                        strokeWidth={2}
-                        dot={historyData.length <= 1 ? { r: 3 } : false}
-                      />
-                      <Line
-                        yAxisId="work"
-                        type="linear"
-                        dataKey="work_units_proj"
-                        name="Work Units (in progress)"
-                        stroke="#a855f7"
-                        strokeWidth={2}
-                        strokeDasharray="4 4"
-                        strokeOpacity={0.8}
-                        dot={false}
-                      />
-                    </>
+                    <Line
+                      yAxisId="work"
+                      type="monotone"
+                      dataKey="work_units"
+                      name="Work Units"
+                      stroke="#a855f7"
+                      strokeWidth={2}
+                      dot={historyData.length <= 1 ? { r: 3 } : false}
+                      isAnimationActive={false}
+                    />
+                  )}
+                  {!hiddenHistorySeries.work_units && (
+                    <Line
+                      yAxisId="work"
+                      type="linear"
+                      dataKey="work_units_proj"
+                      name="Work Units (in progress)"
+                      stroke="#a855f7"
+                      strokeWidth={2}
+                      strokeDasharray="4 4"
+                      strokeOpacity={0.8}
+                      dot={false}
+                      isAnimationActive={false}
+                    />
                   )}
                   {!hiddenHistorySeries.saved_gb && (
-                    <>
-                      <Line
-                        yAxisId="right"
-                        type="monotone"
-                        dataKey="saved_gb"
-                        name="Saved (GB)"
-                        stroke="#34d399"
-                        strokeWidth={2}
-                        dot={historyData.length <= 1 ? { r: 3 } : false}
-                      />
-                      <Line
-                        yAxisId="right"
-                        type="linear"
-                        dataKey="saved_gb_proj"
-                        name="Saved (GB) (in progress)"
-                        stroke="#34d399"
-                        strokeWidth={2}
-                        strokeDasharray="4 4"
-                        strokeOpacity={0.8}
-                        dot={false}
-                      />
-                    </>
+                    <Line
+                      yAxisId="right"
+                      type="monotone"
+                      dataKey="saved_gb"
+                      name="Saved (GB)"
+                      stroke="#34d399"
+                      strokeWidth={2}
+                      dot={historyData.length <= 1 ? { r: 3 } : false}
+                      isAnimationActive={false}
+                    />
+                  )}
+                  {!hiddenHistorySeries.saved_gb && (
+                    <Line
+                      yAxisId="right"
+                      type="linear"
+                      dataKey="saved_gb_proj"
+                      name="Saved (GB) (in progress)"
+                      stroke="#34d399"
+                      strokeWidth={2}
+                      strokeDasharray="4 4"
+                      strokeOpacity={0.8}
+                      dot={false}
+                      isAnimationActive={false}
+                    />
                   )}
                 </LineChart>
               </ResponsiveContainer>
