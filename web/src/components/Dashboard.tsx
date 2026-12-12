@@ -321,7 +321,7 @@ export function Dashboard({
                       )}
                     </div>
                     <TerminalTicker
-                      text={node.status_reason || (node.online ? 'Being lazy... nothing for me to do.' : 'Gone fishing (offline)')}
+                      text={node.status_reason || (node.online ? 'Being lazy... nothing for me to do.' : 'Offline')}
                       prefix=">"
                       testId={`node-status-ticker-${node.node_id}`}
                       className="mt-1.5 max-w-md"
