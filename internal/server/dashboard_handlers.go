@@ -117,7 +117,7 @@ func (s *Server) handleDashboardStatsForMode(isTest bool) http.HandlerFunc {
 			counts := s.sched.GetWorkerCounts()
 			allowCPU, allowGPU := s.sched.GetLocalOverflow()
 			hasNVENC := s.encoder != nil && s.encoder.Name() == "nvenc"
-			effectiveAuto := smart || s.sched.GetLocalAutoWorkers()
+			effectiveAuto := smart
 			if effectiveAuto {
 				allowCPU = true
 				if hasNVENC {
@@ -159,7 +159,7 @@ func (s *Server) handleDashboardStatsForMode(isTest bool) http.HandlerFunc {
 				if !n.Online {
 					continue
 				}
-				effectiveAuto := smart || n.AutoWorkers
+				effectiveAuto := smart
 				gpuW := n.Workers.GPU
 				cpuW, ioW := n.Workers.CPU, n.Workers.IO
 				allowCPU := n.AllowCPUForGPU || effectiveAuto

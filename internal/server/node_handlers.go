@@ -56,8 +56,8 @@ func (s *Server) handleListNodes(w http.ResponseWriter, r *http.Request) {
 		Incompatible:         false,
 		AllowCPUForGPU:       allowCPU,
 		AllowGPUForCPU:       allowGPU,
-		AutoWorkers:          localAuto,
-		EffectiveAutoWorkers: smart || localAuto,
+		AutoWorkers:          smart,
+		EffectiveAutoWorkers: smart,
 		EffectiveWorkers: &nodegrpc.NodeWorkers{
 			GPU: effLocal.GPU,
 			CPU: effLocal.CPU,
@@ -91,7 +91,8 @@ func (s *Server) handleListNodes(w http.ResponseWriter, r *http.Request) {
 			rSched, _ := s.store.GetNodeSchedule(rn.NodeID)
 			rSchedDec := s.sched.GetNodeScheduleDecision(rn.NodeID, rBase, now)
 			effRemote := s.sched.GetEffectiveNodeWorkers(rn.NodeID, rSchedDec.Caps, rn.AutoWorkers, rn.HasNVENC)
-			rn.EffectiveAutoWorkers = smart || rn.AutoWorkers
+			rn.AutoWorkers = smart
+			rn.EffectiveAutoWorkers = smart
 			rn.EffectiveWorkers = &nodegrpc.NodeWorkers{
 				GPU: effRemote.GPU,
 				CPU: effRemote.CPU,

@@ -61,6 +61,8 @@ type Scheduler struct {
 	autoScaleMu           sync.Mutex
 	autoScale             map[string]*nodeAutoScaleState
 	lastAutoScaleSave     time.Time
+	workModel             *WorkModel
+	burnMeter             *BurnMeter
 	cancelMu              sync.Mutex
 	activeCancels         map[string]context.CancelFunc
 	claimMu               sync.Mutex
@@ -128,6 +130,8 @@ func New(store *db.DB, logStore *logs.Store, cfg config.Config, encoder compiler
 		liveLogs:           make(map[string]string),
 		deliveryPool:       newDeliveryLimiter(),
 	}
+	s.workModel = NewWorkModel()
+	s.burnMeter = NewBurnMeter(s.workModel)
 	s.loadAutoScaleState()
 	return s
 }
@@ -1081,11 +1085,14 @@ func (s *Scheduler) Start(ctx context.Context) {
 		case <-purgeTicker.C:
 			s.PurgeOrphanedCacheFiles(time.Now())
 		case <-ticker.C:
+			if s.burnMeter != nil {
+				s.burnMeter.SampleAndEvaluateProbes(s.Tracker, time.Now())
+			}
 			if s.IsPaused() {
 				continue
 			}
 			smart := s.GetIntelligentQueuing()
-			effectiveAuto := smart || s.GetLocalAutoWorkers()
+			effectiveAuto := smart
 			var queued []db.Job
 			var err error
 			if smart {
@@ -1147,14 +1154,22 @@ func (s *Scheduler) Start(ctx context.Context) {
 				}
 
 				j.WorkerType = slotType
+				jobStart := time.Now()
+				if s.burnMeter != nil {
+					feat, workSec := s.loadJobFeaturesAndWork("local", j)
+					s.burnMeter.RegisterDispatch(j.ID, "local", feat, workSec, false, jobStart)
+				}
 				s.activeWG.Add(1)
-				go func(job db.Job, slot db.WorkerType, useCPU bool) {
+				go func(job db.Job, slot db.WorkerType, useCPU bool, startedAt time.Time) {
 					defer s.activeWG.Done()
 					var slotMu sync.Mutex
 					heldSlot := slot
 					wasDelivery := false
 					var delivStart time.Time
 					defer func() {
+						if s.burnMeter != nil {
+							s.burnMeter.UnregisterJob(job.ID, job.Status == db.JobStatusSuccess, time.Since(startedAt).Seconds())
+						}
 						slotMu.Lock()
 						hs, wd, ds := heldSlot, wasDelivery, delivStart
 						slotMu.Unlock()
@@ -1189,8 +1204,35 @@ func (s *Scheduler) Start(ctx context.Context) {
 						slotMu.Unlock()
 					}
 					s.dispatchJobWithHandoff(ctx, &job, useCPU, onTranscodeDone)
-				}(j, slotType, forceCPU)
+				}(j, slotType, forceCPU, jobStart)
 				return true
+			}
+
+			if smart {
+				allowCPU, allowGPU := s.GetLocalOverflow()
+				pool.mu.Lock()
+				activeCounts := WorkerCounts{
+					GPU: pool.activeCounts[db.WorkerGPU],
+					CPU: pool.activeCounts[db.WorkerCPU],
+					IO:  pool.activeCounts[db.WorkerIO],
+				}
+				pool.mu.Unlock()
+				localSlotOK := func(st db.WorkerType) bool {
+					switch st {
+					case db.WorkerGPU:
+						return hasNVENC && activeCounts.GPU < limits.GPU
+					case db.WorkerCPU:
+						return activeCounts.CPU < limits.CPU
+					case db.WorkerIO:
+						return activeCounts.IO < limits.IO
+					default:
+						return false
+					}
+				}
+				if best, bestSlot, _, _, ok := s.SelectBestQueuedJob("local", queued, false, localSlotOK, allowCPU, allowGPU, time.Now()); ok {
+					tryDispatch(best, bestSlot, bestSlot == db.WorkerCPU && best.WorkerType == db.WorkerGPU)
+				}
+				continue
 			}
 
 			// Pass 1: Dispatch native jobs to their matching worker type.

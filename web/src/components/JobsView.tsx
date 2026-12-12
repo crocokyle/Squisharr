@@ -412,7 +412,7 @@ export function JobTabsCard({
                     onMouseLeave={() => setIqTooltipHover(false)}
                     className="absolute left-0 top-full z-50 mt-2 w-72 rounded-xl border border-neutral-800 bg-neutral-950/95 p-3 text-xs leading-relaxed text-neutral-300 shadow-2xl ring-1 ring-white/5 backdrop-blur-sm"
                   >
-                    Intelligent hardware queuing assesses which types of workers (CPU, GPU, or IO) can handle more work and assigns jobs to make use of all your hardware, churning through your library faster than traditional queuing.
+                    Intelligent hardware queuing empirically measures total cluster queue-work burn rate, mixes complementary jobs across nodes, and automatically scales concurrency up to each node's max worker caps. Disable for static worker counts and manual queue sorting.
                   </div>
                 )}
               </div>

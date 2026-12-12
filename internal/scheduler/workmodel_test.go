@@ -1,0 +1,117 @@
+package scheduler
+
+import (
+	"testing"
+	"time"
+
+	"github.com/crocokyle/Squisharr/internal/compiler"
+	"github.com/crocokyle/Squisharr/internal/config"
+	"github.com/crocokyle/Squisharr/internal/db"
+	"github.com/crocokyle/Squisharr/internal/progress"
+	"github.com/crocokyle/Squisharr/internal/scanner"
+)
+
+func TestExtractJobFeaturesAndSoloWork(t *testing.T) {
+	wm := NewWorkModel()
+	mf := &db.MediaFile{SizeBytes: 20 * 1024 * 1024 * 1024} // 20 GB
+	probe := &scanner.ProbeResult{
+		Format: scanner.ProbeFormat{Duration: "3600.0"},
+		Streams: []scanner.ProbeStream{
+			{Index: 0, CodecType: "video", CodecName: "hevc", Width: 3840, Height: 2160, PixFmt: "yuv420p10le", ColorTransfer: "smpte2084"},
+		},
+	}
+
+	tmFeat := ExtractJobFeatures(mf, probe, `[{"type":"video_transcode","tonemap_sdr":true,"target_height":1080},{"type":"audio_filter"}]`)
+	if tmFeat.WorkloadClass != ClassTonemap || tmFeat.HasTonemap != 1 || tmFeat.HasDownscale != 1 || tmFeat.AudioEncodeCount != 1 {
+		t.Fatalf("unexpected tonemap features: %+v", tmFeat)
+	}
+	ioFeat := ExtractJobFeatures(mf, probe, `[{"type":"container_remux"}]`)
+	if ioFeat.WorkloadClass != ClassIOOnly || ioFeat.IsIOOnly != 1 {
+		t.Fatalf("unexpected io-only features: %+v", ioFeat)
+	}
+
+	tmWork := wm.EstimateSoloWorkSec("node-1", tmFeat)
+	ioWork := wm.EstimateSoloWorkSec("node-1", ioFeat)
+	if tmWork <= ioWork*10 {
+		t.Fatalf("expected 4K tonemap solo work (%v) to far exceed remux solo work (%v)", tmWork, ioWork)
+	}
+}
+
+func TestBurnMeter10sEmpiricalProbeAndCooldown(t *testing.T) {
+	wm := NewWorkModel()
+	bm := NewBurnMeter(wm)
+	tr := progress.NewTracker()
+
+	t0 := time.Unix(1000, 0)
+	f1 := JobFeatures{HasVideoTranscode: 1, HasTonemap: 1, Megapixels: 8.29, DurationSec: 1000, WorkloadClass: ClassTonemap}
+	f2 := JobFeatures{HasVideoTranscode: 1, HasTonemap: 1, Megapixels: 8.29, DurationSec: 1000, WorkloadClass: ClassTonemap}
+
+	bm.RegisterDispatch("j1", "node-1", f1, 1000, false, t0)
+	tr.Set("j1", progress.Info{Percent: 0.2, Stage: "Transcoding"})
+	bm.SampleAndEvaluateProbes(tr, t0.Add(2*time.Second))
+	tr.Set("j1", progress.Info{Percent: 1.2, Stage: "Transcoding"})
+	// 1% in 10s = 0.001/s * 1000s = 1.0 work-sec/sec
+	burnBefore := bm.SampleAndEvaluateProbes(tr, t0.Add(12*time.Second))
+	if burnBefore < 0.9 || burnBefore > 1.1 {
+		t.Fatalf("expected ~1.0 baseline burn rate, got %v", burnBefore)
+	}
+
+	// Dispatch j2: CanAdmitAdditional must block while 10s probe is in flight.
+	bm.RegisterDispatch("j2", "node-1", f2, 1000, false, t0.Add(12*time.Second))
+	if bm.CanAdmitAdditional("node-1", t0.Add(15*time.Second)) {
+		t.Fatalf("expected CanAdmitAdditional=false while 10s empirical probe is pending")
+	}
+
+	// Simulate severe contention: j1 drops from 1.0 to 0.25, j2 runs at 0.25 -> total ~0.50 (< baseline 1.0).
+	tr.Set("j1", progress.Info{Percent: 1.45, Stage: "Transcoding"})
+	tr.Set("j2", progress.Info{Percent: 0.25, Stage: "Transcoding"})
+	bm.SampleAndEvaluateProbes(tr, t0.Add(22*time.Second))
+
+	tr.Set("j1", progress.Info{Percent: 1.70, Stage: "Transcoding"})
+	tr.Set("j2", progress.Info{Percent: 0.50, Stage: "Transcoding"})
+	burnAfter := bm.SampleAndEvaluateProbes(tr, t0.Add(32*time.Second))
+	if burnAfter >= burnBefore {
+		t.Fatalf("expected simulated contention burn rate (%v) < baseline (%v)", burnAfter, burnBefore)
+	}
+	// Negative gain must trigger cooldown blocking immediate 3rd job.
+	if bm.CanAdmitAdditional("node-1", t0.Add(35*time.Second)) {
+		t.Fatalf("expected saturation cooldown after negative delta B_cluster")
+	}
+	// After cooldown expires, CanAdmitAdditional becomes true again.
+	if !bm.CanAdmitAdditional("node-1", t0.Add(45*time.Second)) {
+		t.Fatalf("expected CanAdmitAdditional=true after cooldown elapsed")
+	}
+}
+
+func TestSelectBestQueuedJobMixesComplementaryWork(t *testing.T) {
+	sched := New(nil, nil, config.Config{}, compiler.NVENCProvider{}, "ffmpeg", "ffprobe")
+	now := time.Now()
+
+	// Node already running a heavy CPU tonemap job.
+	activeTM := JobFeatures{HasVideoTranscode: 1, HasTonemap: 1, Megapixels: 8.29, DurationSec: 1800, WorkloadClass: ClassTonemap}
+	sched.burnMeter.RegisterDispatch("running-tm", "local", activeTM, 1800, false, now.Add(-30*time.Second))
+
+	queued := []db.Job{
+		{
+			ID:           "q-tm-2",
+			WorkerType:   db.WorkerGPU,
+			TaskDiffJSON: `[{"type":"video_transcode","tonemap_sdr":true}]`,
+			QueuedAt:     now.Add(-5 * time.Minute),
+		},
+		{
+			ID:           "q-gpu-clean",
+			WorkerType:   db.WorkerGPU,
+			TaskDiffJSON: `[{"type":"video_transcode","tonemap_sdr":false}]`,
+			QueuedAt:     now.Add(-5 * time.Minute),
+		},
+	}
+
+	slotOK := func(st db.WorkerType) bool { return st == db.WorkerGPU || st == db.WorkerCPU }
+	best, slot, _, _, ok := sched.SelectBestQueuedJob("local", queued, false, slotOK, false, false, now)
+	if !ok {
+		t.Fatalf("expected SelectBestQueuedJob to find a candidate")
+	}
+	if best.ID != "q-gpu-clean" || slot != db.WorkerGPU {
+		t.Fatalf("expected clean GPU job to be preferred over stacking a 2nd CPU tonemap, got %s (%s)", best.ID, slot)
+	}
+}

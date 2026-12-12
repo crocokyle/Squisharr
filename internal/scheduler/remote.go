@@ -181,7 +181,7 @@ func (s *Scheduler) ClaimRemoteJob(ctx context.Context, req *nodegrpc.ClaimJobRe
 	}
 
 	smart := s.GetIntelligentQueuing()
-	effectiveAuto := smart || req.AutoWorkers
+	effectiveAuto := smart
 	var queued []db.Job
 	var err error
 	if smart {
@@ -350,6 +350,10 @@ func (s *Scheduler) ClaimRemoteJob(ctx context.Context, req *nodegrpc.ClaimJobRe
 		if s.Tracker != nil {
 			s.Tracker.SetStage(job.ID, "Starting on node")
 		}
+		if s.burnMeter != nil {
+			feat, workSec := s.loadJobFeaturesAndWork(req.NodeID, *job)
+			s.burnMeter.RegisterDispatch(job.ID, req.NodeID, feat, workSec, true, time.Now())
+		}
 		return &nodegrpc.ClaimJobResponse{
 			HasJob:            true,
 			JobID:             job.ID,
@@ -362,6 +366,15 @@ func (s *Scheduler) ClaimRemoteJob(ctx context.Context, req *nodegrpc.ClaimJobRe
 			FFmpegCommand:     strings.Join(compiled.Args, " "),
 			HasVideoTranscode: preview.HasVideoTranscode(taskDiffJSON),
 		}, true
+	}
+
+	if smart {
+		if best, bestSlot, _, _, ok := s.SelectBestQueuedJob(req.NodeID, queued, true, slotAvailable, req.AllowCPUForGPU, req.AllowGPUForCPU, time.Now()); ok {
+			if resp, claimed := claimWithSlot(&best, bestSlot, bestSlot == db.WorkerCPU && best.WorkerType == db.WorkerGPU); claimed {
+				return resp, nil
+			}
+		}
+		return &nodegrpc.ClaimJobResponse{HasJob: false}, nil
 	}
 
 	hasNativeQueued := map[db.WorkerType]bool{}
@@ -459,6 +472,9 @@ func (s *Scheduler) CompleteRemoteJob(ctx context.Context, req *nodegrpc.Complet
 	s.liveLogMu.Unlock()
 
 	if req.ExitCode != 0 {
+		if s.burnMeter != nil {
+			s.burnMeter.UnregisterJob(job.ID, false, float64(req.DurationMS)/1000.0)
+		}
 		_ = os.Remove(remoteOut)
 		if s.Tracker != nil {
 			s.Tracker.Delete(job.ID)
@@ -529,6 +545,9 @@ func (s *Scheduler) CompleteRemoteJob(ctx context.Context, req *nodegrpc.Complet
 			s.deliveryPool.Release(conc, fileSize, time.Since(delivStart), ioWait, s.GetWorkerCounts().IO, time.Now())
 		}
 		_ = s.store.UpdateJobCompletion(&j)
+		if s.burnMeter != nil {
+			s.burnMeter.UnregisterJob(j.ID, j.Status == db.JobStatusSuccess, float64(req.DurationMS)/1000.0)
+		}
 		if j.LogPath != "" {
 			s.PruneFileLogs(m.ID)
 		}

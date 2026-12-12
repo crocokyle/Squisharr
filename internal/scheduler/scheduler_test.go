@@ -787,14 +787,13 @@ func TestClaimRemoteJobRespectsAutoLimitsAndStaticMode(t *testing.T) {
 	})
 
 	sched := New(store, nil, cfg, compiler.CPUProvider{}, "ffmpeg", "ffprobe")
-	sched.SetIntelligentQueuing(false)
 
-	// In Auto mode with cap=3, initial ramp target for GPU is 1: with CPU busy (Active=1/1),
+	// In Intelligent Hardware Queuing (Auto) mode with cap=3, initial ramp target for GPU is 1: with CPU busy (Active=1/1),
 	// node already running 1 GPU job cannot claim a 2nd GPU job yet.
+	sched.SetIntelligentQueuing(true)
 	respAuto, err := sched.ClaimRemoteJob(context.Background(), &nodegrpc.ClaimJobRequest{
 		NodeID:        "win-node",
 		HasNVENC:      true,
-		AutoWorkers:   true,
 		ActiveWorkers: nodegrpc.NodeWorkers{GPU: 1, CPU: 1, IO: 1},
 		MaxWorkers:    &nodegrpc.NodeWorkers{GPU: 3, CPU: 1, IO: 1},
 	})
@@ -805,11 +804,11 @@ func TestClaimRemoteJobRespectsAutoLimitsAndStaticMode(t *testing.T) {
 		t.Fatalf("expected auto ramp target=1 to block claiming 2nd GPU job initially when CPU is busy, got %+v", respAuto)
 	}
 
-	// In Static mode (smart=false, AutoWorkers=false), node with Active=1 and Max=3 claims immediately on GPU!
+	// In Static mode (smart=false), node with Active=1 and Max=3 claims immediately on GPU!
+	sched.SetIntelligentQueuing(false)
 	respStatic, err := sched.ClaimRemoteJob(context.Background(), &nodegrpc.ClaimJobRequest{
 		NodeID:        "win-node",
 		HasNVENC:      true,
-		AutoWorkers:   false,
 		ActiveWorkers: nodegrpc.NodeWorkers{GPU: 1, CPU: 1, IO: 1},
 		MaxWorkers:    &nodegrpc.NodeWorkers{GPU: 3, CPU: 1, IO: 1},
 	})
@@ -821,6 +820,7 @@ func TestClaimRemoteJobRespectsAutoLimitsAndStaticMode(t *testing.T) {
 	}
 
 	// In Auto mode when AllowCPUForGPU is false, Pass 2 must NOT overflow GPU job onto idle CPU slot.
+	sched.SetIntelligentQueuing(true)
 	respNoOverflow, err := sched.ClaimRemoteJob(context.Background(), &nodegrpc.ClaimJobRequest{
 		NodeID:         "win-node",
 		HasNVENC:       true,

@@ -282,9 +282,9 @@ export function Dashboard({
                           <Zap className="h-2.5 w-2.5" /> GPU
                         </span>
                       )}
-                      {(node.effective_auto_workers ?? (node.auto_workers !== false)) && (
+                      {intelligentQueuing && (
                         <span
-                          title="Automatic worker scaling enabled (configured counts act as maximum caps)"
+                          title="Intelligent hardware queuing enabled (configured counts act as maximum caps)"
                           className="inline-flex items-center rounded bg-sky-500/15 px-1.5 py-0.5 text-[10px] font-medium text-sky-300"
                         >
                           Auto Scaling
@@ -313,7 +313,7 @@ export function Dashboard({
                 <div className="flex flex-wrap items-end gap-3">
                   <div className="flex flex-col gap-1">
                     <span className="text-[10px] font-medium uppercase tracking-wider text-neutral-500">
-                      {(node.effective_auto_workers ?? (node.auto_workers !== false)) ? 'Max Workers' : 'Workers'}
+                      {intelligentQueuing ? 'Max Workers' : 'Workers'}
                     </span>
                     <div className="flex flex-wrap items-center gap-3">
                       {([
@@ -323,7 +323,7 @@ export function Dashboard({
                       ] as const).map(({ key, label, icon: Icon, color }) => {
                         const hasGPU = node.capabilities ? node.capabilities.includes('gpu') : node.has_nvenc;
                         const disabled = key === 'gpu' && !hasGPU;
-                        const isAuto = node.effective_auto_workers ?? (node.auto_workers !== false);
+                        const isAuto = intelligentQueuing;
                         const effVal = node.effective_workers?.[key];
                         const maxVal = disabled ? 0 : (node.workers?.[key] ?? 0);
                         const stepperTitle = disabled

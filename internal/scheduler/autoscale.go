@@ -113,12 +113,12 @@ func initialAutoTarget(cap WorkerCounts) WorkerCounts {
 }
 
 // GetEffectiveNodeWorkers returns the active worker limit for nodeID given its configured max caps,
-// per-node auto_workers flag, NVENC capability, and global Intelligent Hardware Queuing state.
-func (s *Scheduler) GetEffectiveNodeWorkers(nodeID string, cap WorkerCounts, autoWorkers bool, hasNVENC bool) WorkerCounts {
+// NVENC capability, and global Intelligent Hardware Queuing state.
+func (s *Scheduler) GetEffectiveNodeWorkers(nodeID string, cap WorkerCounts, _ bool, hasNVENC bool) WorkerCounts {
 	if !hasNVENC {
 		cap.GPU = 0
 	}
-	if !(s.GetIntelligentQueuing() || autoWorkers) {
+	if !s.GetIntelligentQueuing() {
 		return WorkerCounts{
 			GPU: max(0, cap.GPU),
 			CPU: max(0, cap.CPU),
