@@ -578,16 +578,15 @@ func (s *Scheduler) NodeStatusReason(nodeID string, isRemote, paused bool, sched
 		return "Being lazy... nothing for me to do"
 	}
 
-	if active.GPU >= caps.GPU && active.CPU >= caps.CPU && active.IO >= caps.IO && totalActive > 0 {
-		return "Maxed out! Running all the workers you gave me"
-	}
-
 	// Check dominant learned contention term if adding another similar job is gated.
 	hasOpenCL := s.nodeHasOpenCLTonemap(nodeID)
 	probeFeat := JobFeatures{HasVideoTranscode: 1, Megapixels: 2.07}
 	if mix.ActiveTonemap > 0 {
 		probeFeat.HasTonemap = 1
 		probeFeat.HasOpenCLTonemap = hasOpenCL && mix.ActiveCPUTonemap == 0
+		probeFeat.Megapixels = 8.29
+	} else if mix.ActiveVideo == 0 && mix.ActiveCPUVideo > 0 {
+		probeFeat.OnCPUOverflow = true
 		probeFeat.Megapixels = 8.29
 	} else if mix.ActiveVideo == 0 && mix.ActiveAudio > 0 {
 		probeFeat.HasVideoTranscode = 0
@@ -599,7 +598,7 @@ func (s *Scheduler) NodeStatusReason(nodeID string, isRemote, paused bool, sched
 	fv := BuildFeatureVector(probeFeat, mix, isRemote, clusterIO)
 	predGain := s.workModel.PredictGain(nodeID, fv)
 	if mix.TotalJobs > 0 && predGain < minAdmissionGain {
-		if mix.TotalJobs == 1 && mix.ActiveTonemap >= 1 {
+		if mix.TotalJobs == 1 && (mix.ActiveTonemap >= 1 || mix.ActiveCPUVideo >= 1) {
 			if (now.Unix()/20)%2 == 1 {
 				return "This is heavy man...do not disturb"
 			}
@@ -622,27 +621,33 @@ func (s *Scheduler) NodeStatusReason(nodeID string, isRemote, paused bool, sched
 		}
 		switch worstIdx {
 		case 8:
-			if hasOpenCL && mix.ActiveCPUTonemap == 0 {
-				return "GPU is sweating over HDR tone-mapping"
+			if mix.ActiveCPUTonemap > 0 {
+				return "CPU is sweating over HDR tone-mapping"
 			}
-			return "CPU is sweating over HDR tone-mapping"
+			return "GPU is sweating over HDR tone-mapping"
 		case 9:
 			return "My GPU is cookin'!"
 		case 10:
+			if mix.ActiveCPUVideo > 0 || mix.ActiveCPUTonemap > 0 {
+				return "CPU is busy juggling video & audio"
+			}
 			return "CPU is busy juggling audio & filters"
 		case 11:
 			return "Waiting for the server's disks to catch up"
 		}
 	}
 
-	if mix.TotalJobs >= 2 && ((mix.ActiveVideo > 0 && mix.ActiveAudio > 0) || (mix.ActiveCPUTonemap > 0 && mix.ActiveVideo > mix.ActiveCPUTonemap)) {
+	if mix.TotalJobs >= 2 && ((active.GPU > 0 && active.CPU > 0) || (mix.ActiveVideo > 0 && (mix.ActiveCPUVideo > 0 || mix.ActiveCPUTonemap > 0))) {
 		return "Multitasking like a pro (mixing GPU & CPU)"
 	}
+	if mix.ActiveCPUVideo > 0 {
+		return "Helping out the GPU on CPU video"
+	}
 	if mix.ActiveTonemap > 0 {
-		if hasOpenCL && mix.ActiveCPUTonemap == 0 {
-			return "Crunching HDR tone-mapping on the GPU"
+		if mix.ActiveCPUTonemap > 0 {
+			return "Crunching HDR tone-mapping on the CPU"
 		}
-		return "Crunching HDR tone-mapping"
+		return "Crunching HDR tone-mapping on the GPU"
 	}
 	if mix.ActiveVideo > 0 || active.GPU > 0 {
 		return "Squishing video on the GPU"
