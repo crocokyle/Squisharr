@@ -1210,14 +1210,16 @@ func (s *Scheduler) Start(ctx context.Context) {
 					CPUBurnRate:    bnCtx.CPUBurnRate,
 					IOBurnRate:     bnCtx.IOBurnRate,
 				}
-				pool.mu.Lock()
-				activeCounts := WorkerCounts{
-					GPU: pool.activeCounts[db.WorkerGPU],
-					CPU: pool.activeCounts[db.WorkerCPU],
-					IO:  pool.activeCounts[db.WorkerIO],
+				if !smart {
+					pool.mu.Lock()
+					activeCounts := WorkerCounts{
+						GPU: pool.activeCounts[db.WorkerGPU],
+						CPU: pool.activeCounts[db.WorkerCPU],
+						IO:  pool.activeCounts[db.WorkerIO],
+					}
+					pool.mu.Unlock()
+					limits = s.AssessAutoLimits("local", baseCaps, activeCounts, localHR, bnCtx, hasNVENC, time.Now())
 				}
-				pool.mu.Unlock()
-				limits = s.AssessAutoLimits("local", baseCaps, activeCounts, localHR, bnCtx, hasNVENC, time.Now())
 			}
 
 			tryDispatch := func(j db.Job, slotType db.WorkerType, forceCPU bool) bool {

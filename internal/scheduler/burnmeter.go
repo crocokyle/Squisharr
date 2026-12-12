@@ -13,10 +13,11 @@ import (
 )
 
 const (
-	probeSettleDuration = 10 * time.Second
-	probeMaxWait        = 18 * time.Second
-	probeFailCooldown   = 12 * time.Second
-	minAdmissionGain    = 0.05
+	probeSettleDuration  = 10 * time.Second
+	probeMaxWait         = 18 * time.Second
+	probeFailCooldown    = 12 * time.Second
+	probeExploreInterval = 2 * time.Minute
+	minAdmissionGain     = 0.05
 )
 
 type activeBurnJob struct {
@@ -48,6 +49,7 @@ type BurnMeter struct {
 	active        map[string]*activeBurnJob
 	probes        map[string]*admissionProbe
 	cooldownUntil map[string]time.Time
+	lastExplore   map[string]time.Time
 }
 
 func NewBurnMeter(model *WorkModel) *BurnMeter {
@@ -59,6 +61,7 @@ func NewBurnMeter(model *WorkModel) *BurnMeter {
 		active:        make(map[string]*activeBurnJob),
 		probes:        make(map[string]*admissionProbe),
 		cooldownUntil: make(map[string]time.Time),
+		lastExplore:   make(map[string]time.Time),
 	}
 }
 
@@ -71,7 +74,9 @@ func (bm *BurnMeter) RegisterDispatch(jobID, nodeID string, f JobFeatures, workS
 	mix, clusterIO := bm.nodeMixLocked(nodeID)
 	baselineBurn := bm.clusterBurnLocked()
 
-	if mix.TotalJobs > 0 {
+	if mix.TotalJobs == 0 {
+		bm.lastExplore[nodeID] = now
+	} else {
 		fv := BuildFeatureVector(f, mix, isRemote, clusterIO)
 		bm.probes[jobID] = &admissionProbe{
 			JobID:        jobID,
@@ -130,6 +135,25 @@ func (bm *BurnMeter) CanAdmitAdditional(nodeID string, now time.Time) bool {
 		return false
 	}
 	return true
+}
+
+// ShouldExplore reports whether enough time has elapsed to empirically re-probe +1 concurrency
+// even when the model's current prediction is below minAdmissionGain.
+func (bm *BurnMeter) ShouldExplore(nodeID string, now time.Time) bool {
+	bm.mu.Lock()
+	defer bm.mu.Unlock()
+	last, ok := bm.lastExplore[nodeID]
+	if !ok {
+		return true
+	}
+	return now.Sub(last) >= probeExploreInterval
+}
+
+// MarkExplored records that an empirical exploration probe was just dispatched on nodeID.
+func (bm *BurnMeter) MarkExplored(nodeID string, now time.Time) {
+	bm.mu.Lock()
+	bm.lastExplore[nodeID] = now
+	bm.mu.Unlock()
 }
 
 // NodeContext returns the node's current active mix and cluster-wide I/O pressure.
@@ -352,6 +376,7 @@ func (s *Scheduler) SelectBestQueuedJob(
 
 	activeMix, clusterIO := s.burnMeter.NodeContext(nodeID)
 	var best *jobCandidate
+	var bestExplore *jobCandidate
 
 	for i := 0; i < limit; i++ {
 		j := queued[i]
@@ -396,9 +421,6 @@ func (s *Scheduler) SelectBestQueuedJob(
 		}
 		fv := BuildFeatureVector(f, activeMix, isRemote, clusterIO)
 		predGain := s.workModel.PredictGain(nodeID, fv)
-		if activeMix.TotalJobs > 0 && predGain < minAdmissionGain {
-			continue
-		}
 
 		bucketShare := bucketWork[f.WorkloadClass] / totalWork
 		ageBoost := math.Min(0.20, (now.Sub(j.QueuedAt).Minutes()/120.0)*0.20)
@@ -412,16 +434,29 @@ func (s *Scheduler) SelectBestQueuedJob(
 			sizeWeight = math.Min(0.25, (w/3600.0)*0.15)
 		}
 		score := predGain + 0.15*bucketShare + sizeWeight + ageBoost
+		cand := &jobCandidate{
+			job:     j,
+			slot:    slot,
+			feat:    f,
+			workSec: w,
+			score:   score,
+		}
+
+		if activeMix.TotalJobs > 0 && predGain < minAdmissionGain {
+			if bestExplore == nil || score > bestExplore.score {
+				bestExplore = cand
+			}
+			continue
+		}
 
 		if best == nil || score > best.score {
-			best = &jobCandidate{
-				job:     j,
-				slot:    slot,
-				feat:    f,
-				workSec: w,
-				score:   score,
-			}
+			best = cand
 		}
+	}
+
+	if best == nil && activeMix.TotalJobs > 0 && bestExplore != nil && s.burnMeter.ShouldExplore(nodeID, now) {
+		s.burnMeter.MarkExplored(nodeID, now)
+		best = bestExplore
 	}
 
 	if best == nil {
@@ -444,11 +479,14 @@ func (s *Scheduler) ClusterStatusReason(paused bool) string {
 		return fmt.Sprintf("Giving the disks a sec... pacing streams (%d deliveries queued)", srvPending)
 	}
 
-	var clusterBurn float64
+	var clusterBurn, activeWork float64
 	var activeCount, probingNodes int
 	if s.burnMeter != nil {
 		s.burnMeter.mu.Lock()
 		clusterBurn = s.burnMeter.clusterBurnLocked()
+		for _, st := range s.burnMeter.active {
+			activeWork += st.WorkSec
+		}
 		activeCount = len(s.burnMeter.active)
 		probingNodes = len(s.burnMeter.probes)
 		s.burnMeter.mu.Unlock()
@@ -461,10 +499,10 @@ func (s *Scheduler) ClusterStatusReason(paused bool) string {
 		return "Manual mode... chilling"
 	}
 	if probingNodes > 0 {
-		return fmt.Sprintf("Seeing if we can push +1 more job... (%.2fx speed · %d active)", clusterBurn, activeCount)
+		return fmt.Sprintf("Seeing if we can push +1 more job... (%.2fx speed · %.0f wu · %d active)", clusterBurn, activeWork, activeCount)
 	}
 	if activeCount > 0 {
-		return fmt.Sprintf("Cruising at %.2fx cluster speed · %d active jobs", clusterBurn, activeCount)
+		return fmt.Sprintf("Cruising at %.2fx cluster speed (%.0f work units) · %d active jobs", clusterBurn, activeWork, activeCount)
 	}
 	return "All quiet... waiting for more media to squish"
 }

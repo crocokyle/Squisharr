@@ -355,3 +355,29 @@ func TestCPUOnlyNodeBackfillsGPUJobsWhenAllowed(t *testing.T) {
 		t.Fatalf("expected CPU-only node with allowCPUForGPU to backfill q-gpu-1 on CPU slot, got ok=%v id=%s slot=%s overflow=%v", ok, best.ID, slot, feat.OnCPUOverflow)
 	}
 }
+
+func TestBurnMeterExploresAfterExploreIntervalEvenWhenPredictedNegative(t *testing.T) {
+	sched := New(nil, nil, config.Config{}, compiler.NVENCProvider{}, "nonexistent-ffmpeg", "ffprobe")
+	now := time.Now()
+	gpuFeat := JobFeatures{HasVideoTranscode: 1, Megapixels: 2.07, DurationSec: 1800, WorkloadClass: ClassVideoGPU}
+	sched.burnMeter.RegisterDispatch("j1", "anuhea", gpuFeat, 300, true, now)
+	// Bias GPU stacking weight negative so predGain < minAdmissionGain.
+	fv := BuildFeatureVector(gpuFeat, ActiveMix{TotalJobs: 1, ActiveVideo: 1}, true, 1)
+	for i := 0; i < 6; i++ {
+		sched.workModel.ObserveGain("anuhea", fv, -0.8)
+	}
+
+	slotOK := func(st db.WorkerType) bool { return st == db.WorkerGPU }
+	queued := []db.Job{{ID: "j2", WorkerType: db.WorkerGPU, TaskDiffJSON: `[{"type":"video_transcode"}]`, QueuedAt: now}}
+
+	// Immediately after dispatch: blocked because predGain < minAdmissionGain and explore interval hasn't elapsed.
+	if _, _, _, _, ok := sched.SelectBestQueuedJob("anuhea", queued, true, slotOK, false, false, true, true, now.Add(5*time.Second)); ok {
+		t.Fatal("expected immediate admission to be blocked when predGain < minAdmissionGain")
+	}
+
+	// After probeExploreInterval: admits best candidate to run empirical +1 probe.
+	best, slot, _, _, ok := sched.SelectBestQueuedJob("anuhea", queued, true, slotOK, false, false, true, true, now.Add(probeExploreInterval+time.Second))
+	if !ok || best.ID != "j2" || slot != db.WorkerGPU {
+		t.Fatalf("expected empirical exploration probe after interval, got ok=%v id=%s slot=%s", ok, best.ID, slot)
+	}
+}

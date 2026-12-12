@@ -216,26 +216,31 @@ func (s *Scheduler) ClaimRemoteJob(ctx context.Context, req *nodegrpc.ClaimJobRe
 			queued = prioritizeQueuedJobsForNode(queued, bnCtx, req.NodeID, req.HasNVENC, otherNVENC)
 		}
 		if req.MaxWorkers != nil {
-			cap := schedDec.Caps
-			active := WorkerCounts{GPU: activeGPU, CPU: activeCPU, IO: activeIO}
-			srvIOWait := s.GetServerIOWait()
-			effectiveIOWait := req.IOWaitPercent
-			if srvIOWait >= 35 && srvIOWait > effectiveIOWait {
-				effectiveIOWait = srvIOWait
+			if smart {
+				cap := schedDec.Caps
+				effectiveLimits = &cap
+			} else {
+				cap := schedDec.Caps
+				active := WorkerCounts{GPU: activeGPU, CPU: activeCPU, IO: activeIO}
+				srvIOWait := s.GetServerIOWait()
+				effectiveIOWait := req.IOWaitPercent
+				if srvIOWait >= 35 && srvIOWait > effectiveIOWait {
+					effectiveIOWait = srvIOWait
+				}
+				remoteHR := NodeHeadroom{
+					CPUPercent:     req.CPUPercent,
+					GPUPercent:     req.GPUPercent,
+					EncoderPercent: req.EncoderPercent,
+					DecoderPercent: req.DecoderPercent,
+					IOWaitPercent:  effectiveIOWait,
+					HasNVENC:       req.HasNVENC,
+					GPUBurnRate:    bnCtx.GPUBurnRate,
+					CPUBurnRate:    bnCtx.CPUBurnRate,
+					IOBurnRate:     bnCtx.IOBurnRate,
+				}
+				eff := s.AssessAutoLimits(req.NodeID, cap, active, remoteHR, bnCtx, req.HasNVENC, time.Now())
+				effectiveLimits = &eff
 			}
-			remoteHR := NodeHeadroom{
-				CPUPercent:     req.CPUPercent,
-				GPUPercent:     req.GPUPercent,
-				EncoderPercent: req.EncoderPercent,
-				DecoderPercent: req.DecoderPercent,
-				IOWaitPercent:  effectiveIOWait,
-				HasNVENC:       req.HasNVENC,
-				GPUBurnRate:    bnCtx.GPUBurnRate,
-				CPUBurnRate:    bnCtx.CPUBurnRate,
-				IOBurnRate:     bnCtx.IOBurnRate,
-			}
-			eff := s.AssessAutoLimits(req.NodeID, cap, active, remoteHR, bnCtx, req.HasNVENC, time.Now())
-			effectiveLimits = &eff
 		}
 	}
 

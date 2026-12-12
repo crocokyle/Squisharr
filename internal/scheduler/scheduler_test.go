@@ -788,20 +788,20 @@ func TestClaimRemoteJobRespectsAutoLimitsAndStaticMode(t *testing.T) {
 
 	sched := New(store, nil, cfg, compiler.CPUProvider{}, "ffmpeg", "ffprobe")
 
-	// In Intelligent Hardware Queuing (Auto) mode with cap=3, initial ramp target for GPU is 1: with CPU busy (Active=1/1),
-	// node already running 1 GPU job cannot claim a 2nd GPU job yet.
+	// In Intelligent Hardware Queuing (smart) mode with Max=3, no heuristic utilization cap blocks probing +1
+	// when Active=1 < Max=3; instead it respects MaxWorkers and learns empirically via BurnMeter.
 	sched.SetIntelligentQueuing(true)
-	respAuto, err := sched.ClaimRemoteJob(context.Background(), &nodegrpc.ClaimJobRequest{
+	respAtCap, err := sched.ClaimRemoteJob(context.Background(), &nodegrpc.ClaimJobRequest{
 		NodeID:        "win-node",
 		HasNVENC:      true,
-		ActiveWorkers: nodegrpc.NodeWorkers{GPU: 1, CPU: 1, IO: 1},
+		ActiveWorkers: nodegrpc.NodeWorkers{GPU: 3, CPU: 1, IO: 1},
 		MaxWorkers:    &nodegrpc.NodeWorkers{GPU: 3, CPU: 1, IO: 1},
 	})
 	if err != nil {
-		t.Fatalf("ClaimRemoteJob(auto): %v", err)
+		t.Fatalf("ClaimRemoteJob(auto at cap): %v", err)
 	}
-	if respAuto.HasJob {
-		t.Fatalf("expected auto ramp target=1 to block claiming 2nd GPU job initially when CPU is busy, got %+v", respAuto)
+	if respAtCap.HasJob {
+		t.Fatalf("expected MaxWorkers GPU=3 cap to block claiming 4th GPU job, got %+v", respAtCap)
 	}
 
 	// In Static mode (smart=false), node with Active=1 and Max=3 claims immediately on GPU!
@@ -827,7 +827,7 @@ func TestClaimRemoteJobRespectsAutoLimitsAndStaticMode(t *testing.T) {
 		AutoWorkers:    true,
 		AllowCPUForGPU: false,
 		CPUPercent:     15,
-		ActiveWorkers:  nodegrpc.NodeWorkers{GPU: 1, CPU: 0, IO: 1},
+		ActiveWorkers:  nodegrpc.NodeWorkers{GPU: 3, CPU: 0, IO: 1},
 		MaxWorkers:     &nodegrpc.NodeWorkers{GPU: 3, CPU: 1, IO: 1},
 	})
 	if err != nil {
@@ -837,14 +837,14 @@ func TestClaimRemoteJobRespectsAutoLimitsAndStaticMode(t *testing.T) {
 		t.Fatalf("expected no overflow when AllowCPUForGPU=false, got %+v", respNoOverflow)
 	}
 
-	// When AllowCPUForGPU is true and headroom allows, Pass 2 overflows GPU job onto idle CPU slot.
+	// When AllowCPUForGPU is true and GPU is full, Pass 2 overflows GPU job onto idle CPU slot.
 	respOverflow, err := sched.ClaimRemoteJob(context.Background(), &nodegrpc.ClaimJobRequest{
 		NodeID:         "win-node",
 		HasNVENC:       true,
 		AutoWorkers:    true,
 		AllowCPUForGPU: true,
 		CPUPercent:     15,
-		ActiveWorkers:  nodegrpc.NodeWorkers{GPU: 1, CPU: 0, IO: 1},
+		ActiveWorkers:  nodegrpc.NodeWorkers{GPU: 3, CPU: 0, IO: 1},
 		MaxWorkers:     &nodegrpc.NodeWorkers{GPU: 3, CPU: 1, IO: 1},
 	})
 	if err != nil {
