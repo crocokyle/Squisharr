@@ -824,6 +824,22 @@ func TestThroughputStatsRetainsRequeuedFailures(t *testing.T) {
 	if len(pts) != 1 || pts[0].FailedCount != 1 {
 		t.Fatalf("expected historical failure to remain in throughput graph (FailedCount=1), got %+v", pts)
 	}
+
+	// Successful job in the same bucket should populate WorkUnits > 0.
+	outSize := int64(500)
+	_ = store.CreateJob(&Job{
+		ID: "ok-1", FileID: mf.ID, LibraryID: lib.ID, WorkerType: WorkerGPU,
+		ProfileVersion: 1, TaskDiffJSON: `[{"type":"video_transcode"}]`,
+		Status: JobStatusSuccess, OriginalSizeBytes: 1000, OutputSizeBytes: &outSize,
+		QueuedAt: now, FinishedAt: &now,
+	})
+	pts2, err := store.GetThroughputStats("minute", false, 0)
+	if err != nil {
+		t.Fatalf("GetThroughputStats(2): %v", err)
+	}
+	if len(pts2) != 1 || pts2[0].Count != 1 || pts2[0].WorkUnits <= 0 {
+		t.Fatalf("expected Count=1 and WorkUnits>0 in throughput graph, got %+v", pts2)
+	}
 }
 
 func TestRequeueAndLocalStartResetRemoteNodeID(t *testing.T) {

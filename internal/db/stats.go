@@ -3,6 +3,7 @@ package db
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 )
@@ -14,6 +15,7 @@ type ThroughputPoint struct {
 	FailedCount int     `json:"failed_count"`
 	SavedBytes  int64   `json:"saved_bytes"`
 	SavedGB     float64 `json:"saved_gb"`
+	WorkUnits   float64 `json:"work_units"`
 }
 
 // GetJobStatusCounts returns counts of jobs grouped by status for the given mode.
@@ -156,10 +158,10 @@ func (d *DB) GetThroughputStats(granularity string, isTest bool, tzOffsetMinutes
 		}
 	}
 	offsetExpr := fmt.Sprintf("%+d minutes", offset)
-	bucketExpr := `strftime(?, datetime(substr(finished_at, 1, 19), ?))`
+	bucketExpr := `strftime(?, datetime(substr(j.finished_at, 1, 19), ?))`
 	var args []any
 	if granularity == "10m" {
-		bucketExpr = `strftime('%Y-%m-%d %H:', datetime(substr(finished_at, 1, 19), ?)) || printf('%02d', (CAST(strftime('%M', datetime(substr(finished_at, 1, 19), ?)) AS INTEGER) / 10) * 10)`
+		bucketExpr = `strftime('%Y-%m-%d %H:', datetime(substr(j.finished_at, 1, 19), ?)) || printf('%02d', (CAST(strftime('%M', datetime(substr(j.finished_at, 1, 19), ?)) AS INTEGER) / 10) * 10)`
 		args = []any{offsetExpr, offsetExpr, boolToInt(isTest)}
 	} else {
 		fmtStr := "%Y-%m-%d"
@@ -174,37 +176,111 @@ func (d *DB) GetThroughputStats(granularity string, isTest bool, tzOffsetMinutes
 		args = []any{fmtStr, offsetExpr, boolToInt(isTest)}
 	}
 	rows, err := d.reader().Query(
-		`SELECT COALESCE(`+bucketExpr+`, substr(finished_at, 1, 10)) AS bucket,
-			COALESCE(SUM(CASE WHEN status = 'success' THEN 1 ELSE 0 END), 0) AS cnt,
-			COALESCE(SUM(CASE WHEN status IN ('failed', 'skipped') THEN 1 ELSE 0 END), 0) AS failed_cnt,
-			COALESCE(SUM(CASE WHEN status = 'success' THEN (original_size_bytes - COALESCE(output_size_bytes, original_size_bytes)) ELSE 0 END), 0) AS saved
-		 FROM jobs
-		 WHERE status IN ('success', 'failed', 'skipped') AND is_test = ? AND finished_at IS NOT NULL
-		 GROUP BY bucket
-		 ORDER BY bucket DESC
-		 LIMIT 60`, args...,
+		`SELECT COALESCE(`+bucketExpr+`, substr(j.finished_at, 1, 10)) AS bucket,
+			j.status,
+			j.original_size_bytes,
+			COALESCE(j.output_size_bytes, j.original_size_bytes),
+			COALESCE(j.task_diff_json, ''),
+			COALESCE(CASE WHEN json_valid(m.ffprobe_json) THEN CAST(json_extract(m.ffprobe_json, '$.format.duration') AS REAL) ELSE 0 END, 0),
+			COALESCE(CASE WHEN json_valid(m.ffprobe_json) THEN CAST(json_extract(m.ffprobe_json, '$.streams[0].width') AS INTEGER) ELSE 0 END, 0),
+			COALESCE(CASE WHEN json_valid(m.ffprobe_json) THEN CAST(json_extract(m.ffprobe_json, '$.streams[0].height') AS INTEGER) ELSE 0 END, 0)
+		 FROM jobs j
+		 LEFT JOIN media_files m ON m.id = j.file_id
+		 WHERE j.status IN ('success', 'failed', 'skipped') AND j.is_test = ? AND j.finished_at IS NOT NULL
+		 ORDER BY j.finished_at DESC`, args...,
 	)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	var out []ThroughputPoint
+	bucketIdx := make(map[string]int, 60)
 	for rows.Next() {
-		var p ThroughputPoint
-		if err := rows.Scan(&p.Bucket, &p.Count, &p.FailedCount, &p.SavedBytes); err != nil {
+		var bucket, st, taskDiffJSON string
+		var origBytes, outBytes int64
+		var durSec float64
+		var width, height int
+		if err := rows.Scan(&bucket, &st, &origBytes, &outBytes, &taskDiffJSON, &durSec, &width, &height); err != nil {
 			return nil, err
 		}
-		p.SavedGB = float64(p.SavedBytes) / (1024 * 1024 * 1024)
-		out = append(out, p)
+		idx, exists := bucketIdx[bucket]
+		if !exists {
+			if len(out) >= 60 {
+				break
+			}
+			idx = len(out)
+			bucketIdx[bucket] = idx
+			out = append(out, ThroughputPoint{Bucket: bucket})
+		}
+		if st == string(JobStatusSuccess) {
+			out[idx].Count++
+			out[idx].SavedBytes += origBytes - outBytes
+			out[idx].WorkUnits += estimateJobWorkUnits(origBytes, durSec, width, height, taskDiffJSON)
+		} else {
+			out[idx].FailedCount++
+		}
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
+	}
+	for i := range out {
+		out[i].SavedGB = float64(out[i].SavedBytes) / (1024 * 1024 * 1024)
+		out[i].WorkUnits = math.Round(out[i].WorkUnits*10) / 10
 	}
 	// Reverse so the most recent 60 buckets are returned in chronological order.
 	for i, j := 0, len(out)-1; i < j; i, j = i+1, j-1 {
 		out[i], out[j] = out[j], out[i]
 	}
 	return out, nil
+}
+
+func estimateJobWorkUnits(origBytes int64, durSec float64, width, height int, taskDiffJSON string) float64 {
+	sizeGB := float64(origBytes) / (1024 * 1024 * 1024)
+	mp := float64(width*height) / 1_000_000.0
+	if mp <= 0 {
+		mp = 2.07
+	}
+	if durSec <= 0 {
+		durSec = 1200
+	}
+	var hasVideo, hasTonemap bool
+	var audioCount float64
+	if strings.TrimSpace(taskDiffJSON) != "" {
+		var tasks []struct {
+			Type       string `json:"type"`
+			TonemapSDR bool   `json:"tonemap_sdr"`
+		}
+		if json.Unmarshal([]byte(taskDiffJSON), &tasks) == nil {
+			for _, t := range tasks {
+				switch t.Type {
+				case "video_transcode":
+					hasVideo = true
+					if t.TonemapSDR {
+						hasTonemap = true
+					}
+				case "audio_filter":
+					audioCount++
+				}
+			}
+		}
+	}
+	var wu float64
+	switch {
+	case hasTonemap:
+		scale := math.Max(0.25, mp/10.0)
+		wu = durSec*scale + audioCount*durSec*0.03 + sizeGB*0.7
+	case hasVideo:
+		scale := math.Max(0.12, mp/22.0)
+		wu = durSec*scale + audioCount*durSec*0.03 + sizeGB*0.7
+	case audioCount > 0:
+		wu = audioCount*durSec*0.05 + sizeGB*0.8 + 4.0
+	default:
+		wu = sizeGB*1.2 + 3.0
+	}
+	if wu < 2.0 {
+		wu = 2.0
+	}
+	return wu
 }
 
 // QueueBucketStats holds remaining bytes and rolling average throughput per worker type for ETA calculation.

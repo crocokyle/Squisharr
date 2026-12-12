@@ -101,6 +101,7 @@ export interface ThroughputPoint {
   failed_count?: number;
   saved_bytes: number;
   saved_gb: number;
+  work_units?: number;
 }
 
 export interface QueueBucketStats {

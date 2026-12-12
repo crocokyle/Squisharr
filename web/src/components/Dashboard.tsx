@@ -434,6 +434,10 @@ export function Dashboard({
                   <span className="h-2 w-2 rounded-full bg-rose-500" />
                   Failures
                 </span>
+                <span className="inline-flex items-center gap-1 text-neutral-300">
+                  <span className="h-2 w-2 rounded-full bg-purple-400" />
+                  Work Units
+                </span>
                 {showSavedGB && (
                   <span className="inline-flex items-center gap-1 text-neutral-300">
                     <span className="h-2 w-2 rounded-full bg-emerald-400" />
@@ -470,6 +474,7 @@ export function Dashboard({
                   <CartesianGrid strokeDasharray="3 3" stroke="#171717" />
                   <XAxis dataKey="bucket" stroke="#737373" fontSize={12} />
                   <YAxis yAxisId="left" stroke="#38bdf8" fontSize={12} allowDecimals={false} width={36} />
+                  <YAxis yAxisId="work" hide />
                   {showSavedGB && <YAxis yAxisId="right" orientation="right" stroke="#34d399" fontSize={12} width={44} />}
                   <Tooltip
                     contentStyle={{ backgroundColor: '#000000', borderColor: '#262626', fontSize: '12px' }}
@@ -489,6 +494,15 @@ export function Dashboard({
                     dataKey="failed_count"
                     name="Failures"
                     stroke="#f43f5e"
+                    strokeWidth={2}
+                    dot={(stats?.throughput?.length ?? 0) <= 1 ? { r: 3 } : false}
+                  />
+                  <Line
+                    yAxisId="work"
+                    type="monotone"
+                    dataKey="work_units"
+                    name="Work Units"
+                    stroke="#a855f7"
                     strokeWidth={2}
                     dot={(stats?.throughput?.length ?? 0) <= 1 ? { r: 3 } : false}
                   />

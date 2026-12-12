@@ -524,7 +524,7 @@ test.describe('Squisharr Web UI', () => {
     const tooltip = page.getByRole('tooltip');
     await expect(tooltip).toBeVisible();
     await expect(tooltip).toHaveText(
-      "Intelligent hardware queuing empirically measures total cluster queue-work burn rate, mixes complementary jobs across nodes, and automatically scales concurrency up to each node's max worker caps. Disable for static worker counts and manual queue sorting.",
+      "Intelligent hardware queuing empirically measures total cluster queue-work burn rate, mixes complementary jobs across nodes, and automatically scales concurrency up to each node's max worker caps. Disable for static worker counts and manual queue sorting. Work units normalize each job's estimated solo runtime (seconds on a baseline worker) so throughput across different codecs, resolutions, and tasks can be compared directly.",
     );
 
     await iqSwitch.click();
