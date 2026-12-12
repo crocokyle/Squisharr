@@ -580,18 +580,13 @@ export function JobTable({ tab, mode = 'live', refreshKey = 0, searchQuery = '',
                 return (
                   <tr className="border-y border-neutral-800/80 bg-neutral-900/90">
                     <td />
-                    <td className="px-3 py-1 text-[11px] font-semibold tracking-wide text-neutral-300 whitespace-nowrap">
-                      {getNodeLabel(nodeKey)}
-                    </td>
-                    <td colSpan={2} className="px-3 py-1">
-                      {nodeStatusReasons[nodeKey] ? (
-                        <TerminalTicker
-                          text={nodeStatusReasons[nodeKey]}
-                          prefix=">"
-                          testId={`node-status-ticker-${nodeKey}`}
-                          className="max-w-full border-0 bg-transparent px-0 py-0 text-[11px] font-normal"
-                        />
-                      ) : null}
+                    <td colSpan={3} className="px-3 py-1">
+                      <TerminalTicker
+                        text={nodeStatusReasons[nodeKey] || 'Running'}
+                        prefix={`${getNodeLabel(nodeKey)}>`}
+                        testId={`node-status-ticker-${nodeKey}`}
+                        className="max-w-full border-0 bg-transparent px-0 py-0 text-[11px] font-normal"
+                      />
                     </td>
                     <td className="px-2.5 py-1 font-mono text-[11px] font-semibold text-neutral-200 whitespace-nowrap">
                       {totalFps > 0 ? Math.round(totalFps) : '—'}
