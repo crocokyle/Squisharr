@@ -381,3 +381,26 @@ func TestBurnMeterExploresAfterExploreIntervalEvenWhenPredictedNegative(t *testi
 		t.Fatalf("expected empirical exploration probe after interval, got ok=%v id=%s slot=%s", ok, best.ID, slot)
 	}
 }
+
+func TestActiveWorkUnitsByNode(t *testing.T) {
+	sched := New(nil, nil, config.Config{}, compiler.NVENCProvider{}, "nonexistent-ffmpeg", "ffprobe")
+	now := time.Now()
+	feat := JobFeatures{HasVideoTranscode: 1, Megapixels: 2.07, DurationSec: 1800, WorkloadClass: ClassVideoGPU}
+	sched.burnMeter.RegisterDispatch("j1", "local", feat, 120.5, false, now)
+	sched.burnMeter.RegisterDispatch("j2", "local", feat, 79.5, false, now)
+	sched.burnMeter.RegisterDispatch("j3", "anuhea", feat, 340.0, true, now)
+
+	got := sched.ActiveWorkUnitsByNode()
+	if got["local"] != 200.0 {
+		t.Fatalf("expected local work units=200.0, got %v", got["local"])
+	}
+	if got["anuhea"] != 340.0 {
+		t.Fatalf("expected anuhea work units=340.0, got %v", got["anuhea"])
+	}
+
+	sched.burnMeter.UnregisterJob("j1", true, 10)
+	got = sched.ActiveWorkUnitsByNode()
+	if got["local"] != 79.5 {
+		t.Fatalf("expected local work units=79.5 after unregister, got %v", got["local"])
+	}
+}

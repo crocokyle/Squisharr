@@ -17,9 +17,10 @@ import { DashboardGrid, DashboardWidgetDef } from './DashboardGrid';
 const UTIL_METRICS = [
   { suffix: 'cpu', label: 'CPU', color: '#f59e0b' },
   { suffix: 'enc', label: 'ENCODER', color: '#10b981' },
-  { suffix: 'gpu', label: 'GPU', color: '#a855f7' },
+  { suffix: 'gpu', label: 'GPU', color: '#f97316' },
   { suffix: 'dec', label: 'DECODER', color: '#06b6d4' },
   { suffix: 'iowait', label: 'I/O', color: '#38bdf8' },
+  { suffix: 'work_units', label: 'Work Units', color: '#a855f7' },
 ] as const;
 
 interface DashboardProps {
@@ -685,7 +686,8 @@ export function Dashboard({
                 <LineChart data={util.series} margin={{ top: 6, right: 8, bottom: 0, left: 0 }}>
                   <CartesianGrid strokeDasharray="3 3" stroke="#171717" />
                   <XAxis dataKey="bucket" stroke="#737373" fontSize={11} />
-                  <YAxis domain={[0, 100]} stroke="#737373" fontSize={11} unit="%" width={38} />
+                  <YAxis yAxisId="pct" domain={[0, 100]} stroke="#737373" fontSize={11} unit="%" width={38} />
+                  <YAxis yAxisId="work" hide />
                   <Tooltip
                     contentStyle={{ backgroundColor: '#000000', borderColor: '#262626', fontSize: '12px' }}
                     formatter={(value, name) => {
@@ -699,9 +701,10 @@ export function Dashboard({
                   {UTIL_METRICS.filter((m) => !hiddenNodeSeries[`${n.node_id}:${m.suffix}`]).map((m) => (
                     <Line
                       key={`${n.node_id}_${m.suffix}`}
+                      yAxisId={m.suffix === 'work_units' ? 'work' : 'pct'}
                       type="monotone"
                       dataKey={`${n.node_id}_${m.suffix}`}
-                      name={`${m.label} %`}
+                      name={m.suffix === 'work_units' ? 'Work Units' : `${m.label} %`}
                       stroke={m.color}
                       strokeWidth={2}
                       dot={false}

@@ -307,13 +307,18 @@ func (s *Server) sampleUtilizationLoop() {
 	record := func() {
 		cpuPct, ioWaitPct := s.cpuSampler.SampleBreakdown()
 		gpu := metrics.SampleGPU()
+		var nodeWork map[string]float64
+		if s.sched != nil {
+			nodeWork = s.sched.ActiveWorkUnitsByNode()
+		}
 		point := map[string]any{
-			"bucket":       time.Now().Format("15:04:05"),
-			"local_cpu":    round1(cpuPct),
-			"local_enc":    round1(gpu.Encoder),
-			"local_gpu":    round1(gpu.GPU),
-			"local_dec":    round1(gpu.Decoder),
-			"local_iowait": round1(ioWaitPct),
+			"bucket":           time.Now().Format("15:04:05"),
+			"local_cpu":        round1(cpuPct),
+			"local_enc":        round1(gpu.Encoder),
+			"local_gpu":        round1(gpu.GPU),
+			"local_dec":        round1(gpu.Decoder),
+			"local_iowait":     round1(ioWaitPct),
+			"local_work_units": round1(nodeWork["local"]),
 		}
 		if s.hub != nil {
 			for _, n := range s.hub.ListNodes() {
@@ -323,6 +328,7 @@ func (s *Server) sampleUtilizationLoop() {
 					point[n.NodeID+"_gpu"] = round1(n.GPUPercent)
 					point[n.NodeID+"_dec"] = round1(n.DecoderPercent)
 					point[n.NodeID+"_iowait"] = round1(n.IOWaitPercent)
+					point[n.NodeID+"_work_units"] = round1(nodeWork[n.NodeID])
 				}
 			}
 		}

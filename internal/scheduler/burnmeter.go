@@ -170,6 +170,24 @@ func (bm *BurnMeter) ClusterBurnRate() float64 {
 	return bm.clusterBurnLocked()
 }
 
+// ActiveWorkUnitsByNode returns the sum of active job work units (WorkSec) per node ID.
+func (s *Scheduler) ActiveWorkUnitsByNode() map[string]float64 {
+	out := make(map[string]float64)
+	if s == nil || s.burnMeter == nil {
+		return out
+	}
+	s.burnMeter.mu.Lock()
+	for _, st := range s.burnMeter.active {
+		nodeID := st.NodeID
+		if nodeID == "" {
+			nodeID = "local"
+		}
+		out[nodeID] += st.WorkSec
+	}
+	s.burnMeter.mu.Unlock()
+	return out
+}
+
 // SampleAndEvaluateProbes updates active job burn rates from live progress and resolves
 // any 10-second empirical probes that have settled.
 func (bm *BurnMeter) SampleAndEvaluateProbes(tracker *progress.Tracker, now time.Time) float64 {
