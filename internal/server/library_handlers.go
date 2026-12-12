@@ -392,6 +392,8 @@ func (s *Server) handleUpdateLibrary(w http.ResponseWriter, r *http.Request) {
 	req.ID = id
 	prevLib, prevErr := s.store.GetLibrary(id)
 	pathsChanged := prevErr == nil && !equalStringSlices(prevLib.Paths, req.Paths)
+	profileChanged := prevErr == nil && prevLib.ProfileID != req.ProfileID
+	newlyEnabled := prevErr == nil && !prevLib.Enabled && req.Enabled
 	if pathsChanged {
 		if cerr := s.store.ClearLibraryQueueOnPathChange(id, req.Paths); cerr != nil {
 			log.Printf("clear library queue warning for id=%d: %v", id, cerr)
@@ -401,7 +403,11 @@ func (s *Server) handleUpdateLibrary(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
 	}
-	s.notifyLibrariesChanged(&req)
+	var scanLib *db.Library
+	if prevErr != nil || pathsChanged || profileChanged || newlyEnabled {
+		scanLib = &req
+	}
+	s.notifyLibrariesChanged(scanLib)
 	writeJSON(w, http.StatusOK, req)
 }
 

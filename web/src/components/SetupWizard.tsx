@@ -57,6 +57,7 @@ export function SetupWizard({ section = 'all' }: { section?: 'profiles' | 'libra
   const [selectedProfileId, setSelectedProfileId] = useState<number>(0);
   const [libEnabled, setLibEnabled] = useState(true);
   const [libThoroughHealthCheck, setLibThoroughHealthCheck] = useState(false);
+  const [savingLibrary, setSavingLibrary] = useState(false);
   const [rescanningLib, setRescanningLib] = useState(false);
   const [treemapLibraryId, setTreemapLibraryId] = useState<number | null>(null);
 
@@ -326,10 +327,11 @@ export function SetupWizard({ section = 'all' }: { section?: 'profiles' | 'libra
       return;
     }
     const paths = [trimmedPath];
+    setSavingLibrary(true);
     try {
       if (editingLibraryId !== null) {
         const existing = libraries.find((l) => l.id === editingLibraryId);
-        await api.updateLibrary({
+        const updated = await api.updateLibrary({
           id: editingLibraryId,
           name: libName.trim(),
           paths,
@@ -340,9 +342,10 @@ export function SetupWizard({ section = 'all' }: { section?: 'profiles' | 'libra
           output_dir: libOutputDir.trim(),
           cache_dir: libCacheDir.trim(),
         });
+        setLibraries((prev) => prev.map((l) => (l.id === updated.id ? updated : l)));
         setStatusMsg(`Saved settings for "${libName.trim()}"`);
       } else {
-        await api.createLibrary({
+        const created = await api.createLibrary({
           name: libName.trim(),
           paths,
           enabled: libEnabled,
@@ -352,12 +355,15 @@ export function SetupWizard({ section = 'all' }: { section?: 'profiles' | 'libra
           output_dir: libOutputDir.trim(),
           cache_dir: libCacheDir.trim(),
         });
+        setLibraries((prev) => [...prev, created]);
         setStatusMsg(`Added library "${libName.trim()}"`);
       }
       setShowLibraryEditor(false);
-      await load();
+      void load();
     } catch (err) {
       setErrMsg(err instanceof Error ? err.message : 'Failed to save library');
+    } finally {
+      setSavingLibrary(false);
     }
   };
 
@@ -1114,10 +1120,11 @@ export function SetupWizard({ section = 'all' }: { section?: 'profiles' | 'libra
               <div className="flex items-center gap-3">
                 <button
                   type="submit"
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-500 px-4 py-2 text-sm font-medium text-slate-950 hover:bg-emerald-400"
+                  disabled={savingLibrary}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-500 px-4 py-2 text-sm font-medium text-slate-950 hover:bg-emerald-400 disabled:opacity-50"
                 >
                   {editingLibrary ? <Save className="h-4 w-4" /> : <FolderPlus className="h-4 w-4" />}
-                  {editingLibrary ? 'Save Library Settings' : 'Add Library'}
+                  {savingLibrary ? 'Saving...' : editingLibrary ? 'Save Library Settings' : 'Add Library'}
                 </button>
                 <button
                   type="button"

@@ -194,9 +194,11 @@ func main() {
 	apiSrv.SetServerLogBuffer(serverLogBuf)
 	if fw != nil {
 		apiSrv.SetOnLibrariesChanged(func() {
-			if libs, err := store.ListLibraries(); err == nil {
-				fw.SetLibraries(libs)
-			}
+			go func() {
+				if libs, err := store.ListLibraries(); err == nil {
+					fw.SetLibraries(libs)
+				}
+			}()
 		})
 	}
 	apiSrv.StartStartupScans(ctx)
