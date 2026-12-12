@@ -418,7 +418,7 @@ func (s *Scheduler) SelectBestQueuedJob(
 // ClusterStatusReason returns a concise human-readable summary of global cluster scheduling state.
 func (s *Scheduler) ClusterStatusReason(paused bool) string {
 	if paused {
-		return "Taking a breather — queue paused"
+		return "Taking a breather... queue paused"
 	}
 	srvPending := s.remoteDeliveryPending.Load()
 	srvIOWait := s.GetServerIOWait()
@@ -426,7 +426,7 @@ func (s *Scheduler) ClusterStatusReason(paused bool) string {
 		return fmt.Sprintf("Disks are sweating! (%.0f%% I/O wait · %d deliveries queued)", srvIOWait, srvPending)
 	}
 	if srvIOWait >= 55 || srvPending >= 2 {
-		return fmt.Sprintf("Giving the disks a sec — pacing streams (%d deliveries queued)", srvPending)
+		return fmt.Sprintf("Giving the disks a sec... pacing streams (%d deliveries queued)", srvPending)
 	}
 
 	var clusterBurn float64
@@ -441,9 +441,9 @@ func (s *Scheduler) ClusterStatusReason(paused bool) string {
 
 	if !s.GetIntelligentQueuing() {
 		if activeCount > 0 {
-			return fmt.Sprintf("Manual mode — %d active jobs", activeCount)
+			return fmt.Sprintf("Manual mode... %d active jobs", activeCount)
 		}
-		return "Manual mode — chilling"
+		return "Manual mode... chilling"
 	}
 	if probingNodes > 0 {
 		return fmt.Sprintf("Seeing if we can push +1 more job... (%.2fx speed · %d active)", clusterBurn, activeCount)
@@ -451,7 +451,7 @@ func (s *Scheduler) ClusterStatusReason(paused bool) string {
 	if activeCount > 0 {
 		return fmt.Sprintf("Cruising at %.2fx cluster speed · %d active jobs", clusterBurn, activeCount)
 	}
-	return "All quiet — waiting for more media to squish"
+	return "All quiet... waiting for more media to squish"
 }
 
 // NodeStatusReason returns a finite, interpretable reason for nodeID's current concurrency and job mix.
@@ -460,15 +460,15 @@ func (s *Scheduler) NodeStatusReason(nodeID string, isRemote, paused bool, sched
 		return "On a coffee break (paused)"
 	}
 	if schedState == "scheduled_off" {
-		return "Clocked out — finishing up current jobs"
+		return "Clocked out... finishing up current jobs"
 	}
 	active := s.countRunningJobsForNode(nodeID)
 	totalActive := active.GPU + active.CPU + active.IO
 	if !s.GetIntelligentQueuing() {
 		if totalActive > 0 {
-			return "Manual mode — sticking to fixed workers"
+			return "Manual mode... sticking to fixed workers"
 		}
-		return "Manual mode — standing by"
+		return "Manual mode... standing by"
 	}
 
 	if s.burnMeter == nil || s.workModel == nil {
@@ -527,7 +527,10 @@ func (s *Scheduler) NodeStatusReason(nodeID string, isRemote, paused bool, sched
 	predGain := s.workModel.PredictGain(nodeID, fv)
 	if mix.TotalJobs > 0 && predGain < minAdmissionGain {
 		if mix.TotalJobs == 1 && mix.ActiveTonemap >= 1 {
-			return "Locked in on one massive job — don't bother me"
+			if (now.Unix()/20)%2 == 1 {
+				return "This is heavy man...do not disturb."
+			}
+			return "Locked in on one massive job... don't bother me"
 		}
 		s.workModel.mu.RLock()
 		w, ok := s.workModel.weights[nodeID]

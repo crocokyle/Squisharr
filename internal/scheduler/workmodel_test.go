@@ -120,10 +120,10 @@ func TestClusterAndNodeStatusReasons(t *testing.T) {
 	sched := New(nil, nil, config.Config{}, compiler.NVENCProvider{}, "ffmpeg", "ffprobe")
 	now := time.Now()
 
-	if got := sched.ClusterStatusReason(true); got != "Taking a breather — queue paused" {
+	if got := sched.ClusterStatusReason(true); got != "Taking a breather... queue paused" {
 		t.Fatalf("expected paused cluster reason, got %q", got)
 	}
-	if got := sched.NodeStatusReason("local", false, false, "scheduled_off", WorkerCounts{GPU: 2}, now); got != "Clocked out — finishing up current jobs" {
+	if got := sched.NodeStatusReason("local", false, false, "scheduled_off", WorkerCounts{GPU: 2}, now); got != "Clocked out... finishing up current jobs" {
 		t.Fatalf("expected scheduled off reason, got %q", got)
 	}
 
@@ -137,8 +137,11 @@ func TestClusterAndNodeStatusReasons(t *testing.T) {
 	sched.workModel.ObserveGain("local", BuildFeatureVector(tm, ActiveMix{TotalJobs: 1, ActiveVideo: 1, ActiveTonemap: 1}, false, 0), -1.0)
 	sched.workModel.ObserveGain("local", BuildFeatureVector(tm, ActiveMix{TotalJobs: 1, ActiveVideo: 1, ActiveTonemap: 1}, false, 0), -1.0)
 
-	if got := sched.NodeStatusReason("local", false, false, "active", WorkerCounts{GPU: 4, CPU: 4, IO: 4}, now); got != "Locked in on one massive job — don't bother me" {
-		t.Fatalf("expected single heavy task reason, got %q", got)
+	if got := sched.NodeStatusReason("local", false, false, "active", WorkerCounts{GPU: 4, CPU: 4, IO: 4}, time.Unix(0, 0)); got != "Locked in on one massive job... don't bother me" {
+		t.Fatalf("expected single heavy task reason (slot 0), got %q", got)
+	}
+	if got := sched.NodeStatusReason("local", false, false, "active", WorkerCounts{GPU: 4, CPU: 4, IO: 4}, time.Unix(20, 0)); got != "This is heavy man...do not disturb." {
+		t.Fatalf("expected single heavy task reason (slot 1), got %q", got)
 	}
 
 	// Pending 10s probe on remote node.

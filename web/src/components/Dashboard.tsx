@@ -260,7 +260,7 @@ export function Dashboard({
           </div>
           <div className="border-b border-neutral-800/60 bg-black/60 px-5 py-1.5">
             <TerminalTicker
-              text={clusterStatusReason || 'All quiet — waiting for more media to squish'}
+              text={clusterStatusReason || 'All quiet... waiting for more media to squish'}
               prefix="cluster>"
               testId="cluster-status-ticker"
               className="border-0 bg-transparent px-0 py-0"
