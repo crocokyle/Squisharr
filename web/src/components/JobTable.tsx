@@ -33,8 +33,12 @@ export function JobTable({ tab, mode = 'live', refreshKey = 0, searchQuery = '',
   const maxRatioByLibrary = useMaxRatioByLibrary();
   const [loading, setLoading] = useState(true);
   const [pageIndex, setPageIndex] = useState(0);
-  const [sortKey, setSortKey] = useState<SortKey | null>(() => (isTimeSortedTab(tab) ? 'time' : null));
-  const [sortDir, setSortDir] = useState<'asc' | 'desc'>(() => (isTimeSortedTab(tab) ? 'desc' : 'asc'));
+  const [sortKey, setSortKey] = useState<SortKey | null>(() =>
+    isTimeSortedTab(tab) ? 'time' : tab === 'active' ? 'progress' : null,
+  );
+  const [sortDir, setSortDir] = useState<'asc' | 'desc'>(() =>
+    isTimeSortedTab(tab) || tab === 'active' ? 'desc' : 'asc',
+  );
   const [deleteTarget, setDeleteTarget] = useState<EnrichedJob | null>(null);
   const [deleteErr, setDeleteErr] = useState('');
   const [statusTooltipHover, setStatusTooltipHover] = useState(false);
@@ -266,7 +270,8 @@ export function JobTable({ tab, mode = 'live', refreshKey = 0, searchQuery = '',
         setSortKey('time');
         setSortDir('desc');
       } else if (tab === 'active') {
-        setSortKey(null);
+        setSortKey('progress');
+        setSortDir('desc');
       }
     }
     if (tab === 'queue') {
