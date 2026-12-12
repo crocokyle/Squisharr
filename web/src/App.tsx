@@ -291,7 +291,7 @@ export default function App() {
           )}
         </div>
       )}
-      <header className="border-b border-neutral-800/80 bg-black/90 backdrop-blur-xs">
+      <header className="relative z-40 border-b border-neutral-800/80 bg-black/90 backdrop-blur-xs">
         <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-4 px-6 py-3.5">
           <a
             href={pathForTab('dashboard')}
