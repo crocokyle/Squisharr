@@ -59,14 +59,14 @@ export function ActiveJobsCard({
           { id: 'all', label: 'All Nodes' },
           ...nodes.map((n) => ({
             id: n.node_id,
-            label: n.is_local ? 'Host (local)' : n.node_id,
+            label: n.hostname || (n.is_local ? 'Host (local)' : n.node_id),
           })),
         ];
 
   const nodeLabels = useMemo(() => {
     const map: Record<string, string> = { local: 'Host (local)' };
     for (const n of nodes) {
-      map[n.node_id] = n.is_local ? 'Host (local)' : n.hostname || n.node_id;
+      map[n.node_id] = n.hostname || (n.is_local ? 'Host (local)' : n.node_id);
     }
     return map;
   }, [nodes]);
@@ -81,7 +81,7 @@ export function ActiveJobsCard({
 
   return (
     <div className="rounded-xl border border-neutral-800/80 bg-neutral-950">
-      <div className="grid grid-cols-1 items-center gap-3 border-b border-neutral-800/80 px-5 py-3.5 sm:grid-cols-3">
+      <div className="grid grid-cols-1 items-center gap-4 border-b border-neutral-800/80 px-5 py-3.5 sm:grid-cols-[auto_1fr_auto]">
         <div className="flex flex-wrap items-center gap-3">
           <h2 className="text-sm font-semibold uppercase tracking-wider text-neutral-300">
             {mode === 'test' ? 'Active Test Jobs' : 'Active Jobs'}

@@ -579,8 +579,7 @@ export function JobTable({ tab, mode = 'live', refreshKey = 0, searchQuery = '',
                 const totalFps = ns?.totalFps ?? 0;
                 return (
                   <tr className="border-y border-neutral-800/80 bg-neutral-900/90">
-                    <td />
-                    <td colSpan={3} className="px-3 py-1">
+                    <td colSpan={4} className="px-2.5 py-1">
                       <TerminalTicker
                         text={nodeStatusReasons[nodeKey] || 'Running'}
                         prefix={`${getNodeLabel(nodeKey)}>`}

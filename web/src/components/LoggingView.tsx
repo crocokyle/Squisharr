@@ -227,7 +227,7 @@ export function LoggingView() {
               ) : (
                 nodes.map((n) => (
                   <option key={n.node_id} value={n.node_id}>
-                    {n.is_local ? `Host (${n.hostname || 'local'})` : n.hostname || n.node_id}
+                    {n.hostname || (n.is_local ? 'Host (local)' : n.node_id)}
                     {!n.online ? ' (offline)' : ''}
                   </option>
                 ))

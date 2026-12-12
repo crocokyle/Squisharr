@@ -13,6 +13,7 @@ interface Props {
 
 export function HistoryDrawer({ fileId, filePath, mode = 'live', onClose }: Props) {
   const [jobs, setJobs] = useState<Job[]>([]);
+  const [nodeNames, setNodeNames] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(false);
   const [expandedLogId, setExpandedLogId] = useState<string | null>(null);
   const [logsByJob, setLogsByJob] = useState<Record<string, string>>({});
@@ -26,6 +27,15 @@ export function HistoryDrawer({ fileId, filePath, mode = 'live', onClose }: Prop
     api.fileHistory(fileId, mode)
       .then(setJobs)
       .finally(() => setLoading(false));
+    api.listNodes()
+      .then((list) => {
+        const map: Record<string, string> = {};
+        for (const n of list) {
+          map[n.node_id] = n.hostname || (n.is_local ? 'Host (local)' : n.node_id);
+        }
+        setNodeNames(map);
+      })
+      .catch(() => {});
   }, [fileId, mode]);
 
   if (fileId === null) return null;
@@ -78,7 +88,8 @@ export function HistoryDrawer({ fileId, filePath, mode = 'live', onClose }: Prop
       const sections = await Promise.all(
         jobs.map(async (job, idx) => {
           const logText = await ensureJobLog(job.id);
-          const header = `=== Attempt #${idx + 1} (${job.status.toUpperCase()} · ${job.worker_type.toUpperCase()} · ${job.node_id} · Profile v${job.profile_version} · ${new Date(job.queued_at).toLocaleString()}) ===`;
+          const nodeName = nodeNames[job.node_id] || job.node_id;
+          const header = `=== Attempt #${idx + 1} (${job.status.toUpperCase()} · ${job.worker_type.toUpperCase()} · ${nodeName} · Profile v${job.profile_version} · ${new Date(job.queued_at).toLocaleString()}) ===`;
           const meta = `Job ID: ${job.id} | Original: ${formatBytes(job.original_size_bytes)} | Output: ${job.output_size_bytes ? formatBytes(job.output_size_bytes) : '—'} | Duration: ${(job.duration_ms / 1000).toFixed(1)}s | Exit Code: ${job.exit_code ?? '—'}`;
           const parts = [header, meta];
           if (job.error_summary) parts.push(`Error: ${job.error_summary}`);
@@ -163,7 +174,7 @@ export function HistoryDrawer({ fileId, filePath, mode = 'live', onClose }: Prop
                     }`}>
                       {job.status}
                     </span>
-                    <span className="text-xs font-mono text-slate-400">{job.worker_type.toUpperCase()} · {job.node_id}</span>
+                    <span className="text-xs font-mono text-slate-400">{job.worker_type.toUpperCase()} · {nodeNames[job.node_id] || job.node_id}</span>
                     <span className="text-xs text-slate-500">Profile v{job.profile_version}</span>
                   </div>
                   <span className="text-xs text-slate-400">{new Date(job.queued_at).toLocaleString()}</span>
