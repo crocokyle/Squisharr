@@ -655,9 +655,15 @@ export function Dashboard({
 
   const nodeUtilCard = mode === 'live' && (
     <div className={`grid h-full min-h-0 auto-rows-fr gap-3 ${util.nodes.length >= 2 ? 'grid-cols-2' : 'grid-cols-1'}`}>
-      {util.nodes.map((n) => {
+      {util.nodes.map((n, idx) => {
+        const spanFullRow = util.nodes.length >= 3 && util.nodes.length % 2 === 1 && idx === 0;
         return (
-          <div key={n.node_id} className="flex h-full min-h-0 flex-col rounded-xl border border-neutral-800/80 bg-neutral-950 p-3">
+          <div
+            key={n.node_id}
+            className={`flex h-full min-h-0 flex-col rounded-xl border border-neutral-800/80 bg-neutral-950 p-3 ${
+              spanFullRow ? 'col-span-2' : ''
+            }`}
+          >
             <div className="mb-1.5 flex flex-wrap items-center justify-between gap-1.5">
               <h2 className="text-sm font-semibold text-white truncate">{n.label}</h2>
               <div className="flex flex-wrap items-center gap-1 text-[10px]">
