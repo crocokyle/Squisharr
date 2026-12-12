@@ -107,7 +107,7 @@ func TestSelectBestQueuedJobMixesComplementaryWork(t *testing.T) {
 	}
 
 	slotOK := func(st db.WorkerType) bool { return st == db.WorkerGPU || st == db.WorkerCPU }
-	best, slot, _, _, ok := sched.SelectBestQueuedJob("local", queued, false, slotOK, false, false, now)
+	best, slot, _, _, ok := sched.SelectBestQueuedJob("local", queued, false, slotOK, false, false, true, true, now)
 	if !ok {
 		t.Fatalf("expected SelectBestQueuedJob to find a candidate")
 	}
@@ -167,5 +167,28 @@ func TestCPUOverflowJobModelsCPUContentionAndSlowerSoloWork(t *testing.T) {
 	}
 	if fv[10] <= 0 {
 		t.Fatalf("expected CPU-overflowed video job to contribute to CPU contention feature, got %v", fv[10])
+	}
+}
+
+func TestScheduleCPUZeroBlocksCPUJobsAndOverflow(t *testing.T) {
+	sched := New(nil, nil, config.Config{}, compiler.NVENCProvider{}, "ffmpeg", "ffprobe")
+	now := time.Now()
+	slotOK := func(st db.WorkerType) bool { return st == db.WorkerGPU } // CPU=0
+
+	cpuAndTonemapOnly := []db.Job{
+		{ID: "q-audio", WorkerType: db.WorkerCPU, TaskDiffJSON: `[{"type":"audio_filter"}]`, QueuedAt: now},
+		{ID: "q-tm", WorkerType: db.WorkerGPU, TaskDiffJSON: `[{"type":"video_transcode","tonemap_sdr":true}]`, QueuedAt: now},
+		{ID: "q-gpu-audio", WorkerType: db.WorkerGPU, TaskDiffJSON: `[{"type":"video_transcode"},{"type":"audio_filter"}]`, QueuedAt: now},
+	}
+	if best, _, _, _, ok := sched.SelectBestQueuedJob("local", cpuAndTonemapOnly, false, slotOK, true, true, false, true, now); ok {
+		t.Fatalf("expected CPU=0 schedule to block CPU/tonemap/audio jobs even with GPU overflow on, got %s", best.ID)
+	}
+
+	pureGPU := append(cpuAndTonemapOnly, db.Job{
+		ID: "q-pure-gpu", WorkerType: db.WorkerGPU, TaskDiffJSON: `[{"type":"video_transcode"}]`, QueuedAt: now,
+	})
+	best, slot, _, _, ok := sched.SelectBestQueuedJob("local", pureGPU, false, slotOK, true, true, false, true, now)
+	if !ok || best.ID != "q-pure-gpu" || slot != db.WorkerGPU {
+		t.Fatalf("expected pure GPU job to run when GPU>0 and CPU=0, got ok=%v id=%s slot=%s", ok, best.ID, slot)
 	}
 }

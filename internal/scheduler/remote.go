@@ -329,6 +329,18 @@ func (s *Scheduler) ClaimRemoteJob(ctx context.Context, req *nodegrpc.ClaimJobRe
 		} else if actualType != db.WorkerGPU && actualType != db.WorkerCPU {
 			return nil, false
 		}
+		if schedDec.Caps.CPU == 0 {
+			if slot == db.WorkerCPU || forceCPU || actualType == db.WorkerCPU {
+				return nil, false
+			}
+			f := ExtractJobFeatures(mf, &probe, job.TaskDiffJSON)
+			if f.HasTonemap > 0 || f.AudioEncodeCount > 0 {
+				return nil, false
+			}
+		}
+		if schedDec.Caps.GPU == 0 && actualType == db.WorkerGPU {
+			return nil, false
+		}
 		var enc compiler.EncoderProvider = compiler.CPUProvider{}
 		if !forceCPU && req.HasNVENC && slot == db.WorkerGPU {
 			enc = compiler.NVENCProvider{}
@@ -369,7 +381,12 @@ func (s *Scheduler) ClaimRemoteJob(ctx context.Context, req *nodegrpc.ClaimJobRe
 	}
 
 	if smart {
-		if best, bestSlot, _, _, ok := s.SelectBestQueuedJob(req.NodeID, queued, true, slotAvailable, req.AllowCPUForGPU, req.AllowGPUForCPU, time.Now()); ok {
+		if best, bestSlot, _, _, ok := s.SelectBestQueuedJob(
+			req.NodeID, queued, true, slotAvailable,
+			req.AllowCPUForGPU, req.AllowGPUForCPU,
+			schedDec.Caps.CPU > 0, schedDec.Caps.GPU > 0,
+			time.Now(),
+		); ok {
 			if resp, claimed := claimWithSlot(&best, bestSlot, bestSlot == db.WorkerCPU && best.WorkerType == db.WorkerGPU); claimed {
 				return resp, nil
 			}
@@ -389,8 +406,8 @@ func (s *Scheduler) ClaimRemoteJob(ctx context.Context, req *nodegrpc.ClaimJobRe
 	// Pass 2: Lookahead overflow backfill so idle remote CPU/GPU slots stay saturated.
 	for i := range queued {
 		schedSpec := profile.SchedulingSpec{
-			AllowCPUForGPU: req.AllowCPUForGPU,
-			AllowGPUForCPU: req.AllowGPUForCPU,
+			AllowCPUForGPU: req.AllowCPUForGPU && schedDec.Caps.CPU > 0 && schedDec.Caps.GPU > 0,
+			AllowGPUForCPU: req.AllowGPUForCPU && schedDec.Caps.CPU > 0 && schedDec.Caps.GPU > 0,
 		}
 		if effectiveAuto {
 			if schedSpec.AllowCPUForGPU && (bnCtx.HasCPUBound || req.CPUPercent >= 70) {

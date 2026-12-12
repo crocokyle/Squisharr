@@ -1229,7 +1229,12 @@ func (s *Scheduler) Start(ctx context.Context) {
 						return false
 					}
 				}
-				if best, bestSlot, _, _, ok := s.SelectBestQueuedJob("local", queued, false, localSlotOK, allowCPU, allowGPU, time.Now()); ok {
+				if best, bestSlot, _, _, ok := s.SelectBestQueuedJob(
+					"local", queued, false, localSlotOK,
+					allowCPU, allowGPU,
+					baseCaps.CPU > 0, baseCaps.GPU > 0,
+					time.Now(),
+				); ok {
 					tryDispatch(best, bestSlot, bestSlot == db.WorkerCPU && best.WorkerType == db.WorkerGPU)
 				}
 				continue
@@ -1237,6 +1242,17 @@ func (s *Scheduler) Start(ctx context.Context) {
 
 			// Pass 1: Dispatch native jobs to their matching worker type.
 			for i := range queued {
+				if baseCaps.CPU == 0 {
+					if queued[i].WorkerType == db.WorkerCPU {
+						continue
+					}
+					if f, _ := s.loadJobFeaturesAndWork("local", queued[i], false); f.HasTonemap > 0 || f.AudioEncodeCount > 0 {
+						continue
+					}
+				}
+				if baseCaps.GPU == 0 && queued[i].WorkerType == db.WorkerGPU {
+					continue
+				}
 				tryDispatch(queued[i], queued[i].WorkerType, false)
 			}
 
@@ -1261,8 +1277,8 @@ func (s *Scheduler) Start(ctx context.Context) {
 				j := queued[i]
 				allowCPU, allowGPU := s.GetLocalOverflow()
 				schedSpec := profile.SchedulingSpec{
-					AllowCPUForGPU: allowCPU,
-					AllowGPUForCPU: allowGPU,
+					AllowCPUForGPU: allowCPU && baseCaps.CPU > 0 && baseCaps.GPU > 0,
+					AllowGPUForCPU: allowGPU && baseCaps.CPU > 0 && baseCaps.GPU > 0,
 				}
 				if effectiveAuto {
 					if schedSpec.AllowCPUForGPU && (localHR.CPUPercent >= 65 || bnCtx.HasCPUBound) {

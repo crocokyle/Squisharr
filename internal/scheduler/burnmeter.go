@@ -296,12 +296,21 @@ func (s *Scheduler) SelectBestQueuedJob(
 	slotAvailable func(db.WorkerType) bool,
 	allowCPUForGPU bool,
 	allowGPUForCPU bool,
+	cpuHardwareAllowed bool,
+	gpuHardwareAllowed bool,
 	now time.Time,
 ) (db.Job, db.WorkerType, JobFeatures, float64, bool) {
 	var zeroJob db.Job
 	var zeroFeat JobFeatures
 	if len(queued) == 0 || s.burnMeter == nil || s.workModel == nil {
 		return zeroJob, "", zeroFeat, 0, false
+	}
+	if !cpuHardwareAllowed {
+		allowCPUForGPU = false
+		allowGPUForCPU = false
+	}
+	if !gpuHardwareAllowed {
+		allowCPUForGPU = false
 	}
 	if !s.burnMeter.CanAdmitAdditional(nodeID, now) {
 		return zeroJob, "", zeroFeat, 0, false
@@ -356,6 +365,12 @@ func (s *Scheduler) SelectBestQueuedJob(
 		}
 
 		f := feats[i]
+		if !cpuHardwareAllowed && (j.WorkerType == db.WorkerCPU || slot == db.WorkerCPU || f.HasTonemap > 0 || f.AudioEncodeCount > 0) {
+			continue
+		}
+		if !gpuHardwareAllowed && j.WorkerType == db.WorkerGPU {
+			continue
+		}
 		w := works[i]
 		if j.WorkerType == db.WorkerGPU && slot == db.WorkerCPU && f.HasVideoTranscode > 0 {
 			f.OnCPUOverflow = true
