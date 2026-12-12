@@ -19,12 +19,13 @@ func (s *Server) handleGetWorkers(w http.ResponseWriter, r *http.Request) {
 		paused = false
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"gpu":                 c.GPU,
-		"cpu":                 c.CPU,
-		"io":                  c.IO,
-		"paused":              paused,
-		"intelligent_queuing": s.sched.GetIntelligentQueuing(),
-		"queue_sort":          s.sched.GetQueueSort(),
+		"gpu":                   c.GPU,
+		"cpu":                   c.CPU,
+		"io":                    c.IO,
+		"paused":                paused,
+		"intelligent_queuing":   s.sched.GetIntelligentQueuing(),
+		"queue_sort":            s.sched.GetQueueSort(),
+		"cluster_status_reason": s.sched.ClusterStatusReason(paused),
 	})
 }
 

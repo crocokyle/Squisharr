@@ -115,3 +115,36 @@ func TestSelectBestQueuedJobMixesComplementaryWork(t *testing.T) {
 		t.Fatalf("expected clean GPU job to be preferred over stacking a 2nd CPU tonemap, got %s (%s)", best.ID, slot)
 	}
 }
+
+func TestClusterAndNodeStatusReasons(t *testing.T) {
+	sched := New(nil, nil, config.Config{}, compiler.NVENCProvider{}, "ffmpeg", "ffprobe")
+	now := time.Now()
+
+	if got := sched.ClusterStatusReason(true); got != "Paused — queue idle" {
+		t.Fatalf("expected paused cluster reason, got %q", got)
+	}
+	if got := sched.NodeStatusReason("local", false, false, "scheduled_off", WorkerCounts{GPU: 2}, now); got != "Scheduled Off — draining active jobs" {
+		t.Fatalf("expected scheduled off reason, got %q", got)
+	}
+
+	// Single heavy 4K tonemap running with negative predicted gain for a 2nd tonemap -> "Running a single heavy task".
+	tm := JobFeatures{HasVideoTranscode: 1, HasTonemap: 1, Megapixels: 8.29, DurationSec: 1800, WorkloadClass: ClassTonemap}
+	sched.burnMeter.RegisterDispatch("j-tm", "local", tm, 1800, false, now.Add(-30*time.Second))
+	// Bias weight[8] strongly negative so 2nd tonemap predGain < 0.05
+	sched.workModel.ObserveGain("local", BuildFeatureVector(tm, ActiveMix{TotalJobs: 1, ActiveVideo: 1, ActiveTonemap: 1}, false, 0), -1.0)
+	sched.workModel.ObserveGain("local", BuildFeatureVector(tm, ActiveMix{TotalJobs: 1, ActiveVideo: 1, ActiveTonemap: 1}, false, 0), -1.0)
+	sched.workModel.ObserveGain("local", BuildFeatureVector(tm, ActiveMix{TotalJobs: 1, ActiveVideo: 1, ActiveTonemap: 1}, false, 0), -1.0)
+	sched.workModel.ObserveGain("local", BuildFeatureVector(tm, ActiveMix{TotalJobs: 1, ActiveVideo: 1, ActiveTonemap: 1}, false, 0), -1.0)
+	sched.workModel.ObserveGain("local", BuildFeatureVector(tm, ActiveMix{TotalJobs: 1, ActiveVideo: 1, ActiveTonemap: 1}, false, 0), -1.0)
+
+	if got := sched.NodeStatusReason("local", false, false, "active", WorkerCounts{GPU: 4, CPU: 4, IO: 4}, now); got != "Running a single heavy task" {
+		t.Fatalf("expected 'Running a single heavy task', got %q", got)
+	}
+
+	// Pending 10s probe on remote node -> "Testing +1 job throughput..."
+	sched.burnMeter.RegisterDispatch("r-1", "remote-1", tm, 1800, true, now)
+	sched.burnMeter.RegisterDispatch("r-2", "remote-1", tm, 1800, true, now)
+	if got := sched.NodeStatusReason("remote-1", true, false, "active", WorkerCounts{GPU: 4, CPU: 4, IO: 4}, now); got != "Testing +1 job throughput..." {
+		t.Fatalf("expected probing reason, got %q", got)
+	}
+}

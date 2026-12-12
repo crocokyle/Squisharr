@@ -65,6 +65,7 @@ func (s *Server) handleListNodes(w http.ResponseWriter, r *http.Request) {
 		},
 		Schedule:      &localSched,
 		ScheduleState: localSchedDec.State,
+		StatusReason:  s.sched.NodeStatusReason("local", false, s.sched.IsPaused(), localSchedDec.State, localSchedDec.Caps, now),
 		IsLocal:      true,
 		CPUCores:     runtime.NumCPU(),
 		HasNVENC:     hasNVENC,
@@ -100,6 +101,7 @@ func (s *Server) handleListNodes(w http.ResponseWriter, r *http.Request) {
 			}
 			rn.Schedule = &rSched
 			rn.ScheduleState = rSchedDec.State
+			rn.StatusReason = s.sched.NodeStatusReason(rn.NodeID, true, rn.Paused, rSchedDec.State, rSchedDec.Caps, now)
 			nodes = append(nodes, rn)
 		}
 	}

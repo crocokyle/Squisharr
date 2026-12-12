@@ -1447,6 +1447,8 @@ test.describe('Squisharr Web UI', () => {
     });
     await page.reload();
     await expect(page.getByText('Scheduled Off')).toBeVisible();
+    await expect(page.getByTestId('cluster-status-ticker')).toBeVisible();
+    await expect(page.getByTestId('node-status-ticker-local')).toBeVisible();
 
     expect(errors).toEqual([]);
   });

@@ -11,6 +11,7 @@ export interface WorkerCounts {
   paused?: boolean;
   intelligent_queuing?: boolean;
   queue_sort?: string;
+  cluster_status_reason?: string;
 }
 
 export interface Job {
@@ -404,6 +405,7 @@ export interface RemoteNode {
   effective_workers?: WorkerCounts;
   schedule?: NodeSchedule;
   schedule_state?: 'active' | 'scheduled_off' | 'throttled' | string;
+  status_reason?: string;
   update_pending?: boolean;
   is_local: boolean;
   cpu_cores: number;

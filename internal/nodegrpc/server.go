@@ -49,6 +49,7 @@ type RemoteNode struct {
 	EffectiveWorkers      *NodeWorkers     `json:"effective_workers,omitempty"`
 	Schedule              *db.NodeSchedule `json:"schedule,omitempty"`
 	ScheduleState         string           `json:"schedule_state,omitempty"`
+	StatusReason          string           `json:"status_reason,omitempty"`
 	UpdatePending         bool        `json:"update_pending,omitempty"`
 	pendingUpdateFilename string
 	IsLocal               bool        `json:"is_local"`

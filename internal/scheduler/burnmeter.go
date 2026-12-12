@@ -2,6 +2,7 @@ package scheduler
 
 import (
 	"encoding/json"
+	"fmt"
 	"math"
 	"sync"
 	"time"
@@ -372,4 +373,160 @@ func (s *Scheduler) SelectBestQueuedJob(
 		return zeroJob, "", zeroFeat, 0, false
 	}
 	return best.job, best.slot, best.feat, best.workSec, true
+}
+
+// ClusterStatusReason returns a concise human-readable summary of global cluster scheduling state.
+func (s *Scheduler) ClusterStatusReason(paused bool) string {
+	if paused {
+		return "Paused — queue idle"
+	}
+	srvPending := s.remoteDeliveryPending.Load()
+	srvIOWait := s.GetServerIOWait()
+	if srvIOWait >= 70 || srvPending >= 4 {
+		return fmt.Sprintf("Server disk I/O at capacity (%.0f%% wait · %d deliveries pending)", srvIOWait, srvPending)
+	}
+	if srvIOWait >= 55 || srvPending >= 2 {
+		return fmt.Sprintf("Pacing remote streams — server disk I/O busy (%d deliveries pending)", srvPending)
+	}
+
+	var clusterBurn float64
+	var activeCount, probingNodes int
+	if s.burnMeter != nil {
+		s.burnMeter.mu.Lock()
+		clusterBurn = s.burnMeter.clusterBurnLocked()
+		activeCount = len(s.burnMeter.active)
+		probingNodes = len(s.burnMeter.probes)
+		s.burnMeter.mu.Unlock()
+	}
+
+	if !s.GetIntelligentQueuing() {
+		if activeCount > 0 {
+			return fmt.Sprintf("Manual mode · %d active jobs", activeCount)
+		}
+		return "Manual mode · idle"
+	}
+	if probingNodes > 0 {
+		return fmt.Sprintf("Probing +1 job throughput · cluster burn %.2fx (%d active)", clusterBurn, activeCount)
+	}
+	if activeCount > 0 {
+		return fmt.Sprintf("Cluster burn %.2fx · %d active jobs", clusterBurn, activeCount)
+	}
+	return "Idle — ready to dispatch queued media"
+}
+
+// NodeStatusReason returns a finite, interpretable reason for nodeID's current concurrency and job mix.
+func (s *Scheduler) NodeStatusReason(nodeID string, isRemote, paused bool, schedState string, caps WorkerCounts, now time.Time) string {
+	if paused {
+		return "Paused"
+	}
+	if schedState == "scheduled_off" {
+		return "Scheduled Off — draining active jobs"
+	}
+	active := s.countRunningJobsForNode(nodeID)
+	totalActive := active.GPU + active.CPU + active.IO
+	if !s.GetIntelligentQueuing() {
+		if totalActive > 0 {
+			return "Manual mode · running static workers"
+		}
+		return "Manual mode · idle"
+	}
+
+	if s.burnMeter == nil || s.workModel == nil {
+		if totalActive > 0 {
+			return "Transcoding"
+		}
+		return "Idle — ready for work"
+	}
+
+	s.burnMeter.mu.Lock()
+	mix, clusterIO := s.burnMeter.nodeMixLocked(nodeID)
+	hasProbe := false
+	for _, p := range s.burnMeter.probes {
+		if p.NodeID == nodeID {
+			hasProbe = true
+			break
+		}
+	}
+	until, hasCooldown := s.burnMeter.cooldownUntil[nodeID]
+	inCooldown := hasCooldown && now.Before(until)
+	s.burnMeter.mu.Unlock()
+
+	if hasProbe {
+		return "Testing +1 job throughput..."
+	}
+	if inCooldown {
+		return "Holding concurrency — scaling slowed cluster"
+	}
+	if mix.TotalJobs == 0 && totalActive == 0 {
+		if isRemote && (s.GetServerIOWait() >= 55 || s.remoteDeliveryPending.Load() >= 2) {
+			return "Waiting on server disk / network I/O"
+		}
+		if schedState == "throttled" {
+			return "Throttled by node schedule · idle"
+		}
+		return "Idle — ready for work"
+	}
+
+	if active.GPU >= caps.GPU && active.CPU >= caps.CPU && active.IO >= caps.IO && totalActive > 0 {
+		return "At max worker caps"
+	}
+
+	// Check dominant learned contention term if adding another similar job is gated.
+	probeFeat := JobFeatures{HasVideoTranscode: 1, Megapixels: 2.07}
+	if mix.ActiveTonemap > 0 {
+		probeFeat.HasTonemap = 1
+		probeFeat.Megapixels = 8.29
+	} else if mix.ActiveVideo == 0 && mix.ActiveAudio > 0 {
+		probeFeat.HasVideoTranscode = 0
+		probeFeat.AudioEncodeCount = 1
+	} else if mix.ActiveVideo == 0 && mix.ActiveIO > 0 {
+		probeFeat.HasVideoTranscode = 0
+		probeFeat.IsIOOnly = 1
+	}
+	fv := BuildFeatureVector(probeFeat, mix, isRemote, clusterIO)
+	predGain := s.workModel.PredictGain(nodeID, fv)
+	if mix.TotalJobs > 0 && predGain < minAdmissionGain {
+		if mix.TotalJobs == 1 && mix.ActiveTonemap >= 1 {
+			return "Running a single heavy task"
+		}
+		s.workModel.mu.RLock()
+		w, ok := s.workModel.weights[nodeID]
+		s.workModel.mu.RUnlock()
+		if !ok {
+			w = defaultGainWeights()
+		}
+		worstIdx := -1
+		worstContrib := 0.0
+		for _, idx := range []int{8, 9, 10, 11} {
+			c := w[idx] * fv[idx]
+			if c < worstContrib {
+				worstContrib = c
+				worstIdx = idx
+			}
+		}
+		switch worstIdx {
+		case 8:
+			return "CPU saturated by HDR tone-mapping"
+		case 9:
+			return "GPU at optimal throughput"
+		case 10:
+			return "CPU busy with audio & filters"
+		case 11:
+			return "Waiting on server disk / network I/O"
+		}
+	}
+
+	if mix.TotalJobs >= 2 && ((mix.ActiveVideo > 0 && mix.ActiveAudio > 0) || (mix.ActiveTonemap > 0 && mix.ActiveVideo > mix.ActiveTonemap)) {
+		return "Balancing mixed GPU & CPU tasks"
+	}
+	if mix.ActiveTonemap > 0 {
+		return "Processing HDR tone-map job"
+	}
+	if mix.ActiveVideo > 0 || active.GPU > 0 {
+		return "Encoding video on GPU"
+	}
+	if mix.ActiveAudio > 0 || active.CPU > 0 {
+		return "Encoding audio on CPU"
+	}
+	return "Remuxing media"
 }
