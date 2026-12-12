@@ -13,8 +13,8 @@ import (
 )
 
 const (
-	probeSettleDuration  = 10 * time.Second
-	probeMaxWait         = 18 * time.Second
+	probeSettleDuration  = 25 * time.Second
+	probeMaxWait         = 35 * time.Second
 	probeFailCooldown    = 12 * time.Second
 	probeExploreInterval = 2 * time.Minute
 	minAdmissionGain     = 0.05
@@ -74,7 +74,7 @@ func (bm *BurnMeter) RegisterDispatch(jobID, nodeID string, f JobFeatures, workS
 	defer bm.mu.Unlock()
 
 	mix, clusterIO := bm.nodeMixLocked(nodeID)
-	baselineBurn := bm.clusterBurnLocked()
+	baselineBurn := bm.nodeBurnLocked(nodeID)
 
 	if mix.TotalJobs == 0 {
 		bm.lastExplore[nodeID] = now
@@ -157,6 +157,17 @@ func (bm *BurnMeter) CanAdmitAdditional(nodeID string, now time.Time) bool {
 func (bm *BurnMeter) ShouldExplore(nodeID string, now time.Time) bool {
 	bm.mu.Lock()
 	defer bm.mu.Unlock()
+	if target, has := bm.scaleBackTarget[nodeID]; has {
+		activeOnNode := 0
+		for _, a := range bm.active {
+			if a.NodeID == nodeID {
+				activeOnNode++
+			}
+		}
+		if activeOnNode > target {
+			return false
+		}
+	}
 	last, ok := bm.lastExplore[nodeID]
 	if !ok {
 		return true
@@ -252,11 +263,11 @@ func (bm *BurnMeter) SampleAndEvaluateProbes(tracker *progress.Tracker, now time
 			continue
 		}
 		st := bm.active[jobID]
-		settled := st != nil && (st.Samples >= 2 || elapsed >= probeMaxWait)
+		settled := st != nil && (st.Samples >= 5 || elapsed >= probeMaxWait)
 		if !settled {
 			continue
 		}
-		delta := clusterBurn - p.BaselineBurn
+		delta := bm.nodeBurnLocked(p.NodeID) - p.BaselineBurn
 		toUpdate = append(toUpdate, resolved{
 			nodeID: p.NodeID,
 			fv:     p.FeatureVec,
@@ -293,6 +304,16 @@ func (bm *BurnMeter) clusterBurnLocked() float64 {
 	var total float64
 	for _, st := range bm.active {
 		total += st.BurnEMA
+	}
+	return total
+}
+
+func (bm *BurnMeter) nodeBurnLocked(nodeID string) float64 {
+	var total float64
+	for _, st := range bm.active {
+		if st.NodeID == nodeID {
+			total += st.BurnEMA
+		}
 	}
 	return total
 }

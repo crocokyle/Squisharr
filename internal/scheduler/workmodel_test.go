@@ -69,16 +69,28 @@ func TestBurnMeter10sEmpiricalProbeAndCooldown(t *testing.T) {
 
 	tr.Set("j1", progress.Info{Percent: 1.70, Stage: "Transcoding"})
 	tr.Set("j2", progress.Info{Percent: 0.50, Stage: "Transcoding"})
-	burnAfter := bm.SampleAndEvaluateProbes(tr, t0.Add(32*time.Second))
+	bm.SampleAndEvaluateProbes(tr, t0.Add(32*time.Second))
+
+	tr.Set("j1", progress.Info{Percent: 1.95, Stage: "Transcoding"})
+	tr.Set("j2", progress.Info{Percent: 0.75, Stage: "Transcoding"})
+	bm.SampleAndEvaluateProbes(tr, t0.Add(42*time.Second))
+
+	tr.Set("j1", progress.Info{Percent: 2.075, Stage: "Transcoding"})
+	tr.Set("j2", progress.Info{Percent: 0.875, Stage: "Transcoding"})
+	bm.SampleAndEvaluateProbes(tr, t0.Add(47*time.Second))
+
+	tr.Set("j1", progress.Info{Percent: 2.20, Stage: "Transcoding"})
+	tr.Set("j2", progress.Info{Percent: 1.00, Stage: "Transcoding"})
+	burnAfter := bm.SampleAndEvaluateProbes(tr, t0.Add(52*time.Second))
 	if burnAfter >= burnBefore {
 		t.Fatalf("expected simulated contention burn rate (%v) < baseline (%v)", burnAfter, burnBefore)
 	}
 	// Negative gain must trigger cooldown blocking immediate 3rd job.
-	if bm.CanAdmitAdditional("node-1", t0.Add(35*time.Second)) {
-		t.Fatalf("expected saturation cooldown after negative delta B_cluster")
+	if bm.CanAdmitAdditional("node-1", t0.Add(55*time.Second)) {
+		t.Fatalf("expected saturation cooldown after negative delta B_node")
 	}
 	// After cooldown expires, CanAdmitAdditional becomes true again.
-	if !bm.CanAdmitAdditional("node-1", t0.Add(45*time.Second)) {
+	if !bm.CanAdmitAdditional("node-1", t0.Add(65*time.Second)) {
 		t.Fatalf("expected CanAdmitAdditional=true after cooldown elapsed")
 	}
 }
@@ -428,9 +440,14 @@ func TestNodeStatusReasonScaleBack(t *testing.T) {
 	sched.burnMeter.mu.Lock()
 	sched.burnMeter.active["j1"].BurnEMA = 0.5
 	sched.burnMeter.active["j2"].BurnEMA = 0.5
-	sched.burnMeter.active["j2"].Samples = 2
+	sched.burnMeter.active["j2"].Samples = 5
 	sched.burnMeter.mu.Unlock()
 	sched.burnMeter.SampleAndEvaluateProbes(nil, now.Add(probeSettleDuration+2*time.Second))
+
+	// ShouldExplore must be blocked while scaling back (> target 1).
+	if sched.burnMeter.ShouldExplore("anuhea", now.Add(probeExploreInterval+time.Minute)) {
+		t.Fatal("expected ShouldExplore=false while scaleBackTarget is active")
+	}
 
 	caps := WorkerCounts{GPU: 4, CPU: 2, IO: 1}
 	msgCooldown := sched.NodeStatusReason("anuhea", true, false, "active", caps, now.Add(probeSettleDuration+3*time.Second))
@@ -449,5 +466,34 @@ func TestNodeStatusReasonScaleBack(t *testing.T) {
 	msgDrained := sched.NodeStatusReason("anuhea", true, false, "active", caps, now.Add(probeSettleDuration+probeFailCooldown+10*time.Second))
 	if msgDrained == msgCooldown || msgDrained == msgAfterCooldown {
 		t.Fatalf("expected scale-back message to clear after draining to target, got %q", msgDrained)
+	}
+}
+
+func TestBurnMeterUsesPerNodeDeltaIgnoringOtherNodes(t *testing.T) {
+	bm := NewBurnMeter(NewWorkModel())
+	now := time.Now()
+	feat := JobFeatures{HasVideoTranscode: 1, Megapixels: 2.07, DurationSec: 1800, WorkloadClass: ClassVideoGPU}
+
+	bm.RegisterDispatch("a1", "anuhea", feat, 200, true, now)
+	bm.RegisterDispatch("k1", "kyles-pc", feat, 200, true, now)
+	bm.mu.Lock()
+	bm.active["a1"].BurnEMA = 1.0
+	bm.active["k1"].BurnEMA = 1.0
+	bm.mu.Unlock()
+
+	// Dispatch +1 on kyles-pc (BaselineBurn for kyles-pc = 1.0).
+	bm.RegisterDispatch("k2", "kyles-pc", feat, 200, true, now.Add(time.Second))
+
+	// Anuhea spikes from 1.0 to 3.0, while kyles-pc stays flat at 0.5 + 0.5 = 1.0.
+	bm.mu.Lock()
+	bm.active["a1"].BurnEMA = 3.0
+	bm.active["k1"].BurnEMA = 0.5
+	bm.active["k2"].BurnEMA = 0.5
+	bm.active["k2"].Samples = 5
+	bm.mu.Unlock()
+
+	bm.SampleAndEvaluateProbes(nil, now.Add(probeSettleDuration+2*time.Second))
+	if bm.CanAdmitAdditional("kyles-pc", now.Add(probeSettleDuration+3*time.Second)) {
+		t.Fatal("expected kyles-pc to enter cooldown despite Anuhea spiking")
 	}
 }
