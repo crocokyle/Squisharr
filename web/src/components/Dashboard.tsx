@@ -14,6 +14,8 @@ import { RunPauseControl } from './RunPauseControl';
 import { NodeSettingsModal } from './NodeSettingsModal';
 import { DashboardGrid, DashboardWidgetDef } from './DashboardGrid';
 
+const DEFAULT_HIDDEN_NODE_SERIES = new Set(['gpu', 'dec', 'iowait']);
+
 const UTIL_METRICS = [
   { suffix: 'cpu', label: 'CPU', color: '#f59e0b' },
   { suffix: 'enc', label: 'ENCODER', color: '#10b981' },
@@ -45,7 +47,7 @@ export function Dashboard({
   jobTabsNode,
 }: DashboardProps) {
   const [granularity, setGranularity] = useState<'minute' | '10m' | 'hourly' | 'daily' | 'weekly'>('minute');
-  const [hiddenHistorySeries, setHiddenHistorySeries] = useState<Record<string, boolean>>({});
+  const [hiddenHistorySeries, setHiddenHistorySeries] = useState<Record<string, boolean>>({ saved_gb: true });
   const [hiddenNodeSeries, setHiddenNodeSeries] = useState<Record<string, boolean>>({});
   const [stats, setStats] = useState<DashboardStats | null>(null);
   const [nodes, setNodes] = useState<RemoteNode[]>([]);
@@ -677,13 +679,19 @@ export function Dashboard({
               <div className="flex flex-wrap items-center gap-1 text-[10px]">
                 {UTIL_METRICS.map((m) => {
                   const seriesKey = `${n.node_id}:${m.suffix}`;
-                  const active = !hiddenNodeSeries[seriesKey];
+                  const isHidden = hiddenNodeSeries[seriesKey] ?? DEFAULT_HIDDEN_NODE_SERIES.has(m.suffix);
+                  const active = !isHidden;
                   return (
                     <button
                       key={m.suffix}
                       type="button"
                       aria-pressed={active}
-                      onClick={() => setHiddenNodeSeries((prev) => ({ ...prev, [seriesKey]: !prev[seriesKey] }))}
+                      onClick={() =>
+                        setHiddenNodeSeries((prev) => {
+                          const curHidden = prev[seriesKey] ?? DEFAULT_HIDDEN_NODE_SERIES.has(m.suffix);
+                          return { ...prev, [seriesKey]: !curHidden };
+                        })
+                      }
                       className={`inline-flex items-center gap-1 rounded px-1 py-0.5 transition-opacity hover:bg-neutral-900 ${
                         active ? 'text-neutral-300' : 'text-neutral-600 line-through opacity-50'
                       }`}
@@ -731,7 +739,7 @@ export function Dashboard({
                       );
                     }}
                   />
-                  {UTIL_METRICS.filter((m) => !hiddenNodeSeries[`${n.node_id}:${m.suffix}`]).map((m) => (
+                  {UTIL_METRICS.filter((m) => !(hiddenNodeSeries[`${n.node_id}:${m.suffix}`] ?? DEFAULT_HIDDEN_NODE_SERIES.has(m.suffix))).map((m) => (
                     <Line
                       key={`${n.node_id}_${m.suffix}`}
                       yAxisId={m.suffix === 'work_units' ? 'work' : 'pct'}
