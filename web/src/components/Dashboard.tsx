@@ -478,6 +478,13 @@ export function Dashboard({
                   {showSavedGB && <YAxis yAxisId="right" orientation="right" stroke="#34d399" fontSize={12} width={44} />}
                   <Tooltip
                     contentStyle={{ backgroundColor: '#000000', borderColor: '#262626', fontSize: '12px' }}
+                    formatter={(value, name) => {
+                      const num = typeof value === 'number' ? value : Number(value);
+                      if (!Number.isFinite(num)) return [String(value ?? ''), String(name ?? '')];
+                      if (name === 'Saved (GB)') return [num.toFixed(2), name];
+                      if (name === 'Work Units') return [num.toLocaleString(undefined, { maximumFractionDigits: 1 }), name];
+                      return [num.toLocaleString(), String(name ?? '')];
+                    }}
                   />
                   <Line
                     yAxisId="left"
@@ -568,6 +575,13 @@ export function Dashboard({
                   <YAxis domain={[0, 100]} stroke="#737373" fontSize={11} unit="%" width={38} />
                   <Tooltip
                     contentStyle={{ backgroundColor: '#000000', borderColor: '#262626', fontSize: '12px' }}
+                    formatter={(value, name) => {
+                      const num = typeof value === 'number' ? value : Number(value);
+                      if (!Number.isFinite(num)) return [String(value ?? ''), String(name ?? '')];
+                      if (name === 'Saved (GB)') return [num.toFixed(2), name];
+                      if (name === 'Work Units') return [num.toLocaleString(undefined, { maximumFractionDigits: 1 }), name];
+                      return [num.toLocaleString(), String(name ?? '')];
+                    }}
                   />
                   {UTIL_METRICS.map((m) => (
                     <Line
