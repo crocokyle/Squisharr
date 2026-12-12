@@ -89,9 +89,10 @@ func TestBurnMeter10sEmpiricalProbeAndCooldown(t *testing.T) {
 	if bm.CanAdmitAdditional("node-1", t0.Add(55*time.Second)) {
 		t.Fatalf("expected saturation cooldown after negative delta B_node")
 	}
-	// After cooldown expires, CanAdmitAdditional becomes true again.
+	// After cooldown expires, CanAdmitAdditional becomes true again (unless scaling back).
+	bm.UnregisterJob("j2", true, 100)
 	if !bm.CanAdmitAdditional("node-1", t0.Add(65*time.Second)) {
-		t.Fatalf("expected CanAdmitAdditional=true after cooldown elapsed")
+		t.Fatalf("expected CanAdmitAdditional=true after cooldown elapsed and drained to target")
 	}
 }
 
@@ -444,9 +445,12 @@ func TestNodeStatusReasonScaleBack(t *testing.T) {
 	sched.burnMeter.mu.Unlock()
 	sched.burnMeter.SampleAndEvaluateProbes(nil, now.Add(probeSettleDuration+2*time.Second))
 
-	// ShouldExplore must be blocked while scaling back (> target 1).
+	// ShouldExplore and CanAdmitAdditional must be blocked while scaling back (> target 1), even after cooldown.
 	if sched.burnMeter.ShouldExplore("anuhea", now.Add(probeExploreInterval+time.Minute)) {
 		t.Fatal("expected ShouldExplore=false while scaleBackTarget is active")
+	}
+	if sched.burnMeter.CanAdmitAdditional("anuhea", now.Add(probeSettleDuration+probeFailCooldown+5*time.Second)) {
+		t.Fatal("expected CanAdmitAdditional=false while scaleBackTarget is active")
 	}
 
 	caps := WorkerCounts{GPU: 4, CPU: 2, IO: 1}

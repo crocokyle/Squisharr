@@ -131,15 +131,17 @@ func (bm *BurnMeter) CanAdmitAdditional(nodeID string, now time.Time) bool {
 	bm.mu.Lock()
 	defer bm.mu.Unlock()
 
-	hasActive := false
+	activeCount := 0
 	for _, st := range bm.active {
 		if st.NodeID == nodeID {
-			hasActive = true
-			break
+			activeCount++
 		}
 	}
-	if !hasActive {
+	if activeCount == 0 {
 		return true
+	}
+	if target, has := bm.scaleBackTarget[nodeID]; has && activeCount > target {
+		return false
 	}
 	for _, p := range bm.probes {
 		if p.NodeID == nodeID {
@@ -275,6 +277,7 @@ func (bm *BurnMeter) SampleAndEvaluateProbes(tracker *progress.Tracker, now time
 		})
 		if delta <= minAdmissionGain {
 			bm.cooldownUntil[p.NodeID] = now.Add(probeFailCooldown)
+			bm.lastExplore[p.NodeID] = now
 			activeOnNode := 0
 			for _, a := range bm.active {
 				if a.NodeID == p.NodeID {
