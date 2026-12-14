@@ -129,6 +129,12 @@ func (s *Server) handleVSREnqueue(w http.ResponseWriter, r *http.Request) {
 		QueuedAt:          time.Now().UTC(),
 	}
 	if err := s.store.CreateJob(job); err != nil {
+		if strings.Contains(err.Error(), "UNIQUE constraint failed: jobs.file_id") {
+			writeJSON(w, http.StatusConflict, map[string]string{
+				"error": "this file already has a queued or active job — cancel it or wait for it to finish first",
+			})
+			return
+		}
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
 	}
