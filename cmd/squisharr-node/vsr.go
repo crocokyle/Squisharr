@@ -65,7 +65,14 @@ func (m *vsrManager) repoDir() string {
 }
 
 func (m *vsrManager) hasReadyFiles() bool {
-	if _, err := os.Stat(m.readyMarkerPath()); err != nil {
+	data, err := os.ReadFile(m.readyMarkerPath())
+	if err != nil {
+		return false
+	}
+	var marker struct {
+		Version int `json:"version"`
+	}
+	if json.Unmarshal(data, &marker) != nil || marker.Version < 2 {
 		return false
 	}
 	if _, err := os.Stat(m.venvPythonPath()); err != nil {
@@ -189,14 +196,13 @@ func (m *vsrManager) install(ctx context.Context, hasNVENC bool) error {
 		"paddlepaddle",
 		"paddleocr",
 		"opencv-python-headless",
-		"scipy",
-		"tqdm",
-		"Pillow",
-		"PyYAML",
-		"shapely",
-		"pyclipper",
-		"einops",
 		"numpy<2",
+	}
+	reqFile := filepath.Join(m.repoDir(), "requirements.txt")
+	if _, err := os.Stat(reqFile); err == nil {
+		if err := runUV("pip", "install", "--python", pyExe, "-r", reqFile); err != nil {
+			return err
+		}
 	}
 	pipArgs := append([]string{"pip", "install", "--python", pyExe}, deps...)
 	if err := runUV(pipArgs...); err != nil {
@@ -207,12 +213,14 @@ func (m *vsrManager) install(ctx context.Context, hasNVENC bool) error {
 		return err
 	}
 
-	verifyCmd := exec.CommandContext(ctx, pyExe, "-c", "import torch, paddleocr, cv2; print(torch.cuda.is_available())")
+	verifyCmd := exec.CommandContext(ctx, pyExe, "-c", "import sys, torch, paddleocr, cv2; sys.path.insert(0, sys.argv[1]); from backend.main import SubtitleRemover; print(torch.cuda.is_available())", m.repoDir())
+	verifyCmd.Env = append(os.Environ(), "QT_QPA_PLATFORM=offscreen", "PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK=True")
 	if out, err := verifyCmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("verify VSR python environment: %w (%s)", err, strings.TrimSpace(string(out)))
 	}
 
 	marker, _ := json.Marshal(map[string]any{
+		"version":      2,
 		"installed_at": time.Now().UTC().Format(time.RFC3339),
 		"cuda":         hasNVENC,
 	})
