@@ -728,7 +728,7 @@ func runRemoteJob(jobCtx, rootCtx context.Context, jobCancel context.CancelFunc,
 			}, &r)
 			pCancel()
 		}
-		vsrErr := vsrMgr.runJob(ctx, ffmpegPath, inputPath, tempOut,
+		hitTS, vsrErr := vsrMgr.runJob(ctx, ffmpegPath, inputPath, tempOut,
 			func(line string) {
 				logMu.Lock()
 				fmt.Fprintln(&logBuf, line)
@@ -762,6 +762,27 @@ func runRemoteJob(jobCtx, rootCtx context.Context, jobCancel context.CancelFunc,
 			return
 		}
 		onTranscodeDone()
+		var prevCap *previewCapture
+		if _, err := os.Stat(tempOut); err == nil {
+			bp := filepath.Join(cacheDir, job.JobID+".before.jpg")
+			ap := filepath.Join(cacheDir, job.JobID+".after.jpg")
+			var ts float64
+			var prevErr error
+			if hitTS > 0 {
+				ts, prevErr = preview.CaptureComparisonPairAt(ctx, ffmpegPath, inputPath, tempOut, hitTS, bp, ap)
+			} else {
+				ts, prevErr = preview.CaptureComparisonPair(ctx, ffmpegPath, deriveFFprobePath(ffmpegPath), inputPath, tempOut, job.DurationSec, bp, ap)
+			}
+			if prevErr != nil {
+				log.Printf("Job %s VSR preview capture warning: %v", job.JobID, prevErr)
+			} else if bData, err1 := os.ReadFile(bp); err1 == nil {
+				if aData, err2 := os.ReadFile(ap); err2 == nil {
+					prevCap = &previewCapture{before: bData, after: aData, ts: ts}
+				}
+			}
+			_ = os.Remove(bp)
+			_ = os.Remove(ap)
+		}
 		var prodErr error
 		if _, err := os.Stat(tempOut); err == nil {
 			if outInfo, serr := os.Stat(tempOut); serr == nil && outInfo.Size() > 0 {
@@ -801,7 +822,7 @@ func runRemoteJob(jobCtx, rootCtx context.Context, jobCancel context.CancelFunc,
 			reportCompletion(ctx, conn, nodeID, job.JobID, 1, fmt.Sprintf("upload failed: %v", prodErr), logBuf.String(), time.Since(start), nil)
 			return
 		}
-		reportCompletion(ctx, conn, nodeID, job.JobID, 0, "", logBuf.String(), time.Since(start), nil)
+		reportCompletion(ctx, conn, nodeID, job.JobID, 0, "", logBuf.String(), time.Since(start), prevCap)
 		return
 	}
 

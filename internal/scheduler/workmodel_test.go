@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -11,6 +12,7 @@ import (
 	"github.com/crocokyle/Squisharr/internal/compiler"
 	"github.com/crocokyle/Squisharr/internal/config"
 	"github.com/crocokyle/Squisharr/internal/db"
+	"github.com/crocokyle/Squisharr/internal/profile"
 	"github.com/crocokyle/Squisharr/internal/progress"
 	"github.com/crocokyle/Squisharr/internal/scanner"
 )
@@ -676,5 +678,53 @@ func TestBurnMeterSymmetricExitProbeLearnsContention(t *testing.T) {
 	// Observed gain of having j2 was 0.90 - 1.00 = -0.10 <= minAdmissionGain -> cooldown engaged.
 	if bm.CanAdmitAdditional("node-a", exitAt.Add(probeSettleDuration+2*time.Second)) {
 		t.Fatal("expected cooldown after -1 exit probe showed N-1 burned faster than N")
+	}
+}
+
+func TestRequeueAfterSubtitleRemovalQueuesRemainingProfileTasks(t *testing.T) {
+	store, err := db.Open(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatalf("db.Open: %v", err)
+	}
+	defer store.Close()
+
+	specJSON := `{"video":{"mode":"allow_list","codecs":["hevc"]},"container":{"target":"mkv"}}`
+	prof, err := store.CreateProfile("HEVC", specJSON)
+	if err != nil {
+		t.Fatalf("CreateProfile: %v", err)
+	}
+	libDir := t.TempDir()
+	lib, err := store.CreateLibrary("Movies", []string{libDir}, prof.ID, true, false)
+	if err != nil {
+		t.Fatalf("CreateLibrary: %v", err)
+	}
+	mediaPath := filepath.Join(libDir, "Digger (2026).mkv")
+	if err := os.WriteFile(mediaPath, []byte("fake"), 0o644); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	ffprobeJSON := `{"format":{"format_name":"matroska,webm"},"streams":[{"index":0,"codec_type":"video","codec_name":"h264","width":1920,"height":1080}]}`
+	mf := &db.MediaFile{
+		LibraryID:   lib.ID,
+		Path:        mediaPath,
+		SizeBytes:   4,
+		FFprobeJSON: ffprobeJSON,
+		Status:      db.FileStatusSuccess,
+	}
+	if err := store.UpsertMediaFile(mf); err != nil {
+		t.Fatalf("UpsertMediaFile: %v", err)
+	}
+
+	sched := New(store, nil, config.Config{CacheDir: t.TempDir()}, compiler.NVENCProvider{}, "nonexistent-ffmpeg", "nonexistent-ffprobe")
+	sched.requeueAfterSubtitleRemoval(context.Background(), *mf, *lib, mediaPath)
+
+	queued, err := store.ListJobsByStatus(db.JobStatusQueued, 10)
+	if err != nil {
+		t.Fatalf("ListJobsByStatus: %v", err)
+	}
+	if len(queued) != 1 || queued[0].FileID != mf.ID {
+		t.Fatalf("expected 1 requeued transcode job for file %d, got %+v", mf.ID, queued)
+	}
+	if profile.IsSubtitleRemovalTaskJSON(queued[0].TaskDiffJSON) {
+		t.Fatalf("expected normal profile transcode task, got subtitle removal: %s", queued[0].TaskDiffJSON)
 	}
 }

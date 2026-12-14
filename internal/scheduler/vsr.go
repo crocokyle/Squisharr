@@ -12,8 +12,11 @@ import (
 	"strings"
 	"time"
 
+	"github.com/crocokyle/Squisharr/internal/compiler"
 	"github.com/crocokyle/Squisharr/internal/db"
 	"github.com/crocokyle/Squisharr/internal/profile"
+	"github.com/crocokyle/Squisharr/internal/scanner"
+	"github.com/google/uuid"
 )
 
 func (s *Scheduler) dispatchSubtitleRemovalIfIdle(ctx context.Context, queued []db.Job) {
@@ -288,4 +291,76 @@ func (s *Scheduler) runSubtitleRemovalJob(ctx context.Context, job db.Job) {
 		}
 	}
 	_ = s.store.UpdateJobCompletion(&job)
+	if verErr == nil && job.Status == db.JobStatusSuccess {
+		s.requeueAfterSubtitleRemoval(jobCtx, *mf, *lib, finalPath)
+	}
+}
+
+func (s *Scheduler) requeueAfterSubtitleRemoval(ctx context.Context, mf db.MediaFile, lib db.Library, finalPath string) {
+	if s.store == nil || !lib.Enabled {
+		return
+	}
+	if active, err := s.store.HasActiveJobForFile(mf.ID); err != nil || active {
+		return
+	}
+	prof, err := s.store.GetProfile(lib.ProfileID)
+	if err != nil {
+		return
+	}
+	spec, err := profile.ParseSpec(prof.ConfigJSON)
+	if err != nil {
+		return
+	}
+	if strings.TrimSpace(finalPath) == "" {
+		finalPath = mf.Path
+	}
+
+	var probe scanner.ProbeResult
+	var rawJSON string
+	if probed, raw, perr := scanner.Probe(ctx, s.ffprobePath, finalPath); perr == nil && probed != nil && strings.TrimSpace(raw) != "" {
+		probe = *probed
+		rawJSON = raw
+	} else if strings.TrimSpace(mf.FFprobeJSON) != "" {
+		_ = json.Unmarshal([]byte(mf.FFprobeJSON), &probe)
+	} else {
+		return
+	}
+
+	mf.Path = finalPath
+	if rawJSON != "" {
+		mf.FFprobeJSON = rawJSON
+	}
+	if st, serr := os.Stat(finalPath); serr == nil {
+		mf.SizeBytes = st.Size()
+		mf.MtimeNS = st.ModTime().UnixNano()
+	}
+
+	diff := profile.Evaluate(spec, &probe, finalPath)
+	if len(diff.Tasks) == 0 {
+		mf.Status = db.FileStatusCompliant
+		_ = s.store.UpsertMediaFile(&mf)
+		return
+	}
+
+	mf.Status = db.FileStatusQueued
+	if err := s.store.UpsertMediaFile(&mf); err != nil {
+		return
+	}
+	taskBytes, err := json.Marshal(diff.Tasks)
+	if err != nil {
+		return
+	}
+	compiled := compiler.Compile(diff, spec, &probe, s.encoder, "{{INPUT}}", "{{OUTPUT}}")
+	_ = s.store.CreateJob(&db.Job{
+		ID:                uuid.NewString(),
+		FileID:            mf.ID,
+		LibraryID:         lib.ID,
+		WorkerType:        diff.WorkerType,
+		ProfileVersion:    prof.Version,
+		TaskDiffJSON:      string(taskBytes),
+		FFmpegCommand:     "ffmpeg " + strings.Join(compiled.Args, " "),
+		Status:            db.JobStatusQueued,
+		OriginalSizeBytes: mf.SizeBytes,
+		QueuedAt:          time.Now().UTC(),
+	})
 }

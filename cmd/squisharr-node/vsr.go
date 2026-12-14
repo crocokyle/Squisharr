@@ -435,7 +435,7 @@ func (m *vsrManager) runJob(
 	ffmpegPath, inputPath, outputPath string,
 	onLog func(string),
 	onProgress func(stage string, pct float64),
-) error {
+) (float64, error) {
 	pyExe := m.venvPythonPath()
 	cmd := exec.CommandContext(ctx, pyExe, m.runnerScriptPath(), inputPath, outputPath, ffmpegPath)
 	cmd.Env = append(os.Environ(),
@@ -449,14 +449,15 @@ func (m *vsrManager) runJob(
 	)
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
-		return err
+		return 0, err
 	}
 	cmd.Stderr = cmd.Stdout
 	if err := cmd.Start(); err != nil {
-		return err
+		return 0, err
 	}
 
 	curStage := "Detecting subtitles (PaddleOCR)"
+	var hitTS float64
 	scanner := bufio.NewScanner(stdout)
 	scanner.Buffer(make([]byte, 0, 64*1024), 512*1024)
 	for scanner.Scan() {
@@ -475,15 +476,21 @@ func (m *vsrManager) runJob(
 			}
 			continue
 		}
+		if strings.HasPrefix(line, "[vsr-hit-ts] ") {
+			if ts, terr := strconv.ParseFloat(strings.TrimSpace(strings.TrimPrefix(line, "[vsr-hit-ts] ")), 64); terr == nil && ts > 0 {
+				hitTS = ts
+			}
+			continue
+		}
 		onLog(line)
 	}
 	if err := cmd.Wait(); err != nil {
-		return err
+		return 0, err
 	}
 	if _, err := os.Stat(outputPath); err != nil {
-		return fmt.Errorf("VSR output missing: %w", err)
+		return 0, fmt.Errorf("VSR output missing: %w", err)
 	}
-	return nil
+	return hitTS, nil
 }
 
 const vsrRunnerPy = `import os
@@ -517,13 +524,15 @@ def detect_subtitles(video_path: str, sample_count: int = 20, min_hits: int = 2)
         raise RuntimeError(f"failed to open video: {video_path}")
     try:
         total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
+        fps = float(cap.get(cv2.CAP_PROP_FPS) or 0.0)
         if total <= 0:
-            return False, 0, 0
+            return False, 0, 0, 0.0
         start_f = int(total * 0.10)
         end_f = max(start_f + 1, int(total * 0.90))
         step = max(1, (end_f - start_f) // max(1, sample_count))
         hits = 0
         sampled = 0
+        hit_times = []
         for f_idx in range(start_f, end_f, step):
             if sampled >= sample_count:
                 break
@@ -547,10 +556,16 @@ def detect_subtitles(video_path: str, sample_count: int = 20, min_hits: int = 2)
                 has_text = len(boxes) > 0
             if has_text:
                 hits += 1
+                ts_sec = float(cap.get(cv2.CAP_PROP_POS_MSEC) or 0.0) / 1000.0
+                if ts_sec <= 0 and fps > 0:
+                    ts_sec = float(f_idx) / fps
+                if ts_sec > 0:
+                    hit_times.append(ts_sec)
             pct = (sampled / max(1, sample_count)) * 100.0
             print(f"[vsr-prog] {pct:.2f}", flush=True)
             print(f"[vsr] Detecting subtitles: sampled {sampled}/{sample_count} (hits={hits})", flush=True)
-        return hits >= min_hits, hits, sampled
+        mid_ts = hit_times[len(hit_times) // 2] if hit_times else 0.0
+        return hits >= min_hits, hits, sampled, mid_ts
     finally:
         cap.release()
 
@@ -562,10 +577,12 @@ def main():
     input_path, output_path, ffmpeg_bin = sys.argv[1], sys.argv[2], sys.argv[3]
 
     print("[vsr-stage] Detecting subtitles (PaddleOCR)", flush=True)
-    detected, hits, sampled = detect_subtitles(input_path)
+    detected, hits, sampled, hit_ts = detect_subtitles(input_path)
     if not detected:
         print(f"[vsr] no burned-in subtitles detected ({hits}/{sampled} sampled frames)", flush=True)
         sys.exit(3)
+    if hit_ts > 0:
+        print(f"[vsr-hit-ts] {hit_ts:.3f}", flush=True)
 
     print(f"[vsr-stage] Inpainting subtitles (STTN)", flush=True)
     print(f"[vsr-prog] 0.00", flush=True)

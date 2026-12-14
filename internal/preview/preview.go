@@ -335,14 +335,22 @@ func CaptureComparisonPair(ctx context.Context, ffmpegPath, ffprobePath, inputPa
 	defer cancel()
 
 	ts := FindBestPreviewTimestamp(capCtx, ffmpegPath, ffprobePath, outputPath, durationSec)
-	if err := CaptureFrameJPEG(capCtx, ffmpegPath, inputPath, ts, beforePath); err != nil {
+	return CaptureComparisonPairAt(capCtx, ffmpegPath, inputPath, outputPath, ts, beforePath, afterPath)
+}
+
+// CaptureComparisonPairAt captures matching before/after JPEGs at an explicit timestamp.
+func CaptureComparisonPairAt(ctx context.Context, ffmpegPath, inputPath, outputPath string, tsSec float64, beforePath, afterPath string) (float64, error) {
+	capCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+
+	if err := CaptureFrameJPEG(capCtx, ffmpegPath, inputPath, tsSec, beforePath); err != nil {
 		return 0, err
 	}
-	if err := CaptureFrameJPEG(capCtx, ffmpegPath, outputPath, ts, afterPath); err != nil {
+	if err := CaptureFrameJPEG(capCtx, ffmpegPath, outputPath, tsSec, afterPath); err != nil {
 		_ = os.Remove(beforePath)
 		return 0, err
 	}
-	return ts, nil
+	return tsSec, nil
 }
 
 func maxFloat(a, b float64) float64 {

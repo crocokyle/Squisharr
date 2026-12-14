@@ -618,7 +618,7 @@ func (s *Scheduler) CompleteRemoteJob(ctx context.Context, req *nodegrpc.Complet
 			conc, _ = s.deliveryPool.Acquire(context.Background(), func() int { return s.GetWorkerCounts().IO })
 		}
 		delivStart := time.Now()
-		_, _, finErr := s.finalizeTranscode(
+		finalPath, _, finErr := s.finalizeTranscode(
 			context.Background(), &j, m, l, requireSmaller, maxSizeRatio, rOut, targetExt, stageFn, copyBackFn,
 		)
 		if finErr == nil && j.Status == db.JobStatusSuccess && bp != "" && ap != "" {
@@ -635,6 +635,9 @@ func (s *Scheduler) CompleteRemoteJob(ctx context.Context, req *nodegrpc.Complet
 			s.deliveryPool.Release(conc, fileSize, time.Since(delivStart), ioWait, s.GetWorkerCounts().IO, time.Now())
 		}
 		_ = s.store.UpdateJobCompletion(&j)
+		if finErr == nil && j.Status == db.JobStatusSuccess && profile.IsSubtitleRemovalTaskJSON(j.TaskDiffJSON) {
+			s.requeueAfterSubtitleRemoval(context.Background(), m, l, finalPath)
+		}
 		if s.burnMeter != nil {
 			s.burnMeter.UnregisterJob(j.ID, j.Status == db.JobStatusSuccess, float64(req.DurationMS)/1000.0)
 		}
