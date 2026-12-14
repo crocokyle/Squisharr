@@ -398,6 +398,7 @@ export const api = {
 export interface LoggingSettings {
   max_logs_per_file: number;
   log_count: number;
+  preview_count?: number;
   log_total_bytes: number;
 }
 

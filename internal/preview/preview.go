@@ -52,6 +52,27 @@ func DeletePreviews(configDir, jobID string) {
 	_ = os.Remove(afterPath)
 }
 
+// GetPreviewStorageStats returns the total count and byte size of preview JPEGs under configDir/previews.
+func GetPreviewStorageStats(configDir string) (count int, totalBytes int64) {
+	if configDir == "" {
+		return 0, 0
+	}
+	entries, err := os.ReadDir(filepath.Join(configDir, "previews"))
+	if err != nil {
+		return 0, 0
+	}
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasSuffix(strings.ToLower(entry.Name()), ".jpg") {
+			continue
+		}
+		if info, err := entry.Info(); err == nil {
+			count++
+			totalBytes += info.Size()
+		}
+	}
+	return count, totalBytes
+}
+
 // FindPeakBitrateTimestamp samples up to 4 short 2-second intervals across the video
 // using fast keyframe seeking and returns the timestamp in the highest-bitrate window.
 func FindPeakBitrateTimestamp(ctx context.Context, ffprobePath, inputPath string, durationSec float64) float64 {

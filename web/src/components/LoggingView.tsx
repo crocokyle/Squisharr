@@ -124,14 +124,14 @@ export function LoggingView() {
             <div>
               <h2 className="text-sm font-semibold text-white">Logging &amp; Retention</h2>
               <p className="mt-0.5 text-xs text-neutral-400">
-                Control how many compressed FFmpeg job logs are kept on disk for each media file.
+                Control how many compressed FFmpeg job logs and preview screenshots are kept on disk for each media file.
               </p>
             </div>
           </div>
           {settings && (
             <div className="rounded-lg border border-neutral-800/80 bg-black/60 px-3 py-2 text-right text-xs">
               <div className="font-mono font-semibold text-neutral-200">
-                {settings.log_count} stored log{settings.log_count === 1 ? '' : 's'}
+                {settings.log_count} stored logs/screenshots
               </div>
               <div className="text-[11px] text-neutral-500">{formatBytes(settings.log_total_bytes)} on disk</div>
             </div>

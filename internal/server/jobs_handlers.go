@@ -295,10 +295,12 @@ func (s *Server) handleGetLoggingSettings(w http.ResponseWriter, _ *http.Request
 		maxPerFile = s.sched.GetMaxLogsPerFile()
 	}
 	count, totalBytes, _ := s.store.GetLogStorageStats()
+	previewCount, previewBytes := preview.GetPreviewStorageStats(s.cfg.ConfigDir)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"max_logs_per_file": maxPerFile,
 		"log_count":         count,
-		"log_total_bytes":   totalBytes,
+		"preview_count":     previewCount,
+		"log_total_bytes":   totalBytes + previewBytes,
 	})
 }
 
@@ -325,11 +327,13 @@ func (s *Server) handleUpdateLoggingSettings(w http.ResponseWriter, r *http.Requ
 		}
 	}
 	count, totalBytes, _ := s.store.GetLogStorageStats()
+	previewCount, previewBytes := preview.GetPreviewStorageStats(s.cfg.ConfigDir)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"max_logs_per_file": req.MaxLogsPerFile,
 		"pruned":            pruned,
 		"log_count":         count,
-		"log_total_bytes":   totalBytes,
+		"preview_count":     previewCount,
+		"log_total_bytes":   totalBytes + previewBytes,
 	})
 }
 
