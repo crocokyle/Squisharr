@@ -61,8 +61,8 @@ export const THEMES: ThemeDef[] = [
     id: 'lofi',
     name: 'Lofi 8-Bit',
     mode: 'dark',
-    description: '8-bit twilight indigo, sunset magenta, warm amber, and cat-eye mint',
-    swatches: { bg: '#130f26', card: '#21183b', border: '#553b82', text: '#fdf4ff', accent: '#f472b6' },
+    description: '8-bit sunset skyline, warm twilight oranges, magenta, and cat-eye mint',
+    swatches: { bg: '#140f29', card: '#21173b', border: '#633e8c', text: '#fff6f0', accent: '#ff8c42' },
   },
   {
     id: 'paper',

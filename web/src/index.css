@@ -88,19 +88,19 @@ html[data-theme="ember"] {
 }
 
 html[data-theme="lofi"] {
-  --sq-bg: #130f26;
-  --sq-inset: #0d0a1b;
-  --sq-card: #21183b;
-  --sq-card-alpha: rgba(33, 24, 59, 0.96);
-  --sq-sub: #2d204f;
-  --sq-hover: #3a2966;
-  --sq-border: #553b82;
-  --sq-border-soft: rgba(114, 79, 173, 0.55);
-  --sq-border-strong: #8b5cf6;
-  --sq-text-1: #fdf4ff;
-  --sq-text-2: #f3e8ff;
-  --sq-text-3: #d8c4f0;
-  --sq-text-4: #a98fd1;
+  --sq-bg: #140f29;
+  --sq-inset: #0e0a1e;
+  --sq-card: #21173b;
+  --sq-card-alpha: rgba(33, 23, 59, 0.88);
+  --sq-sub: #2d1f4d;
+  --sq-hover: #3d2861;
+  --sq-border: #633e8c;
+  --sq-border-soft: rgba(155, 89, 182, 0.45);
+  --sq-border-strong: #ff8c42;
+  --sq-text-1: #fff6f0;
+  --sq-text-2: #f7e6ff;
+  --sq-text-3: #e0c6f2;
+  --sq-text-4: #b594d1;
 }
 
 /* Ember orange accent overrides */
@@ -137,12 +137,16 @@ html[data-theme="ember"] :is(button, a, input, select):focus-visible {
   outline-color: #f97316;
 }
 
-/* Lofi 8-bit twilight sunset & neon-indigo overrides */
+/* Lofi 8-bit twilight sunset, orange horizon & neon-indigo overrides */
 html[data-theme="lofi"] body {
-  background-color: #130f26;
+  background-color: #140f29;
   background-image:
-    linear-gradient(180deg, rgba(19, 15, 38, 0.92) 0%, rgba(29, 20, 56, 0.9) 55%, rgba(58, 25, 68, 0.88) 100%),
-    repeating-linear-gradient(0deg, rgba(255, 255, 255, 0.015) 0px, rgba(255, 255, 255, 0.015) 1px, transparent 1px, transparent 3px);
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 320 120' preserveAspectRatio='none' shape-rendering='crispEdges'%3E%3Crect x='132' y='44' width='56' height='56' fill='%23ff9e5e' opacity='0.22'/%3E%3Crect x='140' y='52' width='40' height='40' fill='%23ff7b3b' opacity='0.28'/%3E%3Crect x='0' y='88' width='20' height='32' fill='%230d091c'/%3E%3Crect x='20' y='74' width='24' height='46' fill='%23110c24'/%3E%3Crect x='44' y='82' width='18' height='38' fill='%230b0818'/%3E%3Crect x='62' y='64' width='28' height='56' fill='%23130d28'/%3E%3Crect x='90' y='78' width='22' height='42' fill='%230d091c'/%3E%3Crect x='112' y='86' width='26' height='34' fill='%23110c24'/%3E%3Crect x='138' y='92' width='44' height='28' fill='%230b0818'/%3E%3Crect x='182' y='76' width='24' height='44' fill='%23130d28'/%3E%3Crect x='206' y='60' width='28' height='60' fill='%230d091c'/%3E%3Crect x='234' y='80' width='22' height='40' fill='%23110c24'/%3E%3Crect x='256' y='68' width='30' height='52' fill='%230b0818'/%3E%3Crect x='286' y='84' width='34' height='36' fill='%23130d28'/%3E%3Crect x='26' y='82' width='4' height='4' fill='%23ffb870' opacity='0.7'/%3E%3Crect x='34' y='90' width='4' height='4' fill='%23ffb870' opacity='0.5'/%3E%3Crect x='68' y='72' width='4' height='4' fill='%23ffb870' opacity='0.75'/%3E%3Crect x='78' y='84' width='4' height='4' fill='%23f472b6' opacity='0.6'/%3E%3Crect x='212' y='68' width='4' height='4' fill='%23ffb870' opacity='0.75'/%3E%3Crect x='222' y='78' width='4' height='4' fill='%23ffb870' opacity='0.5'/%3E%3Crect x='264' y='76' width='4' height='4' fill='%23ffb870' opacity='0.7'/%3E%3Crect x='274' y='88' width='4' height='4' fill='%235eead4' opacity='0.55'/%3E%3C/svg%3E"),
+    repeating-linear-gradient(0deg, rgba(255, 255, 255, 0.018) 0px, rgba(255, 255, 255, 0.018) 1px, transparent 1px, transparent 3px),
+    linear-gradient(180deg, #110d24 0%, #231542 38%, #571f54 70%, #9c3d38 88%, #c96432 100%);
+  background-position: bottom center, top left, top left;
+  background-size: 100% 180px, auto, cover;
+  background-repeat: no-repeat, repeat, no-repeat;
   background-attachment: fixed;
 }
 html[data-theme="lofi"] .rounded,
@@ -164,36 +168,36 @@ html[data-theme="lofi"] select {
 }
 html[data-theme="lofi"] .text-sky-300,
 html[data-theme="lofi"] .text-sky-400 {
-  color: #f472b6 !important;
+  color: #ff9e5e !important;
 }
 html[data-theme="lofi"] .text-sky-200 {
-  color: #fbcfe8 !important;
+  color: #ffd1a8 !important;
 }
 html[data-theme="lofi"] .bg-sky-500 {
-  background-color: #f472b6 !important;
-  color: #130f26 !important;
+  background: linear-gradient(90deg, #ff7b3b 0%, #f472b6 100%) !important;
+  color: #140f29 !important;
   box-shadow: 2px 2px 0px #080512;
 }
 html[data-theme="lofi"] .bg-sky-600 {
-  background-color: #ec4899 !important;
-  color: #fdf4ff !important;
+  background-color: #ff7b3b !important;
+  color: #140f29 !important;
   box-shadow: 2px 2px 0px #080512;
 }
 html[data-theme="lofi"] .hover\:bg-sky-500:hover {
-  background-color: #ff85c0 !important;
+  background: linear-gradient(90deg, #ff965c 0%, #ff85c0 100%) !important;
 }
 html[data-theme="lofi"] .bg-sky-500\/10 {
-  background-color: rgba(244, 114, 182, 0.14) !important;
+  background-color: rgba(255, 123, 59, 0.14) !important;
 }
 html[data-theme="lofi"] .bg-sky-500\/15 {
-  background-color: rgba(244, 114, 182, 0.18) !important;
+  background-color: rgba(255, 123, 59, 0.18) !important;
 }
 html[data-theme="lofi"] .bg-sky-500\/20 {
-  background-color: rgba(244, 114, 182, 0.24) !important;
+  background-color: rgba(255, 123, 59, 0.25) !important;
 }
 html[data-theme="lofi"] .border-sky-500,
 html[data-theme="lofi"] .border-sky-500\/60 {
-  border-color: #f472b6 !important;
+  border-color: #ff8c42 !important;
 }
 html[data-theme="lofi"] .text-emerald-300,
 html[data-theme="lofi"] .text-emerald-400 {
@@ -217,7 +221,7 @@ html[data-theme="lofi"] .text-violet-200,
 html[data-theme="lofi"] .text-violet-300,
 html[data-theme="lofi"] .text-purple-300,
 html[data-theme="lofi"] .text-purple-400 {
-  color: #c4b5fd !important;
+  color: #f472b6 !important;
 }
 html[data-theme="lofi"] .text-rose-300,
 html[data-theme="lofi"] .text-rose-400 {
@@ -227,7 +231,7 @@ html[data-theme="lofi"] .bg-rose-500 {
   background-color: #fb7185 !important;
 }
 html[data-theme="lofi"] :is(button, a, input, select):focus-visible {
-  outline: 2px solid #ffb870;
+  outline: 2px solid #ff9e5e;
   outline-offset: 1px;
 }
 
