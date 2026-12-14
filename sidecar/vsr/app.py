@@ -1,5 +1,6 @@
 import os
 os.environ.setdefault("PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK", "True")
+os.environ.setdefault("FLAGS_use_mkldnn", "0")
 
 import shutil
 import subprocess
@@ -31,7 +32,7 @@ def get_detector():
         import paddleocr
 
         if hasattr(paddleocr, "TextDetection"):
-            _ocr_detector = ("v3", paddleocr.TextDetection())
+            _ocr_detector = ("v3", paddleocr.TextDetection(enable_mkldnn=False))
         else:
             _ocr_detector = (
                 "v2",
