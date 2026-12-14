@@ -578,14 +578,13 @@ def detect_subtitles(video_path: str, sample_count: int = 20, min_hits: int = 2)
         mid_ts = hit_times[len(hit_times) // 2] if hit_times else 0.0
         sub_area = None
         if frame_h > 0 and frame_w > 0:
-            if box_ymin is not None and box_ymax is not None and box_xmin is not None and box_xmax is not None:
-                pad_y = max(16, int(frame_h * 0.03))
-                pad_x = max(24, int(frame_w * 0.04))
+            if box_ymin is not None and box_ymax is not None:
+                pad_y = max(24, int(frame_h * 0.04))
                 sub_area = (
-                    max(0, box_ymin - pad_y),
+                    max(int(frame_h * 0.65), box_ymin - pad_y),
                     min(frame_h, box_ymax + pad_y),
-                    max(0, box_xmin - pad_x),
-                    min(frame_w, box_xmax + pad_x),
+                    0,
+                    frame_w,
                 )
             else:
                 sub_area = (int(frame_h * 0.70), frame_h, 0, frame_w)
