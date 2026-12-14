@@ -1,4 +1,4 @@
-export type ThemeId = 'oled' | 'midnight' | 'canary' | 'nord' | 'cinema' | 'forest' | 'paper' | 'daylight';
+export type ThemeId = 'oled' | 'midnight' | 'nord' | 'cinema' | 'forest' | 'paper' | 'daylight';
 
 export interface ThemeDef {
   id: ThemeId;
@@ -27,13 +27,6 @@ export const THEMES: ThemeDef[] = [
     name: 'Slate Blue',
     mode: 'dark',
     description: 'Cool slate-navy surfaces with crisp high-contrast borders',
-    swatches: { bg: '#0a0f1a', card: '#111827', border: '#26334a', text: '#f8fafc', accent: '#38bdf8' },
-  },
-  {
-    id: 'canary',
-    name: 'Canary',
-    mode: 'dark',
-    description: 'Slate-blue console with tightened dashboard hierarchy, tabular metrics, and crisp borders',
     swatches: { bg: '#0a0f1a', card: '#111827', border: '#26334a', text: '#f8fafc', accent: '#38bdf8' },
   },
   {
