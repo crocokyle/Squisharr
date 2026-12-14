@@ -807,11 +807,11 @@ export function Dashboard({
 
   const widgets: DashboardWidgetDef[] = [
     { id: 'kpi-eta', label: 'Global Queue ETA', defaultColSpan: 3, node: kpiEtaCard },
+    { id: 'kpi-progress', label: 'Media Conversion Progress', defaultColSpan: 6, node: kpiProgressCard },
     { id: 'kpi-saved', label: 'Total Space Saved', defaultColSpan: 3, node: kpiSavedCard },
-    { id: 'kpi-progress', label: 'Media Conversion Progress', defaultColSpan: 3, node: kpiProgressCard },
-    { id: 'kpi-disk', label: 'Library Drive Space', defaultColSpan: 3, node: kpiDiskCard },
+    { id: 'kpi-disk', label: 'Library Drive Space', defaultColSpan: 6, node: kpiDiskCard },
+    ...(libraryProgressCard ? [{ id: 'library-progress', label: 'Library Progress', defaultColSpan: 6, node: libraryProgressCard }] : []),
     ...(nodesWorkersCard ? [{ id: 'nodes-workers', label: 'Nodes & Workers', defaultColSpan: 12, node: nodesWorkersCard }] : []),
-    ...(libraryProgressCard ? [{ id: 'library-progress', label: 'Library Progress', defaultColSpan: 12, node: libraryProgressCard }] : []),
     { id: 'job-history', label: 'Job History', defaultColSpan: 6, node: jobHistoryCard },
     ...(nodeUtilCard ? [{ id: 'node-util', label: 'Node Resource Utilization', defaultColSpan: 6, node: nodeUtilCard }] : []),
     ...(activeJobsNode ? [{ id: 'active-jobs', label: 'Active Jobs', defaultColSpan: 12, node: activeJobsNode }] : []),
