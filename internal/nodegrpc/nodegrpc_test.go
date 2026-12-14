@@ -212,6 +212,66 @@ func TestStreamTokenLifecycle(t *testing.T) {
 	}
 }
 
+func TestStreamTokenSurvivesHubRestart(t *testing.T) {
+	store, err := db.Open(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatalf("db.Open: %v", err)
+	}
+	defer store.Close()
+
+	prof, err := store.CreateProfile("test", "{}")
+	if err != nil {
+		t.Fatalf("CreateProfile: %v", err)
+	}
+	lib, err := store.CreateLibrary("Movies", []string{"/media/Movies"}, prof.ID, true, false)
+	if err != nil {
+		t.Fatalf("CreateLibrary: %v", err)
+	}
+	mf := &db.MediaFile{
+		LibraryID: lib.ID,
+		Path:      "/media/Movies/test.mkv",
+		SizeBytes: 1024,
+		Status:    db.FileStatusRunning,
+	}
+	if err := store.UpsertMediaFile(mf); err != nil {
+		t.Fatalf("UpsertMediaFile: %v", err)
+	}
+	if err := store.CreateJob(&db.Job{
+		ID:             "job-restart-1",
+		FileID:         mf.ID,
+		LibraryID:      lib.ID,
+		WorkerType:     db.WorkerGPU,
+		ProfileVersion: 1,
+		Status:         db.JobStatusRunning,
+		NodeID:         "node-1",
+		QueuedAt:       time.Now().UTC(),
+	}); err != nil {
+		t.Fatalf("CreateJob: %v", err)
+	}
+
+	hub1 := NewHub(t.TempDir(), nil)
+	hub1.SetStore(store)
+	tok, err := hub1.IssueStreamToken("job-restart-1", "/media/Movies/test.mkv", time.Hour)
+	if err != nil || tok == "" {
+		t.Fatalf("IssueStreamToken: %v", err)
+	}
+
+	// Simulate server restart: brand new Hub attached to the same DB.
+	hub2 := NewHub(t.TempDir(), nil)
+	hub2.SetStore(store)
+	if gotPath, ok := hub2.ValidateStreamToken("job-restart-1", tok); !ok || gotPath != "/media/Movies/test.mkv" {
+		t.Fatalf("expected token to survive Hub restart, got ok=%v path=%q", ok, gotPath)
+	}
+
+	// Once job is no longer running, token must fail validation.
+	_ = store.MarkJobCancelled("job-restart-1")
+	hub3 := NewHub(t.TempDir(), nil)
+	hub3.SetStore(store)
+	if _, ok := hub3.ValidateStreamToken("job-restart-1", tok); ok {
+		t.Fatal("expected token to be rejected when job is no longer running")
+	}
+}
+
 func TestRemoteJobCancellationPropagation(t *testing.T) {
 	hub := NewHub(t.TempDir(), nil)
 	hub.SetJobCallbacks(nil, func(_ context.Context, req *CompleteJobRequest) (*CompleteJobResponse, error) {

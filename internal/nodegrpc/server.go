@@ -2,7 +2,9 @@ package nodegrpc
 
 import (
 	"context"
+	"crypto/hmac"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
 	"io"
@@ -10,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -104,6 +107,7 @@ type Hub struct {
 	cacheDir      string
 	downloadsDir  string
 	httpPort      int
+	streamSecret  []byte
 	streamMu      sync.RWMutex
 	streamTokens  map[string]streamTokenEntry
 	cancelMu      sync.RWMutex
@@ -148,6 +152,18 @@ func (h *Hub) SetStore(store *db.DB) {
 	}
 	h.mu.Lock()
 	h.store = store
+	if rawSecret, err := store.GetAppSetting("stream_token_secret"); err == nil && rawSecret != "" {
+		if decoded, derr := hex.DecodeString(rawSecret); derr == nil && len(decoded) >= 16 {
+			h.streamSecret = decoded
+		}
+	}
+	if len(h.streamSecret) == 0 {
+		secret := make([]byte, 32)
+		if _, rerr := rand.Read(secret); rerr == nil {
+			h.streamSecret = secret
+			_ = store.SetAppSetting("stream_token_secret", hex.EncodeToString(secret))
+		}
+	}
 	if recs, err := store.ListRemoteNodes(); err == nil {
 		for _, r := range recs {
 			h.nodes[r.NodeID] = &RemoteNode{
@@ -415,13 +431,47 @@ func (h *Hub) SetNodeAutoWorkers(nodeID string, autoWorkers bool) error {
 	return nil
 }
 
+func signStreamToken(secret []byte, jobID string, expUnix int64) string {
+	mac := hmac.New(sha256.New, secret)
+	fmt.Fprintf(mac, "%s:%d", jobID, expUnix)
+	return fmt.Sprintf("%s.%d", hex.EncodeToString(mac.Sum(nil)), expUnix)
+}
+
+func verifyStreamToken(secret []byte, jobID, token string, nowUnix int64) (int64, bool) {
+	dot := strings.IndexByte(token, '.')
+	if dot <= 0 || dot >= len(token)-1 {
+		return 0, false
+	}
+	gotMAC, err := hex.DecodeString(token[:dot])
+	if err != nil {
+		return 0, false
+	}
+	expUnix, err := strconv.ParseInt(token[dot+1:], 10, 64)
+	if err != nil || nowUnix > expUnix {
+		return 0, false
+	}
+	mac := hmac.New(sha256.New, secret)
+	fmt.Fprintf(mac, "%s:%d", jobID, expUnix)
+	return expUnix, hmac.Equal(gotMAC, mac.Sum(nil))
+}
+
 // IssueStreamToken generates a short-lived token granting Range-read access to filePath for jobID.
 func (h *Hub) IssueStreamToken(jobID, filePath string, ttl time.Duration) (string, error) {
-	b := make([]byte, 16)
-	if _, err := rand.Read(b); err != nil {
-		return "", err
+	h.mu.RLock()
+	secret := h.streamSecret
+	h.mu.RUnlock()
+
+	expAt := time.Now().Add(ttl)
+	var tok string
+	if len(secret) > 0 {
+		tok = signStreamToken(secret, jobID, expAt.Unix())
+	} else {
+		b := make([]byte, 16)
+		if _, err := rand.Read(b); err != nil {
+			return "", err
+		}
+		tok = hex.EncodeToString(b)
 	}
-	tok := hex.EncodeToString(b)
 	h.streamMu.Lock()
 	if h.streamTokens == nil {
 		h.streamTokens = make(map[string]streamTokenEntry)
@@ -429,7 +479,7 @@ func (h *Hub) IssueStreamToken(jobID, filePath string, ttl time.Duration) (strin
 	h.streamTokens[jobID] = streamTokenEntry{
 		token:     tok,
 		filePath:  filePath,
-		expiresAt: time.Now().Add(ttl),
+		expiresAt: expAt,
 	}
 	h.streamMu.Unlock()
 	return tok, nil
@@ -443,10 +493,50 @@ func (h *Hub) ValidateStreamToken(jobID, token string) (string, bool) {
 	h.streamMu.RLock()
 	entry, ok := h.streamTokens[jobID]
 	h.streamMu.RUnlock()
-	if !ok || entry.token != token || time.Now().After(entry.expiresAt) {
+	if ok {
+		if entry.token != token || time.Now().After(entry.expiresAt) {
+			return "", false
+		}
+		return entry.filePath, true
+	}
+
+	// Fallback after server restart: verify stateless HMAC token and confirm job is still running.
+	h.cancelMu.RLock()
+	cancelled := h.cancelledJobs[jobID]
+	h.cancelMu.RUnlock()
+	if cancelled {
 		return "", false
 	}
-	return entry.filePath, true
+	h.mu.RLock()
+	secret := h.streamSecret
+	store := h.store
+	h.mu.RUnlock()
+	if len(secret) == 0 || store == nil {
+		return "", false
+	}
+	expUnix, valid := verifyStreamToken(secret, jobID, token, time.Now().Unix())
+	if !valid {
+		return "", false
+	}
+	st, found, err := store.GetJobStatus(jobID)
+	if err != nil || !found || st != db.JobStatusRunning {
+		return "", false
+	}
+	_, filePath, _, err := store.GetJobSourceFile(jobID)
+	if err != nil || filePath == "" {
+		return "", false
+	}
+	h.streamMu.Lock()
+	if h.streamTokens == nil {
+		h.streamTokens = make(map[string]streamTokenEntry)
+	}
+	h.streamTokens[jobID] = streamTokenEntry{
+		token:     token,
+		filePath:  filePath,
+		expiresAt: time.Unix(expUnix, 0),
+	}
+	h.streamMu.Unlock()
+	return filePath, true
 }
 
 // RevokeStreamToken invalidates the HTTP stream token for jobID once the job completes.

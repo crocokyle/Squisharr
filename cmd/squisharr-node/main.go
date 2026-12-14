@@ -1069,6 +1069,11 @@ func retryWhileServerDown(ctx context.Context, label string, fn func() error) er
 				return err
 			}
 		}
+		if hs, ok := err.(httpStatusError); ok {
+			if hs.code == http.StatusUnauthorized || hs.code == http.StatusForbidden || hs.code == http.StatusNotFound {
+				return err
+			}
+		}
 		log.Printf("%s failed (%v); holding output and retrying in %s", label, err, backoff)
 		select {
 		case <-ctx.Done():
@@ -1200,6 +1205,15 @@ func (pr *httpProgressReader) Read(p []byte) (int, error) {
 	return n, err
 }
 
+type httpStatusError struct {
+	code int
+	msg  string
+}
+
+func (e httpStatusError) Error() string {
+	return fmt.Sprintf("HTTP %d: %s", e.code, e.msg)
+}
+
 func sendFileHTTP(ctx context.Context, uploadURL, localSrc string, onProgress func(sent, total int64, rate float64)) error {
 	f, err := os.Open(localSrc)
 	if err != nil {
@@ -1226,6 +1240,10 @@ func sendFileHTTP(ctx context.Context, uploadURL, localSrc string, onProgress fu
 	req.Header.Set("Content-Type", "application/octet-stream")
 	client := &http.Client{
 		Transport: &http.Transport{
+			DialContext: (&net.Dialer{
+				Timeout:   15 * time.Second,
+				KeepAlive: 15 * time.Second,
+			}).DialContext,
 			ResponseHeaderTimeout: 60 * time.Second,
 			IdleConnTimeout:       30 * time.Second,
 		},
@@ -1237,7 +1255,7 @@ func sendFileHTTP(ctx context.Context, uploadURL, localSrc string, onProgress fu
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
-		return fmt.Errorf("HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+		return httpStatusError{code: resp.StatusCode, msg: strings.TrimSpace(string(body))}
 	}
 	if onProgress != nil {
 		elapsed := time.Since(now).Seconds()
