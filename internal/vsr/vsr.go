@@ -202,13 +202,14 @@ func (m *Manager) install(ctx context.Context, hasNVENC bool) error {
 	if err := runUV("python", "install", "3.11"); err != nil {
 		return err
 	}
-	m.setProgress("Creating Python virtual environment", 25)
 	venvDir := filepath.Join(m.baseDir, "venv")
-	if err := runUV("venv", venvDir, "--python", "3.11", "--clear"); err != nil {
-		return err
-	}
-
 	pyExe := m.venvPythonPath()
+	if _, err := os.Stat(pyExe); err != nil {
+		m.setProgress("Creating Python virtual environment", 25)
+		if err := runUV("venv", venvDir, "--python", "3.11", "--clear"); err != nil {
+			return err
+		}
+	}
 	if hasNVENC {
 		m.setProgress("Installing PyTorch & TorchVision (CUDA 12.4)", 35)
 		if err := runUV("pip", "install", "--python", pyExe, "torch==2.4.1", "torchvision==0.19.1", "--index-url", "https://download.pytorch.org/whl/cu124"); err != nil {
