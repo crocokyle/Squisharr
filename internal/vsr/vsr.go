@@ -22,9 +22,9 @@ import (
 )
 
 const (
-	vsrRepoZipURL = "https://github.com/YaoFANGUK/video-subtitle-remover/archive/refs/heads/main.zip"
-	uvWindowsURL  = "https://github.com/astral-sh/uv/releases/latest/download/uv-x86_64-pc-windows-msvc.zip"
-	uvLinuxURL    = "https://github.com/astral-sh/uv/releases/latest/download/uv-x86_64-unknown-linux-gnu.tar.gz"
+	bigLamaURL   = "https://github.com/enesmsahin/simple-lama-inpainting/releases/download/v0.1.0/big-lama.pt"
+	uvWindowsURL = "https://github.com/astral-sh/uv/releases/latest/download/uv-x86_64-pc-windows-msvc.zip"
+	uvLinuxURL   = "https://github.com/astral-sh/uv/releases/latest/download/uv-x86_64-unknown-linux-gnu.tar.gz"
 )
 
 type Manager struct {
@@ -60,8 +60,16 @@ func (m *Manager) runnerScriptPath() string {
 	return filepath.Join(m.baseDir, "vsr_runner.py")
 }
 
-func (m *Manager) repoDir() string {
-	return filepath.Join(m.baseDir, "repo")
+func (m *Manager) modelsDir() string {
+	return filepath.Join(m.baseDir, "models")
+}
+
+func (m *Manager) lamaModelPath() string {
+	return filepath.Join(m.modelsDir(), "big-lama.pt")
+}
+
+func (m *Manager) torchCacheDir() string {
+	return filepath.Join(m.baseDir, "torch-cache")
 }
 
 func (m *Manager) hasReadyFiles() bool {
@@ -72,13 +80,16 @@ func (m *Manager) hasReadyFiles() bool {
 	var marker struct {
 		Version int `json:"version"`
 	}
-	if json.Unmarshal(data, &marker) != nil || marker.Version < 3 {
+	if json.Unmarshal(data, &marker) != nil || marker.Version < 4 {
 		return false
 	}
 	if _, err := os.Stat(m.venvPythonPath()); err != nil {
 		return false
 	}
 	if _, err := os.Stat(m.runnerScriptPath()); err != nil {
+		return false
+	}
+	if _, err := os.Stat(m.lamaModelPath()); err != nil {
 		return false
 	}
 	return true
@@ -177,10 +188,6 @@ func (m *Manager) install(ctx context.Context, hasNVENC bool) error {
 		return err
 	}
 
-	if err := m.downloadAndPatchVSRRepo(ctx); err != nil {
-		return fmt.Errorf("download video-subtitle-remover: %w", err)
-	}
-
 	pyExe := m.venvPythonPath()
 	if hasNVENC {
 		if err := runUV("pip", "install", "--python", pyExe, "torch==2.4.1", "torchvision==0.19.1", "--index-url", "https://download.pytorch.org/whl/cu124"); err != nil {
@@ -195,33 +202,35 @@ func (m *Manager) install(ctx context.Context, hasNVENC bool) error {
 	deps := []string{
 		"paddlepaddle",
 		"paddleocr",
-		"onnxruntime",
 		"opencv-python-headless",
 		"numpy<2",
-	}
-	reqFile := filepath.Join(m.repoDir(), "requirements.txt")
-	if _, err := os.Stat(reqFile); err == nil {
-		if err := runUV("pip", "install", "--python", pyExe, "-r", reqFile); err != nil {
-			return err
-		}
 	}
 	pipArgs := append([]string{"pip", "install", "--python", pyExe}, deps...)
 	if err := runUV(pipArgs...); err != nil {
 		return err
 	}
 
+	if err := m.downloadFile(ctx, bigLamaURL, m.lamaModelPath()); err != nil {
+		return fmt.Errorf("download big-lama model: %w", err)
+	}
+
 	if err := os.WriteFile(m.runnerScriptPath(), []byte(vsrRunnerPy), 0o644); err != nil {
 		return err
 	}
 
-	verifyCmd := exec.CommandContext(ctx, pyExe, "-c", "import sys, torch, paddleocr, cv2; sys.path.insert(0, sys.argv[1]); from backend.main import SubtitleRemover; print(torch.cuda.is_available())", m.repoDir())
-	verifyCmd.Env = append(os.Environ(), "QT_QPA_PLATFORM=offscreen", "PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK=True", "PYTHONIOENCODING=utf-8", "PYTHONUTF8=1")
+	verifyCmd := exec.CommandContext(ctx, pyExe, "-c", "import torch, torchvision, paddleocr, cv2; from torchvision.models.optical_flow import raft_small, Raft_Small_Weights; torch.jit.load(r'''"+m.lamaModelPath()+"''', map_location='cpu'); print(torch.cuda.is_available())")
+	verifyCmd.Env = append(os.Environ(),
+		"TORCH_HOME="+m.torchCacheDir(),
+		"PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK=True",
+		"PYTHONIOENCODING=utf-8",
+		"PYTHONUTF8=1",
+	)
 	if out, err := verifyCmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("verify VSR python environment: %w (%s)", err, strings.TrimSpace(string(out)))
 	}
 
 	marker, _ := json.Marshal(map[string]any{
-		"version":      3,
+		"version":      4,
 		"installed_at": time.Now().UTC().Format(time.RFC3339),
 		"cuda":         hasNVENC,
 	})
@@ -352,82 +361,39 @@ func (m *Manager) ensureUV(ctx context.Context) (string, error) {
 	return "", fmt.Errorf("%s not found in uv archive", binName)
 }
 
-func (m *Manager) downloadAndPatchVSRRepo(ctx context.Context) error {
-	repoDir := m.repoDir()
-	_ = os.RemoveAll(repoDir)
-	if err := os.MkdirAll(repoDir, 0o755); err != nil {
+func (m *Manager) downloadFile(ctx context.Context, dlURL, dstPath string) error {
+	if info, err := os.Stat(dstPath); err == nil && !info.IsDir() && info.Size() > 0 {
+		return nil
+	}
+	if err := os.MkdirAll(filepath.Dir(dstPath), 0o755); err != nil {
 		return err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, vsrRepoZipURL, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, dlURL, nil)
 	if err != nil {
 		return err
 	}
-	resp, err := (&http.Client{Timeout: 5 * time.Minute}).Do(req)
+	resp, err := (&http.Client{Timeout: 15 * time.Minute}).Do(req)
 	if err != nil {
 		return err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("HTTP %d downloading VSR repo", resp.StatusCode)
+		return fmt.Errorf("HTTP %d downloading %s", resp.StatusCode, dlURL)
 	}
-	tmpZip, err := os.CreateTemp("", "squisharr-vsr-repo-*.zip")
+	tmpPath := dstPath + ".tmp"
+	out, err := os.OpenFile(tmpPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
 	if err != nil {
 		return err
 	}
-	tmpPath := tmpZip.Name()
-	defer os.Remove(tmpPath)
-	if _, err := io.Copy(tmpZip, resp.Body); err != nil {
-		tmpZip.Close()
-		return err
+	_, cerr := io.Copy(out, resp.Body)
+	if closeErr := out.Close(); closeErr != nil && cerr == nil {
+		cerr = closeErr
 	}
-	tmpZip.Close()
-
-	zr, err := zip.OpenReader(tmpPath)
-	if err != nil {
-		return err
+	if cerr != nil {
+		_ = os.Remove(tmpPath)
+		return cerr
 	}
-	defer zr.Close()
-
-	for _, f := range zr.File {
-		parts := strings.SplitN(filepath.ToSlash(f.Name), "/", 2)
-		if len(parts) < 2 || parts[1] == "" {
-			continue
-		}
-		rel := filepath.FromSlash(parts[1])
-		dst := filepath.Join(repoDir, rel)
-		if !strings.HasPrefix(filepath.Clean(dst), filepath.Clean(repoDir)) {
-			continue
-		}
-		if f.FileInfo().IsDir() {
-			_ = os.MkdirAll(dst, 0o755)
-			continue
-		}
-		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
-			return err
-		}
-		rc, err := f.Open()
-		if err != nil {
-			return err
-		}
-		out, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
-		if err != nil {
-			rc.Close()
-			return err
-		}
-		_, cerr := io.Copy(out, rc)
-		rc.Close()
-		out.Close()
-		if cerr != nil {
-			return cerr
-		}
-	}
-
-	sttnPatchTarget := filepath.Join(repoDir, "backend", "inpaint", "sttn_auto_inpaint.py")
-	if data, err := os.ReadFile(sttnPatchTarget); err == nil {
-		patched := strings.ReplaceAll(string(data), "frame_info['len']", `frame_info["len"]`)
-		_ = os.WriteFile(sttnPatchTarget, []byte(patched), 0o644)
-	}
-	return nil
+	return os.Rename(tmpPath, dstPath)
 }
 
 func (m *Manager) RunJob(
@@ -436,13 +402,16 @@ func (m *Manager) RunJob(
 	onLog func(string),
 	onProgress func(stage string, pct float64),
 ) (float64, error) {
+	// Keep runner script in sync with the current binary version.
+	_ = os.WriteFile(m.runnerScriptPath(), []byte(vsrRunnerPy), 0o644)
+
 	pyExe := m.venvPythonPath()
 	cmd := exec.CommandContext(ctx, pyExe, m.runnerScriptPath(), inputPath, outputPath, ffmpegPath)
 	cmd.Env = append(os.Environ(),
-		"VSR_DIR="+m.repoDir(),
+		"LAMA_MODEL_PATH="+m.lamaModelPath(),
+		"TORCH_HOME="+m.torchCacheDir(),
 		"PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK=True",
 		"FLAGS_use_mkldnn=0",
-		"QT_QPA_PLATFORM=offscreen",
 		"PYTHONUNBUFFERED=1",
 		"PYTHONIOENCODING=utf-8",
 		"PYTHONUTF8=1",
@@ -494,31 +463,45 @@ func (m *Manager) RunJob(
 }
 
 const vsrRunnerPy = `import os
-import re
 import subprocess
 import sys
-import tempfile
 import threading
-from pathlib import Path
+import urllib.request
 
 import cv2
+import numpy as np
 import torch
+import torch.nn.functional as F
 
-VSR_DIR = os.environ.get("VSR_DIR", "")
-if VSR_DIR and os.path.isdir(VSR_DIR) and VSR_DIR not in sys.path:
-    sys.path.insert(0, VSR_DIR)
+BIG_LAMA_URL = "https://github.com/enesmsahin/simple-lama-inpainting/releases/download/v0.1.0/big-lama.pt"
 
 
-def detect_subtitles(video_path: str, sample_count: int = 20, min_hits: int = 2):
+def _init_ocr():
     import paddleocr
 
     if hasattr(paddleocr, "TextDetection"):
-        mode, det = "v3", paddleocr.TextDetection(enable_mkldnn=False)
-    else:
-        mode, det = "v2", paddleocr.PaddleOCR(
-            use_angle_cls=False, det=True, rec=False, show_log=False, use_gpu=False
-        )
+        return "v3", paddleocr.TextDetection(enable_mkldnn=False)
+    return "v2", paddleocr.PaddleOCR(
+        use_angle_cls=False, det=True, rec=False, show_log=False, use_gpu=False
+    )
 
+
+def _ocr_polys(mode, det, img_bgr):
+    polys_found = []
+    if mode == "v3":
+        for item in det.predict(img_bgr) or []:
+            polys = item.get("dt_polys") if hasattr(item, "get") else getattr(item, "dt_polys", None)
+            if polys is not None and len(polys) > 0:
+                polys_found.extend(polys)
+    else:
+        res = det.ocr(img_bgr, rec=False, cls=False)
+        boxes = res[0] if res and isinstance(res[0], list) else []
+        polys_found.extend(boxes)
+    return polys_found
+
+
+def detect_subtitles(video_path: str, sample_count: int = 20, min_hits: int = 2):
+    mode, det = _init_ocr()
     cap = cv2.VideoCapture(video_path)
     if not cap.isOpened():
         raise RuntimeError(f"failed to open video: {video_path}")
@@ -549,18 +532,8 @@ def detect_subtitles(video_path: str, sample_count: int = 20, min_hits: int = 2)
             sampled += 1
             h, w = frame.shape[:2]
             frame_h, frame_w = h, w
-            polys_found = []
-            if mode == "v3":
-                for item in det.predict(frame) or []:
-                    polys = item.get("dt_polys") if hasattr(item, "get") else getattr(item, "dt_polys", None)
-                    if polys is not None and len(polys) > 0:
-                        polys_found.extend(polys)
-            else:
-                res = det.ocr(frame, rec=False, cls=False)
-                boxes = res[0] if res and isinstance(res[0], list) else []
-                polys_found.extend(boxes)
-            has_text = len(polys_found) > 0
-            if has_text:
+            polys_found = _ocr_polys(mode, det, frame)
+            if len(polys_found) > 0:
                 hits += 1
                 seen_zones = set()
                 for poly in polys_found:
@@ -600,6 +573,235 @@ def detect_subtitles(video_path: str, sample_count: int = 20, min_hits: int = 2)
         cap.release()
 
 
+def scan_subtitle_boxes(video_path: str, sub_areas):
+    mode, det = _init_ocr()
+    cap = cv2.VideoCapture(video_path)
+    if not cap.isOpened():
+        raise RuntimeError(f"failed to open video: {video_path}")
+    try:
+        total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
+        fps = float(cap.get(cv2.CAP_PROP_FPS) or 24.0)
+        w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH) or 0)
+        h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT) or 0)
+        stride = max(1, min(4, int(round(fps / 8.0))))
+        sampled_boxes = {}
+
+        idx = 0
+        last_pct = -1
+        while True:
+            ok, frame = cap.read()
+            if not ok or frame is None:
+                break
+            if idx % stride == 0:
+                boxes = []
+                areas = sub_areas if sub_areas else [(0, h, 0, w)]
+                for (y0, y1, x0, x1) in areas:
+                    crop = frame[y0:y1, x0:x1]
+                    if crop.size == 0:
+                        continue
+                    for poly in _ocr_polys(mode, det, crop):
+                        xs = [int(pt[0]) + x0 for pt in poly]
+                        ys = [int(pt[1]) + y0 for pt in poly]
+                        bx0, bx1 = max(0, min(xs)), min(w, max(xs))
+                        by0, by1 = max(0, min(ys)), min(h, max(ys))
+                        if (bx1 - bx0) >= 12 and (by1 - by0) >= 10:
+                            boxes.append((bx0, by0, bx1, by1))
+                sampled_boxes[idx] = boxes
+                if total > 0:
+                    pct = int((idx / total) * 100)
+                    if pct != last_pct and pct % 2 == 0:
+                        last_pct = pct
+                        print(f"[vsr-prog] {min(99.0, float(pct)):.2f}", flush=True)
+            idx += 1
+
+        actual_total = idx
+        # Temporally interpolate across stride gaps and stabilize adjacent boxes.
+        per_frame_boxes = [None] * actual_total
+        sample_indices = sorted(sampled_boxes.keys())
+        for f in range(actual_total):
+            prev_s = (f // stride) * stride
+            next_s = min(prev_s + stride, sample_indices[-1]) if sample_indices else prev_s
+            b_prev = sampled_boxes.get(prev_s) or []
+            b_next = sampled_boxes.get(next_s) or []
+            if f == prev_s:
+                merged = list(b_prev)
+            elif b_prev and b_next:
+                merged = list(b_prev) + list(b_next)
+            elif b_prev and (f - prev_s) <= max(1, stride // 2):
+                merged = list(b_prev)
+            elif b_next and (next_s - f) <= max(1, stride // 2):
+                merged = list(b_next)
+            else:
+                merged = []
+
+            if merged:
+                # Stabilize against 2-3px OCR jitter by unioning overlapping boxes from +/- stride.
+                for neighbor_s in (prev_s - stride, prev_s + stride, next_s + stride):
+                    for nb in sampled_boxes.get(neighbor_s) or []:
+                        for mb in list(merged):
+                            if not (nb[2] < mb[0] or nb[0] > mb[2] or nb[3] < mb[1] or nb[1] > mb[3]):
+                                merged.append(nb)
+                                break
+                per_frame_boxes[f] = merged
+
+        print("[vsr-prog] 100.00", flush=True)
+        masked_count = sum(1 for b in per_frame_boxes if b)
+        print(f"[vsr] Scanned {actual_total} frames (stride={stride}, subtitle_frames={masked_count})", flush=True)
+        return actual_total, fps, w, h, per_frame_boxes
+    finally:
+        cap.release()
+
+
+def _warp_with_flow(img_src, flow_dst_to_src):
+    # img_src: [1, C, H, W], flow_dst_to_src: [1, 2, H, W] (dx, dy in pixels)
+    _, _, h, w = img_src.shape
+    ys, xs = torch.meshgrid(
+        torch.arange(h, device=img_src.device, dtype=img_src.dtype),
+        torch.arange(w, device=img_src.device, dtype=img_src.dtype),
+        indexing="ij",
+    )
+    grid_x = 2.0 * (xs.unsqueeze(0) + flow_dst_to_src[:, 0]) / max(1, w - 1) - 1.0
+    grid_y = 2.0 * (ys.unsqueeze(0) + flow_dst_to_src[:, 1]) / max(1, h - 1) - 1.0
+    grid = torch.stack((grid_x, grid_y), dim=-1)
+    return F.grid_sample(img_src, grid, mode="bilinear", padding_mode="border", align_corners=True)
+
+
+def _load_models(device):
+    from torchvision.models.optical_flow import Raft_Small_Weights, raft_small
+
+    raft = raft_small(weights=Raft_Small_Weights.DEFAULT).to(device).eval()
+
+    lama_path = os.environ.get("LAMA_MODEL_PATH", "")
+    if not lama_path:
+        lama_path = os.path.join(os.path.dirname(__file__), "models", "big-lama.pt")
+    if not os.path.exists(lama_path):
+        os.makedirs(os.path.dirname(lama_path), exist_ok=True)
+        print(f"[vsr] Downloading big-lama.pt to {lama_path}...", flush=True)
+        urllib.request.urlretrieve(BIG_LAMA_URL, lama_path)
+    lama = torch.jit.load(lama_path, map_location=device).eval()
+    return raft, lama
+
+
+def _snap_crop(y0, y1, x0, x1, h, w, pad_y, pad_x):
+    cy0 = max(0, y0 - pad_y)
+    cy1 = min(h, y1 + pad_y)
+    cx0 = max(0, x0 - pad_x)
+    cx1 = min(w, x1 + pad_x)
+
+    ch = ((cy1 - cy0 + 7) // 8) * 8
+    cw = ((cx1 - cx0 + 7) // 8) * 8
+    ch = min(ch, (h // 8) * 8)
+    cw = min(cw, (w // 8) * 8)
+
+    if cy0 + ch > h:
+        cy0 = max(0, h - ch)
+    cy1 = cy0 + ch
+    if cx0 + cw > w:
+        cx0 = max(0, w - cw)
+    cx1 = cx0 + cw
+    return cy0, cy1, cx0, cx1
+
+
+def _inpaint_chunk(frames_bgr, boxes_chunk, h, w, raft, lama, device):
+    if not any(boxes_chunk):
+        return frames_bgr
+
+    pad_px = max(6, int(h * 0.008))
+    masks_full = []
+    ux0, uy0, ux1, uy1 = w, h, 0, 0
+    for boxes in boxes_chunk:
+        if not boxes:
+            masks_full.append(None)
+            continue
+        m = np.zeros((h, w), dtype=np.uint8)
+        for (bx0, by0, bx1, by1) in boxes:
+            px0 = max(0, bx0 - pad_px)
+            py0 = max(0, by0 - pad_px)
+            px1 = min(w, bx1 + pad_px)
+            py1 = min(h, by1 + pad_px)
+            cv2.rectangle(m, (px0, py0), (px1, py1), 255, -1)
+            ux0 = min(ux0, px0)
+            uy0 = min(uy0, py0)
+            ux1 = max(ux1, px1)
+            uy1 = max(uy1, py1)
+        masks_full.append(m)
+
+    if ux1 <= ux0 or uy1 <= uy0:
+        return frames_bgr
+
+    pad_y = max(64, int((uy1 - uy0) * 0.6))
+    pad_x = max(64, int(w * 0.05))
+    cy0, cy1, cx0, cx1 = _snap_crop(uy0, uy1, ux0, ux1, h, w, pad_y, pad_x)
+    ch, cw = cy1 - cy0, cx1 - cx0
+    if ch < 16 or cw < 16:
+        return frames_bgr
+
+    # Prepare RGB [0, 1] tensors for the crop.
+    t_len = len(frames_bgr)
+    crop_imgs = []
+    crop_masks = []
+    for i in range(t_len):
+        rgb = cv2.cvtColor(frames_bgr[i][cy0:cy1, cx0:cx1], cv2.COLOR_BGR2RGB)
+        t_img = torch.from_numpy(rgb).permute(2, 0, 1).float().div_(255.0).unsqueeze(0).to(device)
+        crop_imgs.append(t_img)
+        if masks_full[i] is not None:
+            mc = (masks_full[i][cy0:cy1, cx0:cx1] > 0).astype(np.float32)
+            t_m = torch.from_numpy(mc).unsqueeze(0).unsqueeze(0).to(device)
+        else:
+            t_m = torch.zeros((1, 1, ch, cw), dtype=torch.float32, device=device)
+        crop_masks.append(t_m)
+
+    with torch.no_grad():
+        for i in range(t_len):
+            if masks_full[i] is None:
+                continue
+
+            cur_img = crop_imgs[i].clone()
+            rem_mask = crop_masks[i].clone()
+
+            # Stage A: RAFT optical-flow pixel propagation from neighboring frames.
+            if device.type == "cuda" or t_len >= 3:
+                cur_raft = cur_img * 2.0 - 1.0
+                for delta in (-1, 1, -3, 3):
+                    if rem_mask.sum() < 1.0:
+                        break
+                    j = i + delta
+                    if j < 0 or j >= t_len:
+                        continue
+                    ref_img = crop_imgs[j]
+                    ref_valid = 1.0 - crop_masks[j]
+                    if ref_valid.sum() < 16.0:
+                        continue
+                    ref_raft = ref_img * 2.0 - 1.0
+                    flow_f = raft(cur_raft, ref_raft)[-1]
+                    flow_b = raft(ref_raft, cur_raft)[-1]
+                    warped_flow_b = _warp_with_flow(flow_b, flow_f)
+                    fb_err = torch.linalg.norm(flow_f + warped_flow_b, dim=1, keepdim=True)
+                    warped_ref = _warp_with_flow(ref_img, flow_f)
+                    warped_valid = _warp_with_flow(ref_valid, flow_f)
+                    accept = (rem_mask > 0.5) & (warped_valid > 0.95) & (fb_err < 2.0)
+                    if accept.any():
+                        cur_img = torch.where(accept.expand_as(cur_img), warped_ref, cur_img)
+                        rem_mask = torch.where(accept, torch.zeros_like(rem_mask), rem_mask)
+
+            # Stage B: LaMa high-res inpainting for any pixels still occluded.
+            if rem_mask.sum() >= 1.0:
+                lama_out = lama(cur_img, rem_mask)
+                cur_img = torch.where((rem_mask > 0.5).expand_as(cur_img), lama_out, cur_img)
+
+            # Soft-feathered composite back into the original full frame.
+            filled_rgb = (cur_img[0].permute(1, 2, 0).clamp(0.0, 1.0).cpu().numpy() * 255.0).astype(np.uint8)
+            filled_bgr = cv2.cvtColor(filled_rgb, cv2.COLOR_RGB2BGR)
+            alpha_crop = (masks_full[i][cy0:cy1, cx0:cx1] > 0).astype(np.float32)
+            alpha_crop = cv2.GaussianBlur(alpha_crop, (5, 5), 0)[..., None]
+
+            orig_crop = frames_bgr[i][cy0:cy1, cx0:cx1].astype(np.float32)
+            comp = orig_crop * (1.0 - alpha_crop) + filled_bgr.astype(np.float32) * alpha_crop
+            frames_bgr[i][cy0:cy1, cx0:cx1] = np.clip(comp, 0, 255).astype(np.uint8)
+
+    return frames_bgr
+
+
 def main():
     if len(sys.argv) < 4:
         print("usage: vsr_runner.py <input> <output> <ffmpeg>", flush=True)
@@ -616,70 +818,103 @@ def main():
     if sub_areas:
         print(f"[vsr] detected subtitle area(s): {sub_areas}", flush=True)
 
-    print(f"[vsr-stage] Inpainting subtitles (STTN)", flush=True)
-    print(f"[vsr-prog] 0.00", flush=True)
+    print("[vsr-stage] Scanning subtitle masks (PaddleOCR)", flush=True)
+    print("[vsr-prog] 0.00", flush=True)
+    total_frames, fps, w, h, per_frame_boxes = scan_subtitle_boxes(input_path, sub_areas)
 
-    from backend.main import SubtitleRemover
-    import backend.config as cfg
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    print(f"[vsr-stage] Inpainting subtitles (RAFT + LaMa on {device.type})", flush=True)
+    print("[vsr-prog] 0.00", flush=True)
+    raft, lama = _load_models(device)
 
-    sttn_det = getattr(cfg.InpaintMode, "STTN_DET", getattr(cfg.InpaintMode, "STTN_AUTO", list(cfg.InpaintMode)[0]))
-    if hasattr(cfg, "config") and hasattr(cfg.config, "inpaintMode"):
-        cfg.config.inpaintMode.value = sttn_det
-    cfg.MODE = sttn_det
+    ff_cmd = [
+        ffmpeg_bin,
+        "-y",
+        "-hide_banner",
+        "-f",
+        "rawvideo",
+        "-vcodec",
+        "rawvideo",
+        "-pix_fmt",
+        "bgr24",
+        "-s",
+        f"{w}x{h}",
+        "-r",
+        f"{fps:.6f}",
+        "-i",
+        "-",
+        "-i",
+        input_path,
+        "-map",
+        "0:v:0",
+        "-map",
+        "1:a?",
+        "-map",
+        "1:s?",
+        "-map_chapters",
+        "1",
+        "-c:v",
+        "libx264",
+        "-crf",
+        "15",
+        "-preset",
+        "fast",
+        "-pix_fmt",
+        "yuv420p",
+        "-c:a",
+        "copy",
+        "-c:s",
+        "copy",
+        output_path,
+    ]
+    ff_proc = subprocess.Popen(ff_cmd, stdin=subprocess.PIPE, stderr=subprocess.PIPE)
+    stderr_lines = []
 
-    with tempfile.TemporaryDirectory(prefix="vsr_work_") as tmp:
-        raw_out = str(Path(tmp) / "inpainted.mp4")
-        sr = SubtitleRemover(input_path, gui_mode=False)
-        if sub_areas:
-            sr.sub_areas = sub_areas
-        sr.video_out_path = raw_out
-        stop_ev = threading.Event()
+    def _drain_stderr():
+        for raw in iter(ff_proc.stderr.readline, b""):
+            stderr_lines.append(raw.decode("utf-8", errors="replace"))
 
-        def _watch():
-            while not stop_ev.wait(1.0):
-                p = getattr(sr, "progress_total", None)
-                if p is not None:
-                    print(f"[vsr-prog] {float(p):.2f}", flush=True)
+    t_err = threading.Thread(target=_drain_stderr, daemon=True)
+    t_err.start()
 
-        t = threading.Thread(target=_watch, daemon=True)
-        t.start()
-        sr.run()
-        stop_ev.set()
+    cap = cv2.VideoCapture(input_path)
+    if not cap.isOpened():
+        raise RuntimeError(f"failed to reopen video: {input_path}")
 
-        if not os.path.exists(raw_out):
-            raise RuntimeError("STTN completed without producing video output")
+    chunk_size = 32 if h > 1080 else 64
+    processed = 0
+    try:
+        while processed < total_frames:
+            chunk_frames = []
+            chunk_boxes = []
+            for _ in range(chunk_size):
+                ok, frame = cap.read()
+                if not ok or frame is None:
+                    break
+                idx = processed + len(chunk_frames)
+                chunk_frames.append(frame)
+                chunk_boxes.append(per_frame_boxes[idx] if idx < len(per_frame_boxes) else None)
+            if not chunk_frames:
+                break
 
-        print("[vsr-stage] Muxing cleaned video", flush=True)
-        print("[vsr-prog] 99.00", flush=True)
-        mux_cmd = [
-            ffmpeg_bin,
-            "-y",
-            "-hide_banner",
-            "-i",
-            raw_out,
-            "-i",
-            input_path,
-            "-map",
-            "0:v:0",
-            "-map",
-            "1:a?",
-            "-map",
-            "1:s?",
-            "-map_chapters",
-            "1",
-            "-c:v",
-            "copy",
-            "-c:a",
-            "copy",
-            "-c:s",
-            "copy",
-            output_path,
-        ]
-        mux = subprocess.run(mux_cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
-        if mux.returncode != 0 or not os.path.exists(output_path):
-            stderr_tail = (mux.stderr or "")[-1000:]
-            raise RuntimeError(f"ffmpeg mux failed ({mux.returncode}): {stderr_tail}")
-        print("[vsr-prog] 100.00", flush=True)
+            cleaned = _inpaint_chunk(chunk_frames, chunk_boxes, h, w, raft, lama, device)
+            for frm in cleaned:
+                ff_proc.stdin.write(frm.tobytes())
+
+            processed += len(cleaned)
+            pct = (processed / max(1, total_frames)) * 100.0
+            print(f"[vsr-prog] {min(99.5, pct):.2f}", flush=True)
+    finally:
+        cap.release()
+        if ff_proc.stdin:
+            ff_proc.stdin.close()
+
+    rc = ff_proc.wait()
+    t_err.join(timeout=5.0)
+    if rc != 0 or not os.path.exists(output_path):
+        tail = "".join(stderr_lines)[-1000:]
+        raise RuntimeError(f"ffmpeg encode/mux failed ({rc}): {tail}")
+    print("[vsr-prog] 100.00", flush=True)
 
 
 if __name__ == "__main__":
