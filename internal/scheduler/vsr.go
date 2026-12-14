@@ -37,6 +37,14 @@ func (s *Scheduler) LocalVSRStatus() (status, errMsg string, enabled bool) {
 	return st, errS, enabled
 }
 
+// LocalVSRProgress returns the server's current VSR installation stage and percentage.
+func (s *Scheduler) LocalVSRProgress() (stage string, pct float64) {
+	if s.localVSR == nil {
+		return "", 0
+	}
+	return s.localVSR.GetProgress()
+}
+
 // HasLocalVSRInstalled reports whether the server's built-in VSR runtime is installed and ready.
 func (s *Scheduler) HasLocalVSRInstalled() bool {
 	return s.localVSR != nil && s.localVSR.IsInstalled()

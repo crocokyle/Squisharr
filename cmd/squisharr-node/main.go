@@ -157,6 +157,7 @@ func runNodeLoop(ctx context.Context, nodeLogBuf *logs.RingBuffer, hostname, ser
 
 	register := func() (nodegrpc.RegisterResponse, error) {
 		vsrStatus, vsrErr := vsrMgr.GetState()
+		vsrStage, vsrProg := vsrMgr.GetProgress()
 		var resp nodegrpc.RegisterResponse
 		rerr := conn.Invoke(ctx, "/"+nodegrpc.ServiceName+"/RegisterNode", &nodegrpc.RegisterRequest{
 			NodeID:           nodeID,
@@ -171,6 +172,8 @@ func runNodeLoop(ctx context.Context, nodeLogBuf *logs.RingBuffer, hostname, ser
 			CacheDir:         cacheDir,
 			VSRStatus:        vsrStatus,
 			VSRError:         vsrErr,
+			VSRStage:         vsrStage,
+			VSRProgress:      vsrProg,
 		}, &resp)
 		return resp, rerr
 	}
@@ -275,6 +278,7 @@ func runNodeLoop(ctx context.Context, nodeLogBuf *logs.RingBuffer, hostname, ser
 				cpuPct, ioWaitPct := cpuSampler.SampleBreakdown()
 				gpu := metrics.SampleGPU()
 				vsrStatus, vsrErr := vsrMgr.GetState()
+				vsrStage, vsrProg := vsrMgr.GetProgress()
 				var hbResp nodegrpc.HeartbeatResponse
 				hbCtx, hbCancel := context.WithTimeout(ctx, 10*time.Second)
 				hbErr := conn.Invoke(hbCtx, "/"+nodegrpc.ServiceName+"/Heartbeat", &nodegrpc.HeartbeatRequest{
@@ -290,6 +294,8 @@ func runNodeLoop(ctx context.Context, nodeLogBuf *logs.RingBuffer, hostname, ser
 					IOWaitPercent:  ioWaitPct,
 					VSRStatus:      vsrStatus,
 					VSRError:       vsrErr,
+					VSRStage:       vsrStage,
+					VSRProgress:    vsrProg,
 				}, &hbResp)
 				hbCancel()
 				if err := hbErr; err != nil {

@@ -28,10 +28,12 @@ const (
 )
 
 type Manager struct {
-	mu      sync.Mutex
-	baseDir string
-	status  string // "not_installed", "installing", "installed", "uninstalling", "error"
-	errMsg  string
+	mu       sync.Mutex
+	baseDir  string
+	status   string // "not_installed", "installing", "installed", "uninstalling", "error"
+	errMsg   string
+	stage    string
+	progress float64
 }
 
 func NewManager(installDir string) *Manager {
@@ -101,6 +103,20 @@ func (m *Manager) GetState() (status, errMsg string) {
 	return m.status, m.errMsg
 }
 
+func (m *Manager) GetProgress() (stage string, pct float64) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.stage, m.progress
+}
+
+func (m *Manager) setProgress(stage string, pct float64) {
+	m.mu.Lock()
+	m.stage = stage
+	m.progress = pct
+	m.mu.Unlock()
+	log.Printf("VSR install: %s (%.0f%%)", stage, pct)
+}
+
 func (m *Manager) IsInstalled() bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -151,10 +167,12 @@ func (m *Manager) SyncDesired(ctx context.Context, desired bool, hasNVENC bool) 
 
 func (m *Manager) install(ctx context.Context, hasNVENC bool) error {
 	log.Printf("Installing VSR runtime into %s (cuda=%v)...", m.baseDir, hasNVENC)
+	m.setProgress("Preparing VSR directory", 2)
 	if err := os.MkdirAll(m.baseDir, 0o755); err != nil {
 		return err
 	}
 
+	m.setProgress("Downloading uv package manager", 5)
 	uvPath, err := m.ensureUV(ctx)
 	if err != nil {
 		return fmt.Errorf("install uv: %w", err)
@@ -180,9 +198,11 @@ func (m *Manager) install(ctx context.Context, hasNVENC bool) error {
 		return nil
 	}
 
+	m.setProgress("Installing Python 3.11", 15)
 	if err := runUV("python", "install", "3.11"); err != nil {
 		return err
 	}
+	m.setProgress("Creating Python virtual environment", 25)
 	venvDir := filepath.Join(m.baseDir, "venv")
 	if err := runUV("venv", venvDir, "--python", "3.11", "--clear"); err != nil {
 		return err
@@ -190,15 +210,18 @@ func (m *Manager) install(ctx context.Context, hasNVENC bool) error {
 
 	pyExe := m.venvPythonPath()
 	if hasNVENC {
+		m.setProgress("Installing PyTorch & TorchVision (CUDA 12.4)", 35)
 		if err := runUV("pip", "install", "--python", pyExe, "torch==2.4.1", "torchvision==0.19.1", "--index-url", "https://download.pytorch.org/whl/cu124"); err != nil {
 			return err
 		}
 	} else {
+		m.setProgress("Installing PyTorch & TorchVision (CPU)", 35)
 		if err := runUV("pip", "install", "--python", pyExe, "torch==2.4.1", "torchvision==0.19.1", "--index-url", "https://download.pytorch.org/whl/cpu"); err != nil {
 			return err
 		}
 	}
 
+	m.setProgress("Installing PaddleOCR & OpenCV", 60)
 	deps := []string{
 		"paddlepaddle",
 		"paddleocr",
@@ -210,7 +233,13 @@ func (m *Manager) install(ctx context.Context, hasNVENC bool) error {
 		return err
 	}
 
-	if err := m.downloadFile(ctx, bigLamaURL, m.lamaModelPath()); err != nil {
+	m.setProgress("Downloading LaMa inpainting model", 80)
+	if err := m.downloadFile(ctx, bigLamaURL, m.lamaModelPath(), func(done, total int64) {
+		if total > 0 {
+			pct := 80.0 + (float64(done)/float64(total))*13.0
+			m.setProgress(fmt.Sprintf("Downloading LaMa model (%d / %d MB)", done/(1024*1024), total/(1024*1024)), pct)
+		}
+	}); err != nil {
 		return fmt.Errorf("download big-lama model: %w", err)
 	}
 
@@ -218,6 +247,7 @@ func (m *Manager) install(ctx context.Context, hasNVENC bool) error {
 		return err
 	}
 
+	m.setProgress("Verifying VSR Python runtime", 95)
 	verifyCmd := exec.CommandContext(ctx, pyExe, "-c", "import torch, torchvision, paddleocr, cv2; from torchvision.models.optical_flow import raft_small, Raft_Small_Weights; torch.jit.load(r'''"+m.lamaModelPath()+"''', map_location='cpu'); print(torch.cuda.is_available())")
 	verifyCmd.Env = append(os.Environ(),
 		"TORCH_HOME="+m.torchCacheDir(),
@@ -241,6 +271,8 @@ func (m *Manager) install(ctx context.Context, hasNVENC bool) error {
 	m.mu.Lock()
 	m.status = "installed"
 	m.errMsg = ""
+	m.stage = "Installed"
+	m.progress = 100
 	m.mu.Unlock()
 	log.Printf("VSR runtime installed successfully in %s", m.baseDir)
 	return nil
@@ -361,7 +393,7 @@ func (m *Manager) ensureUV(ctx context.Context) (string, error) {
 	return "", fmt.Errorf("%s not found in uv archive", binName)
 }
 
-func (m *Manager) downloadFile(ctx context.Context, dlURL, dstPath string) error {
+func (m *Manager) downloadFile(ctx context.Context, dlURL, dstPath string, onProgress func(done, total int64)) error {
 	if info, err := os.Stat(dstPath); err == nil && !info.IsDir() && info.Size() > 0 {
 		return nil
 	}
@@ -385,7 +417,36 @@ func (m *Manager) downloadFile(ctx context.Context, dlURL, dstPath string) error
 	if err != nil {
 		return err
 	}
-	_, cerr := io.Copy(out, resp.Body)
+	var cerr error
+	if onProgress != nil && resp.ContentLength > 0 {
+		buf := make([]byte, 256*1024)
+		var written int64
+		lastReport := time.Now()
+		for {
+			n, rerr := resp.Body.Read(buf)
+			if n > 0 {
+				if _, werr := out.Write(buf[:n]); werr != nil {
+					cerr = werr
+					break
+				}
+				written += int64(n)
+				if time.Since(lastReport) >= 500*time.Millisecond {
+					onProgress(written, resp.ContentLength)
+					lastReport = time.Now()
+				}
+			}
+			if rerr == io.EOF {
+				onProgress(written, resp.ContentLength)
+				break
+			}
+			if rerr != nil {
+				cerr = rerr
+				break
+			}
+		}
+	} else {
+		_, cerr = io.Copy(out, resp.Body)
+	}
 	if closeErr := out.Close(); closeErr != nil && cerr == nil {
 		cerr = closeErr
 	}

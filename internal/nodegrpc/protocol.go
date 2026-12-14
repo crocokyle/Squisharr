@@ -42,6 +42,8 @@ type RegisterRequest struct {
 	CacheFreeBytes   int64    `json:"cache_free_bytes"`
 	VSRStatus        string   `json:"vsr_status,omitempty"`
 	VSRError         string   `json:"vsr_error,omitempty"`
+	VSRStage         string   `json:"vsr_stage,omitempty"`
+	VSRProgress      float64  `json:"vsr_progress,omitempty"`
 }
 
 // RegisterResponse acknowledges node registration.
@@ -73,6 +75,8 @@ type HeartbeatRequest struct {
 	IOWaitPercent  float64  `json:"iowait_percent"`
 	VSRStatus      string   `json:"vsr_status,omitempty"`
 	VSRError       string   `json:"vsr_error,omitempty"`
+	VSRStage       string   `json:"vsr_stage,omitempty"`
+	VSRProgress    float64  `json:"vsr_progress,omitempty"`
 }
 
 // HeartbeatResponse is returned by the central server.

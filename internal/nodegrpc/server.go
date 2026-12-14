@@ -48,6 +48,8 @@ type RemoteNode struct {
 	VSREnabled            bool        `json:"vsr_enabled"`
 	VSRStatus             string      `json:"vsr_status,omitempty"`
 	VSRError              string      `json:"vsr_error,omitempty"`
+	VSRStage              string      `json:"vsr_stage,omitempty"`
+	VSRProgress           float64     `json:"vsr_progress,omitempty"`
 	RunMode               string      `json:"run_mode"`
 	AllowCPUForGPU        bool         `json:"allow_cpu_for_gpu"`
 	AllowGPUForCPU        bool         `json:"allow_gpu_for_cpu"`
@@ -769,6 +771,8 @@ func (h *Hub) RegisterNode(_ context.Context, req *RegisterRequest) (*RegisterRe
 		VSREnabled:            vsrEnabled,
 		VSRStatus:             req.VSRStatus,
 		VSRError:              req.VSRError,
+		VSRStage:              req.VSRStage,
+		VSRProgress:           req.VSRProgress,
 		RunMode:               runMode,
 		AllowCPUForGPU:        allowCPUForGPU,
 		AllowGPUForCPU:        allowGPUForCPU,
@@ -1021,6 +1025,8 @@ func (h *Hub) Heartbeat(_ context.Context, req *HeartbeatRequest) (*HeartbeatRes
 		if req.VSRStatus != "" {
 			n.VSRStatus = req.VSRStatus
 			n.VSRError = req.VSRError
+			n.VSRStage = req.VSRStage
+			n.VSRProgress = req.VSRProgress
 		}
 		cacheDir = n.CacheDir
 		wCopy = n.Workers

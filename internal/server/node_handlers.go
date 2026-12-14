@@ -58,6 +58,7 @@ func (s *Server) handleListNodes(w http.ResponseWriter, r *http.Request) {
 	localSchedDec := s.sched.GetNodeScheduleDecision("local", localBase, now)
 	effLocal := s.sched.GetEffectiveNodeWorkers("local", localSchedDec.Caps, localAuto, hasNVENC)
 	localVSRStatus, localVSRErr, localVSREnabled := s.sched.LocalVSRStatus()
+	localVSRStage, localVSRProg := s.sched.LocalVSRProgress()
 	localNode := nodegrpc.RemoteNode{
 		NodeID:               "local",
 		Hostname:             s.localNodeDisplayName(),
@@ -85,6 +86,8 @@ func (s *Server) handleListNodes(w http.ResponseWriter, r *http.Request) {
 		VSREnabled:   localVSREnabled,
 		VSRStatus:    localVSRStatus,
 		VSRError:     localVSRErr,
+		VSRStage:     localVSRStage,
+		VSRProgress:  localVSRProg,
 		CacheInput:   s.sched.GetCacheInput(),
 		Online:       true,
 		Paused:       s.sched.IsPaused(),

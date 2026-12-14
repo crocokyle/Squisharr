@@ -43,6 +43,29 @@ export function NodeSettingsModal({
 
   useEffect(() => {
     if (!node) return;
+    if (node.vsr_status !== 'installing' && node.vsr_status !== 'uninstalling') return;
+    let cancelled = false;
+    const poll = async () => {
+      try {
+        const list = await api.listNodes();
+        if (cancelled) return;
+        const fresh = list.find((n) => n.node_id === node.node_id);
+        if (fresh) {
+          onSaved(fresh);
+        }
+      } catch {
+        // ignore transient poll errors
+      }
+    };
+    const timer = window.setInterval(poll, 1500);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [node?.node_id, node?.vsr_status]);
+
+  useEffect(() => {
+    if (!node) return;
     setNameDraft(node.hostname || node.node_id);
     setCacheDraft(node.cache_dir || '');
     setCacheInputDraft(Boolean(node.cache_input));
@@ -429,8 +452,22 @@ export function NodeSettingsModal({
                     </span>
                   </div>
                   <div className="text-[11px] text-neutral-500">
-                    Install Python + PyTorch + PaddleOCR/STTN (~3-5 GB) so this node can run burned-in subtitle removal jobs
+                    Install Python + PyTorch + PaddleOCR + RAFT + LaMa so this node can run burned-in subtitle removal jobs
                   </div>
+                  {node.vsr_status === 'installing' && (
+                    <div className="mt-2 space-y-1">
+                      <div className="flex items-center justify-between gap-2 text-[11px] text-sky-300">
+                        <span className="truncate">{node.vsr_stage || 'Installing VSR runtime...'}</span>
+                        <span className="shrink-0 tabular-nums">{Math.round(node.vsr_progress ?? 0)}%</span>
+                      </div>
+                      <div className="h-1.5 w-full overflow-hidden rounded-full bg-neutral-800">
+                        <div
+                          className="h-full rounded-full bg-sky-500 transition-all duration-300"
+                          style={{ width: `${Math.min(100, Math.max(4, node.vsr_progress ?? 0))}%` }}
+                        />
+                      </div>
+                    </div>
+                  )}
                   {node.vsr_status === 'error' && node.vsr_error && (
                     <div className="mt-1 truncate text-[11px] text-rose-400" title={node.vsr_error}>
                       {node.vsr_error}

@@ -464,6 +464,8 @@ export interface RemoteNode {
   vsr_enabled?: boolean;
   vsr_status?: 'not_installed' | 'installing' | 'installed' | 'uninstalling' | 'error' | string;
   vsr_error?: string;
+  vsr_stage?: string;
+  vsr_progress?: number;
   run_mode?: 'windowed' | 'tray';
   allow_cpu_for_gpu?: boolean;
   allow_gpu_for_cpu?: boolean;
