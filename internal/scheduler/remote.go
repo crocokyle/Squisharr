@@ -408,6 +408,9 @@ func (s *Scheduler) ClaimRemoteJob(ctx context.Context, req *nodegrpc.ClaimJobRe
 
 	hasNativeQueued := map[db.WorkerType]bool{}
 	for i := range queued {
+		if profile.IsSubtitleRemovalTaskJSON(queued[i].TaskDiffJSON) {
+			continue
+		}
 		resp, claimed := claimWithSlot(&queued[i], queued[i].WorkerType, false)
 		hasNativeQueued[queued[i].WorkerType] = true
 		if claimed {
@@ -417,6 +420,9 @@ func (s *Scheduler) ClaimRemoteJob(ctx context.Context, req *nodegrpc.ClaimJobRe
 
 	// Pass 2: Lookahead overflow backfill so idle remote CPU/GPU slots stay saturated.
 	for i := range queued {
+		if profile.IsSubtitleRemovalTaskJSON(queued[i].TaskDiffJSON) {
+			continue
+		}
 		schedSpec := profile.SchedulingSpec{
 			AllowCPUForGPU: req.AllowCPUForGPU && schedDec.Caps.CPU > 0 && schedDec.Caps.GPU > 0,
 			AllowGPUForCPU: req.AllowGPUForCPU && schedDec.Caps.CPU > 0 && schedDec.Caps.GPU > 0,

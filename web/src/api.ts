@@ -340,11 +340,37 @@ export const api = {
       { method: 'POST' },
     ),
   listDownloads: () => req<DownloadsResponse>('/api/downloads'),
-  getSettings: () => req<{ job_history_granularity?: string }>('/api/settings'),
-  updateSettings: (payload: { job_history_granularity?: string }) =>
-    req<{ job_history_granularity?: string }>('/api/settings', {
+  getSettings: () => req<{ job_history_granularity?: string; vsr_sidecar_url?: string }>('/api/settings'),
+  updateSettings: (payload: { job_history_granularity?: string; vsr_sidecar_url?: string }) =>
+    req<{ job_history_granularity?: string; vsr_sidecar_url?: string }>('/api/settings', {
       method: 'PUT',
       body: JSON.stringify(payload),
+    }),
+  searchLibraryFiles: (q = '', limit = 50) =>
+    req<
+      Array<{
+        id: number;
+        library_id: number;
+        library_name: string;
+        filename: string;
+        path: string;
+        size_bytes: number;
+        status: string;
+      }>
+    >(`/api/libraries/files?q=${encodeURIComponent(q)}&limit=${limit}`),
+  vsrHealth: () =>
+    req<{
+      configured: boolean;
+      reachable: boolean;
+      url?: string;
+      status?: number;
+      error?: string;
+      details?: { ok?: boolean; model?: string; detector?: string; device?: string; vsr_ready?: boolean };
+    }>('/api/tools/vsr/health'),
+  enqueueVSR: (file_id: number) =>
+    req<{ job_id: string; file_id: number; filename: string }>('/api/tools/vsr/enqueue', {
+      method: 'POST',
+      body: JSON.stringify({ file_id }),
     }),
   getLoggingSettings: () => req<LoggingSettings>('/api/settings/logging'),
   updateLoggingSettings: (payload: { max_logs_per_file: number }) =>

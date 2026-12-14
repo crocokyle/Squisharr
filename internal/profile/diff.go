@@ -13,11 +13,17 @@ import (
 type TaskType string
 
 const (
-	TaskVideoTranscode TaskType = "video_transcode"
-	TaskAudioFilter    TaskType = "audio_filter"
-	TaskSubtitleFilter TaskType = "subtitle_filter"
-	TaskContainerRemux TaskType = "container_remux"
+	TaskVideoTranscode  TaskType = "video_transcode"
+	TaskAudioFilter     TaskType = "audio_filter"
+	TaskSubtitleFilter  TaskType = "subtitle_filter"
+	TaskContainerRemux  TaskType = "container_remux"
+	TaskSubtitleRemoval TaskType = "subtitle_removal"
 )
+
+// IsSubtitleRemovalTaskJSON reports whether taskDiffJSON describes a sidecar subtitle-removal job.
+func IsSubtitleRemovalTaskJSON(raw string) bool {
+	return strings.Contains(raw, string(TaskSubtitleRemoval))
+}
 
 // Task represents a single declarative diff item required to reach the TargetProfile.
 type Task struct {

@@ -1,7 +1,7 @@
 import { EnrichedJob } from '../api';
 
 export interface TaskDiffItem {
-  type: 'video_transcode' | 'audio_filter' | 'subtitle_filter' | 'container_remux';
+  type: 'video_transcode' | 'audio_filter' | 'subtitle_filter' | 'container_remux' | 'subtitle_removal';
   source_codec?: string;
   target_codec?: string;
   target_height?: number;
@@ -183,6 +183,12 @@ export function getWorkerCriteriaBadges(job: Pick<EnrichedJob, 'task_diff_json'>
         label: 'container',
         title: `Target Container: ${(t.target_format || 'remux').toUpperCase()} (I/O stream copy)`,
         tone: 'io',
+      });
+    } else if (t.type === 'subtitle_removal') {
+      badges.push({
+        label: 'remove subs',
+        title: 'PaddleOCR subtitle detection + STTN video inpainting (sidecar)',
+        tone: 'gpu',
       });
     }
   }

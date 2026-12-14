@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/crocokyle/Squisharr/internal/db"
+	"github.com/crocokyle/Squisharr/internal/profile"
 	"github.com/crocokyle/Squisharr/internal/progress"
 	"github.com/crocokyle/Squisharr/internal/scanner"
 )
@@ -519,6 +520,9 @@ func (s *Scheduler) SelectBestQueuedJob(
 
 	for i := 0; i < limit; i++ {
 		j := queued[i]
+		if profile.IsSubtitleRemovalTaskJSON(j.TaskDiffJSON) {
+			continue
+		}
 		var slot db.WorkerType
 		switch j.WorkerType {
 		case db.WorkerGPU:

@@ -1,6 +1,10 @@
 package scheduler
 
 import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -551,5 +555,68 @@ func TestNVENCSessionCapBlocksGPUAndReportsStatus(t *testing.T) {
 	}
 	if sched.burnMeter.AtNVENCSessionCap("kyles-pc", now.Add(nvencCapTTL+time.Second)) {
 		t.Fatal("expected AtNVENCSessionCap=false after nvencCapTTL expires")
+	}
+}
+
+func TestVSRSubtitleRemovalFailsEarlyWhenNoSubsDetected(t *testing.T) {
+	store, err := db.Open(filepath.Join(t.TempDir(), "vsr.db"))
+	if err != nil {
+		t.Fatalf("db.Open: %v", err)
+	}
+	defer store.Close()
+
+	prof, err := store.CreateProfile("Default", "{}")
+	if err != nil {
+		t.Fatalf("CreateProfile: %v", err)
+	}
+	lib, err := store.CreateLibrary("Movies", []string{"/media"}, prof.ID, true, false)
+	if err != nil {
+		t.Fatalf("CreateLibrary: %v", err)
+	}
+	mf := &db.MediaFile{
+		LibraryID: lib.ID,
+		Path:      "/media/clean_movie.mkv",
+		SizeBytes: 1024,
+		Status:    db.FileStatusQueued,
+	}
+	if err := store.UpsertMediaFile(mf); err != nil {
+		t.Fatalf("UpsertMediaFile: %v", err)
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/process" {
+			http.NotFound(w, r)
+			return
+		}
+		w.WriteHeader(http.StatusUnprocessableEntity)
+		_, _ = w.Write([]byte(`{"ok":false,"subtitles_detected":false,"detected_frames":0,"sampled_frames":20,"error":"no burned-in subtitles detected"}`))
+	}))
+	defer srv.Close()
+
+	_ = store.SetAppSetting("vsr_sidecar_url", srv.URL)
+	job := &db.Job{
+		ID:                "vsr-job-1",
+		FileID:            mf.ID,
+		LibraryID:         lib.ID,
+		WorkerType:        db.WorkerGPU,
+		ProfileVersion:    1,
+		TaskDiffJSON:      `[{"type":"subtitle_removal","target_format":"sttn"}]`,
+		Status:            db.JobStatusQueued,
+		OriginalSizeBytes: mf.SizeBytes,
+		QueuedAt:          time.Now().UTC(),
+	}
+	if err := store.CreateJob(job); err != nil {
+		t.Fatalf("CreateJob: %v", err)
+	}
+
+	sched := New(store, nil, config.Config{CacheDir: t.TempDir()}, compiler.NVENCProvider{}, "nonexistent-ffmpeg", "ffprobe")
+	sched.runSubtitleRemovalJob(context.Background(), *job)
+
+	failed, err := store.ListJobsByStatus(db.JobStatusFailed, 10)
+	if err != nil || len(failed) != 1 || failed[0].ID != "vsr-job-1" {
+		t.Fatalf("expected vsr-job-1 to fail when no subs detected, got %+v (err=%v)", failed, err)
+	}
+	if failed[0].ErrorSummary != "no burned-in subtitles detected" {
+		t.Fatalf("unexpected error summary: %q", failed[0].ErrorSummary)
 	}
 }

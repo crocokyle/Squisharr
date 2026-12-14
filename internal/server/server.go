@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
@@ -161,6 +162,9 @@ func (s *Server) Handler() http.Handler {
 	api.HandleFunc("POST /api/libraries/{id}/scan", s.handleScanLibrary)
 	api.HandleFunc("GET /api/libraries/{id}/treemap", s.handleGetLibraryTreemap)
 	api.HandleFunc("GET /api/libraries/scan-status", s.handleGetScanStatus)
+	api.HandleFunc("GET /api/libraries/files", s.handleSearchLibraryFiles)
+	api.HandleFunc("GET /api/tools/vsr/health", s.handleVSRHealth)
+	api.HandleFunc("POST /api/tools/vsr/enqueue", s.handleVSREnqueue)
 	api.HandleFunc("GET /api/fs/browse", s.handleBrowseFS)
 
 	api.HandleFunc("GET /api/workers", s.handleGetWorkers)
@@ -301,6 +305,7 @@ func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 	if saved, err := s.store.GetAppSetting("job_history_granularity"); err == nil && saved != "" {
 		granularity = saved
 	}
+	vsrURL, _ := s.store.GetAppSetting("vsr_sidecar_url")
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"auth_enabled":            authEnabled,
@@ -309,15 +314,17 @@ func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 		"log_retention_max_jobs":  s.cfg.LogRetentionMaxJobs,
 		"log_retention_max_days":  s.cfg.LogRetentionMaxDays,
 		"job_history_granularity": granularity,
+		"vsr_sidecar_url":         vsrURL,
 	})
 }
 
 func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		AuthEnabled           *bool  `json:"auth_enabled"`
-		AuthUsername          string `json:"auth_username"`
-		AuthPassword          string `json:"auth_password"`
-		JobHistoryGranularity string `json:"job_history_granularity"`
+		AuthEnabled           *bool   `json:"auth_enabled"`
+		AuthUsername          string  `json:"auth_username"`
+		AuthPassword          string  `json:"auth_password"`
+		JobHistoryGranularity string  `json:"job_history_granularity"`
+		VSRSidecarURL         *string `json:"vsr_sidecar_url"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json"})
@@ -338,6 +345,9 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 	switch req.JobHistoryGranularity {
 	case "minute", "10m", "hourly", "daily", "weekly":
 		_ = s.store.SetAppSetting("job_history_granularity", req.JobHistoryGranularity)
+	}
+	if req.VSRSidecarURL != nil {
+		_ = s.store.SetAppSetting("vsr_sidecar_url", strings.TrimRight(strings.TrimSpace(*req.VSRSidecarURL), "/"))
 	}
 
 	s.handleGetSettings(w, r)

@@ -73,6 +73,7 @@ type Scheduler struct {
 	deliveryPool          *deliveryLimiter
 	remoteDeliveryPending atomic.Int32
 	serverIOWaitBits      atomic.Uint64
+	vsrActive             atomic.Bool
 	serverIOCapMu         sync.Mutex
 	serverIORemoteCap     int
 	serverIORemoteCapAt   time.Time
@@ -1199,6 +1200,7 @@ func (s *Scheduler) Start(ctx context.Context) {
 			if err != nil || len(queued) == 0 {
 				continue
 			}
+			s.dispatchSubtitleRemovalIfIdle(ctx, queued)
 			baseCaps := s.GetWorkerCounts()
 			schedDec := s.GetNodeScheduleDecision("local", baseCaps, time.Now())
 			baseCaps = schedDec.Caps
@@ -1247,6 +1249,9 @@ func (s *Scheduler) Start(ctx context.Context) {
 			}
 
 			tryDispatch := func(j db.Job, slotType db.WorkerType, forceCPU bool) bool {
+				if profile.IsSubtitleRemovalTaskJSON(j.TaskDiffJSON) {
+					return false
+				}
 				if slotType == db.WorkerGPU && s.burnMeter != nil && s.burnMeter.AtNVENCSessionCap("local", time.Now()) {
 					return false
 				}

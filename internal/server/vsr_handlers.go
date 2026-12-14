@@ -1,0 +1,141 @@
+package server
+
+import (
+	"encoding/json"
+	"net/http"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/crocokyle/Squisharr/internal/db"
+	"github.com/crocokyle/Squisharr/internal/profile"
+	"github.com/google/uuid"
+)
+
+func (s *Server) handleSearchLibraryFiles(w http.ResponseWriter, r *http.Request) {
+	q := strings.TrimSpace(r.URL.Query().Get("q"))
+	limit := 50
+	if rawLim := strings.TrimSpace(r.URL.Query().Get("limit")); rawLim != "" {
+		if n, err := strconv.Atoi(rawLim); err == nil && n > 0 && n <= 200 {
+			limit = n
+		}
+	}
+	files, err := s.store.SearchMediaFiles(q, limit)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	libs, _ := s.store.ListLibraries()
+	libNames := make(map[int64]string, len(libs))
+	for _, l := range libs {
+		libNames[l.ID] = l.Name
+	}
+
+	type fileItem struct {
+		ID          int64  `json:"id"`
+		LibraryID   int64  `json:"library_id"`
+		LibraryName string `json:"library_name"`
+		Filename    string `json:"filename"`
+		Path        string `json:"path"`
+		SizeBytes   int64  `json:"size_bytes"`
+		Status      string `json:"status"`
+	}
+	out := make([]fileItem, 0, len(files))
+	for _, f := range files {
+		out = append(out, fileItem{
+			ID:          f.ID,
+			LibraryID:   f.LibraryID,
+			LibraryName: libNames[f.LibraryID],
+			Filename:    filepath.Base(f.Path),
+			Path:        f.Path,
+			SizeBytes:   f.SizeBytes,
+			Status:      string(f.Status),
+		})
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (s *Server) handleVSRHealth(w http.ResponseWriter, r *http.Request) {
+	vsrURL, _ := s.store.GetAppSetting("vsr_sidecar_url")
+	vsrURL = strings.TrimRight(strings.TrimSpace(vsrURL), "/")
+	if vsrURL == "" {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"configured": false,
+			"reachable":  false,
+			"url":        "",
+		})
+		return
+	}
+	client := &http.Client{Timeout: 5 * time.Second}
+	resp, err := client.Get(vsrURL + "/health")
+	if err != nil {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"configured": true,
+			"reachable":  false,
+			"url":        vsrURL,
+			"error":      err.Error(),
+		})
+		return
+	}
+	defer resp.Body.Close()
+	var payload map[string]any
+	_ = json.NewDecoder(resp.Body).Decode(&payload)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"configured": true,
+		"reachable":  resp.StatusCode >= 200 && resp.StatusCode < 300,
+		"url":        vsrURL,
+		"status":     resp.StatusCode,
+		"details":    payload,
+	})
+}
+
+func (s *Server) handleVSREnqueue(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		FileID int64 `json:"file_id"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.FileID <= 0 {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "valid file_id is required"})
+		return
+	}
+	vsrURL, _ := s.store.GetAppSetting("vsr_sidecar_url")
+	if strings.TrimSpace(vsrURL) == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "configure a VSR sidecar URL before queuing subtitle removal"})
+		return
+	}
+	mf, err := s.store.GetMediaFile(req.FileID)
+	if err != nil {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "media file not found"})
+		return
+	}
+	lib, err := s.store.GetLibrary(mf.LibraryID)
+	if err != nil {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "library not found"})
+		return
+	}
+	tasksBytes, _ := json.Marshal([]profile.Task{{
+		Type:         profile.TaskSubtitleRemoval,
+		TargetFormat: "sttn",
+	}})
+	job := &db.Job{
+		ID:                uuid.NewString(),
+		FileID:            mf.ID,
+		LibraryID:         lib.ID,
+		WorkerType:        db.WorkerGPU,
+		ProfileVersion:    1,
+		TaskDiffJSON:      string(tasksBytes),
+		Status:            db.JobStatusQueued,
+		OriginalSizeBytes: mf.SizeBytes,
+		QueuedAt:          time.Now().UTC(),
+	}
+	if err := s.store.CreateJob(job); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	_ = s.store.UpdateMediaFileStatus(mf.ID, db.FileStatusQueued, "")
+	writeJSON(w, http.StatusOK, map[string]any{
+		"job_id":   job.ID,
+		"file_id":  mf.ID,
+		"filename": filepath.Base(mf.Path),
+	})
+}

@@ -745,6 +745,24 @@ func (d *DB) ListPendingMediaFilesByLibrary(libraryID int64) ([]MediaFile, error
 	)
 }
 
+// SearchMediaFiles returns MediaFiles whose path matches query (case-insensitive), ordered by most recently updated.
+func (d *DB) SearchMediaFiles(query string, limit int) ([]MediaFile, error) {
+	if limit <= 0 || limit > 200 {
+		limit = 50
+	}
+	q := "%" + strings.TrimSpace(query) + "%"
+	return d.listMediaFilesQuery(
+		`SELECT id, library_id, path, size_bytes, mtime_ns, content_hash, ffprobe_json, status,
+			ignored_profile_version, ignored_size_bytes, ignored_mtime_ns,
+			last_checked_at, created_at, updated_at
+		FROM media_files
+		WHERE LOWER(path) LIKE LOWER(?)
+		ORDER BY updated_at DESC, id DESC
+		LIMIT ?`,
+		q, limit,
+	)
+}
+
 func (d *DB) listMediaFilesQuery(query string, args ...any) ([]MediaFile, error) {
 	rows, err := d.sql.Query(query, args...)
 	if err != nil {

@@ -1,0 +1,210 @@
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+from typing import Optional
+
+import cv2
+import requests
+import torch
+from fastapi import FastAPI, HTTPException
+from fastapi.responses import FileResponse, JSONResponse
+from pydantic import BaseModel
+
+VSR_DIR = os.environ.get("VSR_DIR", "/opt/vsr")
+if os.path.isdir(VSR_DIR) and VSR_DIR not in sys.path:
+    sys.path.insert(0, VSR_DIR)
+
+app = FastAPI(title="Squisharr VSR Sidecar", version="1.0.0")
+
+_ocr_detector = None
+
+
+def get_detector():
+    """Lazily initialize PaddleOCR DBNet text detector (Apache 2.0, script-agnostic)."""
+    global _ocr_detector
+    if _ocr_detector is None:
+        from paddleocr import PaddleOCR
+
+        _ocr_detector = PaddleOCR(
+            use_angle_cls=False,
+            det=True,
+            rec=False,
+            show_log=False,
+            use_gpu=torch.cuda.is_available(),
+        )
+    return _ocr_detector
+
+
+def detect_burned_in_subtitles(video_path: str, sample_count: int = 20, min_hits: int = 2) -> tuple[bool, int, int]:
+    """
+    Sample evenly spaced frames across the middle 80% of the video and run
+    PaddleOCR DBNet text-box detection on the bottom 25% subtitle band.
+    Returns (detected, hit_frames, sampled_frames).
+    """
+    cap = cv2.VideoCapture(video_path)
+    if not cap.isOpened():
+        raise RuntimeError(f"failed to open video for subtitle detection: {video_path}")
+    try:
+        total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
+        if total_frames <= 0:
+            return False, 0, 0
+        start_f = int(total_frames * 0.10)
+        end_f = max(start_f + 1, int(total_frames * 0.90))
+        step = max(1, (end_f - start_f) // max(1, sample_count))
+
+        detector = get_detector()
+        hits = 0
+        sampled = 0
+        for f_idx in range(start_f, end_f, step):
+            if sampled >= sample_count:
+                break
+            cap.set(cv2.CAP_PROP_POS_FRAMES, f_idx)
+            ok, frame = cap.read()
+            if not ok or frame is None:
+                continue
+            sampled += 1
+            h, w = frame.shape[:2]
+            band = frame[int(h * 0.72) : h, 0:w]
+            result = detector.ocr(band, rec=False, cls=False)
+            boxes = result[0] if result and isinstance(result[0], list) else []
+            if boxes:
+                hits += 1
+        return hits >= min_hits, hits, sampled
+    finally:
+        cap.release()
+
+
+def run_vsr_sttn(input_path: str, output_path: str) -> None:
+    """
+    Run YaoFANGUK/video-subtitle-remover (Apache 2.0) in STTN (MIT) mode,
+    then remux audio/subtitles/chapters from the original file via FFmpeg.
+    """
+    vsr_script = Path(VSR_DIR) / "backend" / "main.py"
+    if not vsr_script.exists():
+        raise RuntimeError(f"video-subtitle-remover not found at {vsr_script}")
+
+    with tempfile.TemporaryDirectory(prefix="vsr_work_") as tmp:
+        raw_out = str(Path(tmp) / "inpainted.mp4")
+        # Invoke VSR in STTN mode
+        env = os.environ.copy()
+        env["VSR_MODE"] = "STTN"
+        cmd = [
+            sys.executable,
+            "-c",
+            (
+                "import sys; "
+                f"sys.path.insert(0, {VSR_DIR!r}); "
+                "from backend.main import SubtitleRemover; "
+                "import backend.config as cfg; "
+                "cfg.MODE = cfg.InpaintMode.STTN; "
+                f"sr = SubtitleRemover({input_path!r}, sub_area=None); "
+                f"sr.video_out_name = {raw_out!r}; "
+                "sr.run()"
+            ),
+        ]
+        proc = subprocess.run(cmd, env=env, capture_output=True, text=True)
+        if proc.returncode != 0 or not os.path.exists(raw_out):
+            raise RuntimeError(f"VSR STTN failed (exit={proc.returncode}): {proc.stderr[-1500:]}")
+
+        # Remux inpainted video with original audio/subtitles/chapters into MKV
+        mux_cmd = [
+            "ffmpeg",
+            "-y",
+            "-hide_banner",
+            "-i",
+            raw_out,
+            "-i",
+            input_path,
+            "-map",
+            "0:v:0",
+            "-map",
+            "1:a?",
+            "-map",
+            "1:s?",
+            "-map_chapters",
+            "1",
+            "-c:v",
+            "copy",
+            "-c:a",
+            "copy",
+            "-c:s",
+            "copy",
+            output_path,
+        ]
+        mux = subprocess.run(mux_cmd, capture_output=True, text=True)
+        if mux.returncode != 0 or not os.path.exists(output_path):
+            raise RuntimeError(f"ffmpeg mux failed (exit={mux.returncode}): {mux.stderr[-1500:]}")
+
+
+class ProcessRequest(BaseModel):
+    job_id: str
+    input_path: Optional[str] = None
+    stream_url: Optional[str] = None
+
+
+@app.get("/health")
+def health():
+    vsr_exists = (Path(VSR_DIR) / "backend" / "main.py").exists()
+    return {
+        "ok": True,
+        "model": "sttn",
+        "detector": "paddleocr",
+        "device": "cuda" if torch.cuda.is_available() else "cpu",
+        "vsr_ready": vsr_exists,
+    }
+
+
+@app.post("/process")
+def process_video(req: ProcessRequest):
+    work_dir = tempfile.mkdtemp(prefix=f"squisharr_vsr_{req.job_id}_")
+    local_in = None
+    cleanup_in = False
+    out_path = os.path.join(work_dir, f"{req.job_id}.mkv")
+
+    try:
+        if req.input_path and os.path.exists(req.input_path):
+            local_in = req.input_path
+        elif req.stream_url:
+            local_in = os.path.join(work_dir, "input.mkv")
+            cleanup_in = True
+            with requests.get(req.stream_url, stream=True, timeout=60) as r:
+                r.raise_for_status()
+                with open(local_in, "wb") as f:
+                    for chunk in r.iter_content(chunk_size=1024 * 1024):
+                        if chunk:
+                            f.write(chunk)
+        else:
+            raise HTTPException(status_code=400, detail="neither local input_path nor stream_url is accessible")
+
+        detected, hits, sampled = detect_burned_in_subtitles(local_in)
+        if not detected:
+            shutil.rmtree(work_dir, ignore_errors=True)
+            return JSONResponse(
+                status_code=422,
+                content={
+                    "ok": False,
+                    "subtitles_detected": False,
+                    "detected_frames": hits,
+                    "sampled_frames": sampled,
+                    "error": f"no burned-in subtitles detected ({hits}/{sampled} sampled frames had subtitle text)",
+                },
+            )
+
+        run_vsr_sttn(local_in, out_path)
+        if cleanup_in and local_in and os.path.exists(local_in):
+            os.remove(local_in)
+
+        return FileResponse(
+            out_path,
+            media_type="video/x-matroska",
+            filename=f"{req.job_id}.mkv",
+        )
+    except HTTPException:
+        shutil.rmtree(work_dir, ignore_errors=True)
+        raise
+    except Exception as exc:
+        shutil.rmtree(work_dir, ignore_errors=True)
+        raise HTTPException(status_code=500, detail=str(exc))
