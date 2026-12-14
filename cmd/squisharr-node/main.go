@@ -699,26 +699,46 @@ func runRemoteJob(jobCtx, rootCtx context.Context, jobCancel context.CancelFunc,
 		stageStart := time.Now()
 		lastStage := "Detecting subtitles (PaddleOCR)"
 		var lastPct, lastETA float64
+		var lastReport time.Time
+		sendVSRProgress := func(force bool) {
+			logMu.Lock()
+			if !force && time.Since(lastReport) < time.Second {
+				logMu.Unlock()
+				return
+			}
+			lastReport = time.Now()
+			st, pct, eta := lastStage, lastPct, lastETA
+			rawLog := logBuf.String()
+			logMu.Unlock()
+
+			collapsed := logs.CollapseProgress(rawLog, 20)
+			const maxLiveLogBytes = 64 * 1024
+			if len(collapsed) > maxLiveLogBytes {
+				collapsed = "... (truncated live log; full log sent on completion)\n" + collapsed[len(collapsed)-maxLiveLogBytes:]
+			}
+			pCtx, pCancel := context.WithTimeout(rootCtx, 5*time.Second)
+			var r nodegrpc.JobProgressResponse
+			_ = conn.Invoke(pCtx, "/"+nodegrpc.ServiceName+"/ReportJobProgress", &nodegrpc.JobProgressRequest{
+				JobID:   job.JobID,
+				NodeID:  nodeID,
+				Percent: pct,
+				ETASec:  eta,
+				Stage:   st,
+				LogText: collapsed,
+			}, &r)
+			pCancel()
+		}
 		vsrErr := vsrMgr.runJob(ctx, ffmpegPath, inputPath, tempOut,
 			func(line string) {
 				logMu.Lock()
 				fmt.Fprintln(&logBuf, line)
-				logText := logBuf.String()
-				st, pct, eta := lastStage, lastPct, lastETA
 				logMu.Unlock()
-				var r nodegrpc.JobProgressResponse
-				_ = conn.Invoke(ctx, "/"+nodegrpc.ServiceName+"/ReportJobProgress", &nodegrpc.JobProgressRequest{
-					JobID:   job.JobID,
-					NodeID:  nodeID,
-					Percent: pct,
-					ETASec:  eta,
-					Stage:   st,
-					LogText: logText,
-				}, &r)
+				sendVSRProgress(false)
 			},
 			func(stage string, pct float64) {
 				logMu.Lock()
-				if stage != lastStage {
+				stageChanged := stage != lastStage
+				if stageChanged {
 					lastStage = stage
 					stageStart = time.Now()
 				}
@@ -729,17 +749,8 @@ func runRemoteJob(jobCtx, rootCtx context.Context, jobCancel context.CancelFunc,
 				}
 				lastPct = pct
 				lastETA = eta
-				logText := logBuf.String()
 				logMu.Unlock()
-				var r nodegrpc.JobProgressResponse
-				_ = conn.Invoke(ctx, "/"+nodegrpc.ServiceName+"/ReportJobProgress", &nodegrpc.JobProgressRequest{
-					JobID:   job.JobID,
-					NodeID:  nodeID,
-					Percent: pct,
-					ETASec:  eta,
-					Stage:   stage,
-					LogText: logText,
-				}, &r)
+				sendVSRProgress(stageChanged)
 			},
 		)
 		if jobCtx.Err() != nil && rootCtx.Err() == nil {
