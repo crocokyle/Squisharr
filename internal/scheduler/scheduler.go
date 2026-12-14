@@ -74,6 +74,7 @@ type Scheduler struct {
 	remoteDeliveryPending atomic.Int32
 	serverIOWaitBits      atomic.Uint64
 	vsrActive             atomic.Bool
+	vsrStreamURLFn        func(jobID, filePath string) string
 	serverIOCapMu         sync.Mutex
 	serverIORemoteCap     int
 	serverIORemoteCapAt   time.Time
@@ -163,6 +164,14 @@ func New(store *db.DB, logStore *logs.Store, cfg config.Config, encoder compiler
 	s.loadAutoScaleState()
 	s.loadWorkModelState()
 	return s
+}
+
+// SetVSRStreamURLResolver registers a callback that returns an authenticated HTTP stream URL
+// for a job's input file when the VSR sidecar runs on a remote host without /media mounted.
+func (s *Scheduler) SetVSRStreamURLResolver(fn func(jobID, filePath string) string) {
+	s.mu.Lock()
+	s.vsrStreamURLFn = fn
+	s.mu.Unlock()
 }
 
 // CancelJob cancels a currently running job by ID, returning true if it was active.

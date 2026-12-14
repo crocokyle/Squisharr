@@ -111,10 +111,19 @@ func (s *Scheduler) runSubtitleRemovalJob(ctx context.Context, job db.Job) {
 	appendLog(fmt.Sprintf("[vsr] sidecar=%s file=%s", vsrURL, mf.Path))
 	appendLog("[vsr] step 1: scanning sampled frames for burned-in subtitles via PaddleOCR...")
 
-	reqBody, _ := json.Marshal(map[string]any{
+	payload := map[string]any{
 		"job_id":     job.ID,
 		"input_path": mf.Path,
-	})
+	}
+	s.mu.RLock()
+	streamFn := s.vsrStreamURLFn
+	s.mu.RUnlock()
+	if streamFn != nil {
+		if streamURL := streamFn(job.ID, mf.Path); streamURL != "" {
+			payload["stream_url"] = streamURL
+		}
+	}
+	reqBody, _ := json.Marshal(payload)
 	httpReq, err := http.NewRequestWithContext(jobCtx, http.MethodPost, vsrURL+"/process", bytes.NewReader(reqBody))
 	if err != nil {
 		finishFailed(mf, fmt.Sprintf("build sidecar request: %v", err))

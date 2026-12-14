@@ -111,6 +111,20 @@ func New(cfg config.Config, store *db.DB, logStore *logs.Store, sched *scheduler
 			allowCPU, _ := store.GetAppSetting("local_allow_cpu_for_gpu")
 			allowGPU, _ := store.GetAppSetting("local_allow_gpu_for_cpu")
 			sched.SetLocalOverflow(allowCPU == "true", allowGPU == "true")
+			if h != nil {
+				sched.SetVSRStreamURLResolver(func(jobID, filePath string) string {
+					baseURL, _ := store.GetAppSetting("server_public_url")
+					baseURL = strings.TrimRight(strings.TrimSpace(baseURL), "/")
+					if baseURL == "" {
+						return ""
+					}
+					tok, err := h.IssueStreamToken(jobID, filePath, 6*time.Hour)
+					if err != nil || tok == "" {
+						return ""
+					}
+					return fmt.Sprintf("%s/api/node-stream/%s?token=%s", baseURL, jobID, tok)
+				})
+			}
 		}
 	}
 	if h != nil && cfg.DownloadsDir != "" {

@@ -103,6 +103,13 @@ func (s *Server) handleVSREnqueue(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "configure a VSR sidecar URL before queuing subtitle removal"})
 		return
 	}
+	if r.Host != "" {
+		scheme := "http"
+		if r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https") {
+			scheme = "https"
+		}
+		_ = s.store.SetAppSetting("server_public_url", scheme+"://"+r.Host)
+	}
 	mf, err := s.store.GetMediaFile(req.FileID)
 	if err != nil {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "media file not found"})
