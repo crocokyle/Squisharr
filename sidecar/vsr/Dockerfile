@@ -13,6 +13,8 @@ COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt && \
     pip install --no-cache-dir -r /opt/vsr/requirements.txt || true
 
+RUN sed -i "s/frame_info\['len'\]/frame_info[\"len\"]/g" /opt/vsr/backend/inpaint/sttn_auto_inpaint.py
+
 COPY app.py .
 
 ENV VSR_DIR=/opt/vsr \
