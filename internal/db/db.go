@@ -1276,6 +1276,36 @@ func (d *DB) MarkRunningJobsInterrupted() (int64, error) {
 	return res.RowsAffected()
 }
 
+// MarkLocalRunningJobsInterrupted marks only local/host jobs left in 'running' state on startup as 'failed',
+// preserving remote-node running jobs so nodes can hold and complete them across temporary server restarts.
+func (d *DB) MarkLocalRunningJobsInterrupted() (int64, error) {
+	now := time.Now().UTC()
+	rows, err := d.sql.Query(`SELECT file_id FROM jobs WHERE status = ? AND (node_id = '' OR node_id = 'local')`, string(JobStatusRunning))
+	if err != nil {
+		return 0, err
+	}
+	var fileIDs []int64
+	for rows.Next() {
+		var fid int64
+		if err := rows.Scan(&fid); err == nil {
+			fileIDs = append(fileIDs, fid)
+		}
+	}
+	rows.Close()
+
+	res, err := d.sql.Exec(
+		`UPDATE jobs SET status = ?, error_summary = ?, finished_at = ? WHERE status = ? AND (node_id = '' OR node_id = 'local')`,
+		string(JobStatusFailed), "interrupted by server restart", now, string(JobStatusRunning),
+	)
+	if err != nil {
+		return 0, err
+	}
+	for _, fid := range fileIDs {
+		_, _ = d.sql.Exec(`UPDATE media_files SET status = ?, updated_at = ? WHERE id = ? AND status = ?`, string(FileStatusFailed), now, fid, string(FileStatusRunning))
+	}
+	return res.RowsAffected()
+}
+
 // MarkNodeRunningJobsInterrupted marks only running jobs assigned to nodeID as failed
 // after a remote heartbeat timeout, returning the affected job IDs.
 func (d *DB) MarkNodeRunningJobsInterrupted(nodeID string) ([]string, error) {

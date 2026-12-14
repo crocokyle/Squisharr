@@ -1054,3 +1054,45 @@ func TestNodeSchedulePersistence(t *testing.T) {
 		t.Fatalf("unexpected remote schedule: %+v", gotRemote)
 	}
 }
+
+func TestMarkLocalRunningJobsInterruptedPreservesRemote(t *testing.T) {
+	store, err := Open(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer store.Close()
+	prof, err := store.CreateProfile("Movies HEVC", `{"container":"mkv"}`)
+	if err != nil {
+		t.Fatalf("CreateProfile: %v", err)
+	}
+	lib, err := store.CreateLibrary("Movies", []string{"/media/movies"}, prof.ID, true, false)
+	if err != nil {
+		t.Fatalf("CreateLibrary: %v", err)
+	}
+	mfLocal := &MediaFile{LibraryID: lib.ID, Path: "/media/movies/local.mkv", SizeBytes: 100, MtimeNS: 1, Status: FileStatusRunning}
+	mfRemote := &MediaFile{LibraryID: lib.ID, Path: "/media/movies/remote.mkv", SizeBytes: 200, MtimeNS: 2, Status: FileStatusRunning}
+	for _, mf := range []*MediaFile{mfLocal, mfRemote} {
+		if err := store.UpsertMediaFile(mf); err != nil {
+			t.Fatalf("UpsertMediaFile: %v", err)
+		}
+	}
+	now := time.Now().UTC()
+	_ = store.CreateJob(&Job{ID: "j-local", FileID: mfLocal.ID, LibraryID: lib.ID, WorkerType: WorkerGPU, ProfileVersion: 1, Status: JobStatusRunning, NodeID: "local", QueuedAt: now})
+	_ = store.CreateJob(&Job{ID: "j-remote", FileID: mfRemote.ID, LibraryID: lib.ID, WorkerType: WorkerGPU, ProfileVersion: 1, Status: JobStatusRunning, NodeID: "kyles-pc", QueuedAt: now})
+
+	affected, err := store.MarkLocalRunningJobsInterrupted()
+	if err != nil {
+		t.Fatalf("MarkLocalRunningJobsInterrupted: %v", err)
+	}
+	if affected != 1 {
+		t.Fatalf("expected 1 affected local job, got %d", affected)
+	}
+	stLocal, ok1, _ := store.GetJobStatus("j-local")
+	stRemote, ok2, _ := store.GetJobStatus("j-remote")
+	if !ok1 || stLocal != JobStatusFailed {
+		t.Fatalf("expected j-local failed, got %q (ok=%v)", stLocal, ok1)
+	}
+	if !ok2 || stRemote != JobStatusRunning {
+		t.Fatalf("expected j-remote still running, got %q (ok=%v)", stRemote, ok2)
+	}
+}

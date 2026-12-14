@@ -761,24 +761,26 @@ func runRemoteJob(jobCtx, rootCtx context.Context, jobCancel context.CancelFunc,
 					Stage:   "Sending to server",
 					LogText: logBuf.String(),
 				}, &r)
-				if err := sendFileToServer(ctx, conn, job.JobID, tempOut, func(copied, total int64, rate float64) {
-					if total <= 0 {
-						return
-					}
-					pct := float64(copied) / float64(total) * 100
-					var eta float64
-					if rate > 0 {
-						eta = float64(total-copied) / rate
-					}
-					var r nodegrpc.JobProgressResponse
-					_ = conn.Invoke(ctx, "/"+nodegrpc.ServiceName+"/ReportJobProgress", &nodegrpc.JobProgressRequest{
-						JobID:   job.JobID,
-						NodeID:  nodeID,
-						Percent: pct,
-						ETASec:  eta,
-						Stage:   "Sending to server",
-						LogText: logBuf.String(),
-					}, &r)
+				if err := retryWhileServerDown(ctx, "upload "+job.JobID, func() error {
+					return sendFileToServer(ctx, conn, job.JobID, tempOut, func(copied, total int64, rate float64) {
+						if total <= 0 {
+							return
+						}
+						pct := float64(copied) / float64(total) * 100
+						var eta float64
+						if rate > 0 {
+							eta = float64(total-copied) / rate
+						}
+						var r nodegrpc.JobProgressResponse
+						_ = conn.Invoke(ctx, "/"+nodegrpc.ServiceName+"/ReportJobProgress", &nodegrpc.JobProgressRequest{
+							JobID:   job.JobID,
+							NodeID:  nodeID,
+							Percent: pct,
+							ETASec:  eta,
+							Stage:   "Sending to server",
+							LogText: logBuf.String(),
+						}, &r)
+					})
 				}); err != nil {
 					prodErr = err
 				}
@@ -969,16 +971,16 @@ func runRemoteJob(jobCtx, rootCtx context.Context, jobCancel context.CancelFunc,
 			LogText: logBuf.String(),
 		}, &r)
 	}
-	var upErr error
-	if job.HTTPPort > 0 && job.StreamPath != "" {
-		uploadPath := strings.Replace(job.StreamPath, "/api/node-stream/", "/api/node-upload/", 1)
-		uploadURL := buildHTTPStreamURL(serverAddr, uploadPath, job.HTTPPort)
-		fmt.Fprintf(&logBuf, "[orchestration] streaming output via HTTP binary upload: %s\n", uploadURL)
-		upErr = sendFileHTTP(ctx, uploadURL, tempOut, progressFn)
-	} else {
+	upErr := retryWhileServerDown(ctx, "upload "+job.JobID, func() error {
+		if job.HTTPPort > 0 && job.StreamPath != "" {
+			uploadPath := strings.Replace(job.StreamPath, "/api/node-stream/", "/api/node-upload/", 1)
+			uploadURL := buildHTTPStreamURL(serverAddr, uploadPath, job.HTTPPort)
+			fmt.Fprintf(&logBuf, "[orchestration] streaming output via HTTP binary upload: %s\n", uploadURL)
+			return sendFileHTTP(ctx, uploadURL, tempOut, progressFn)
+		}
 		fmt.Fprintf(&logBuf, "[orchestration] streaming output via gRPC back to server\n")
-		upErr = sendFileToServer(ctx, conn, job.JobID, tempOut, progressFn)
-	}
+		return sendFileToServer(ctx, conn, job.JobID, tempOut, progressFn)
+	})
 	if upErr != nil {
 		log.Printf("Job %s upload failed: %v", job.JobID, upErr)
 		reportCompletion(ctx, conn, nodeID, job.JobID, -1, fmt.Sprintf("upload failed: %v", upErr), logBuf.String(), time.Since(start), nil)
@@ -1042,6 +1044,35 @@ func deriveFFprobePath(ffmpegPath string) string {
 	return "ffprobe"
 }
 
+func retryWhileServerDown(ctx context.Context, label string, fn func() error) error {
+	const maxHold = 30 * time.Minute
+	deadline := time.Now().Add(maxHold)
+	backoff := 5 * time.Second
+	for {
+		err := fn()
+		if err == nil || ctx.Err() != nil || time.Now().After(deadline) {
+			return err
+		}
+		if st, ok := status.FromError(err); ok {
+			if st.Code() == codes.InvalidArgument || st.Code() == codes.NotFound || st.Code() == codes.PermissionDenied {
+				return err
+			}
+		}
+		log.Printf("%s failed (%v); holding output and retrying in %s", label, err, backoff)
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(backoff):
+		}
+		if backoff < 30*time.Second {
+			backoff *= 2
+			if backoff > 30*time.Second {
+				backoff = 30 * time.Second
+			}
+		}
+	}
+}
+
 func reportCompletion(ctx context.Context, conn *grpc.ClientConn, nodeID, jobID string, exitCode int, errSummary, logText string, dur time.Duration, prevCap *previewCapture) {
 	collapsedLog := logs.CollapseProgress(logText, 20)
 	req := &nodegrpc.CompleteJobRequest{
@@ -1057,8 +1088,12 @@ func reportCompletion(ctx context.Context, conn *grpc.ClientConn, nodeID, jobID 
 		req.AfterPreviewJPEG = prevCap.after
 		req.PreviewTimestampSec = prevCap.ts
 	}
-	var resp nodegrpc.CompleteJobResponse
-	if err := conn.Invoke(ctx, "/"+nodegrpc.ServiceName+"/CompleteJob", req, &resp); err != nil {
+	if err := retryWhileServerDown(ctx, "CompleteJob "+jobID, func() error {
+		var resp nodegrpc.CompleteJobResponse
+		callCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		defer cancel()
+		return conn.Invoke(callCtx, "/"+nodegrpc.ServiceName+"/CompleteJob", req, &resp)
+	}); err != nil {
 		log.Printf("CompleteJob %s warning: %v", jobID, err)
 	}
 }

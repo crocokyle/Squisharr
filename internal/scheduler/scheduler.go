@@ -496,9 +496,10 @@ func isSquisharrCacheArtifact(name string) (string, bool) {
 	return "", false
 }
 
-// RecoverOnStartup marks interrupted running jobs as failed and purges orphaned cache temp files.
+// RecoverOnStartup marks interrupted local running jobs as failed (remote-node running jobs are preserved
+// across temporary server restarts) and purges orphaned cache temp files.
 func (s *Scheduler) RecoverOnStartup() (int64, error) {
-	affected, err := s.store.MarkRunningJobsInterrupted()
+	affected, err := s.store.MarkLocalRunningJobsInterrupted()
 	if err != nil {
 		return 0, err
 	}

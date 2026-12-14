@@ -116,6 +116,9 @@ type Hub struct {
 	onProgress        func(ctx context.Context, req *JobProgressRequest) (*JobProgressResponse, error)
 	onHeartbeat       func(nodeID string, activeJobIDs []string)
 	isSmartQueuingFn  func() bool
+	bootTime          time.Time
+	startupGrace      time.Duration
+	startupChecked    bool
 }
 
 type streamTokenEntry struct {
@@ -194,6 +197,8 @@ func NewHub(cacheDir string, onNodeTimeout func(nodeID string)) *Hub {
 		cancelledJobs: make(map[string]bool),
 		browseStreams: make(map[string]*browseSession),
 		onNodeTimeout: onNodeTimeout,
+		bootTime:      time.Now(),
+		startupGrace:  3 * time.Minute,
 	}
 }
 
@@ -558,12 +563,19 @@ func (h *Hub) RequestNodeUpdate(nodeID, filename string) error {
 }
 
 // CheckHeartbeats marks nodes whose LastHeartbeat is older than timeout as offline and invokes onNodeTimeout.
+// After startupGrace elapses, any persisted node that never reconnected since boot is also timed out.
 func (h *Hub) CheckHeartbeats(now time.Time, timeout time.Duration) []string {
 	h.mu.Lock()
 	var timedOut []string
+	checkStartupOrphans := !h.startupChecked && h.startupGrace > 0 && !h.bootTime.IsZero() && now.Sub(h.bootTime) >= h.startupGrace
+	if checkStartupOrphans {
+		h.startupChecked = true
+	}
 	for id, n := range h.nodes {
 		if n.Online && now.Sub(n.LastHeartbeat) > timeout {
 			n.Online = false
+			timedOut = append(timedOut, id)
+		} else if checkStartupOrphans && !n.Online {
 			timedOut = append(timedOut, id)
 		}
 	}
