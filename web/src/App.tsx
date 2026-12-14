@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Activity, LogOut, Lock, FlaskConical, Settings, Pencil, Loader2, CheckCircle2, AlertCircle, X, ArrowUpCircle, HelpCircle, Clapperboard } from 'lucide-react';
+import { Activity, LogOut, Lock, FlaskConical, Settings, Pencil, Loader2, CheckCircle2, AlertCircle, X, ArrowUpCircle, HelpCircle } from 'lucide-react';
 import { api, AuthStatus, JobStatusCounts, ScanStatus } from './api';
 import { Dashboard } from './components/Dashboard';
 import { ActiveJobsCard, JobTabsCard } from './components/JobsView';
@@ -9,6 +9,7 @@ import { HistoryDrawer } from './components/HistoryDrawer';
 import { MovieTriviaModal } from './components/MovieTriviaModal';
 import { RunPauseControl } from './components/RunPauseControl';
 import { SquisharrIcon } from './components/SquisharrIcon';
+import { TriviaIcon } from './components/TriviaIcon';
 
 type NavTab = 'dashboard' | 'test' | 'settings';
 
@@ -430,7 +431,7 @@ export default function App() {
               onClick={() => setTriviaOpen(true)}
               className="ml-1 inline-flex items-center gap-1.5 rounded-lg border border-purple-500/30 bg-purple-500/10 px-2.5 py-1.5 text-xs font-medium text-purple-200 transition-colors hover:bg-purple-500/20"
             >
-              <Clapperboard className="h-3.5 w-3.5 text-purple-300" />
+              <TriviaIcon className="h-4 w-4 shrink-0" />
               Movie Trivia
             </button>
             <a

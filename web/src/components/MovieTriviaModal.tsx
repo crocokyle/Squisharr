@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
-import { Clapperboard, Clock, Loader2, RotateCcw, Sparkles, Trophy, X } from 'lucide-react';
+import { Clock, Loader2, RotateCcw, Sparkles, Trophy, X } from 'lucide-react';
 import { api, TriviaQuestion } from '../api';
+import { TriviaIcon } from './TriviaIcon';
 
 interface MovieTriviaModalProps {
   open: boolean;
@@ -162,8 +163,8 @@ export function MovieTriviaModal({ open, onClose }: MovieTriviaModalProps) {
       <div className="w-full max-w-4xl rounded-2xl border border-neutral-800 bg-neutral-950 p-6 shadow-2xl">
         <div className="mb-4 flex items-center justify-between gap-3">
           <div className="flex items-center gap-2.5">
-            <div className="rounded-xl bg-purple-500/15 p-2 text-purple-300">
-              <Clapperboard className="h-5 w-5" />
+            <div className="rounded-xl bg-purple-500/15 p-1.5">
+              <TriviaIcon className="h-6 w-6" />
             </div>
             <div>
               <h2 className="text-base font-semibold text-white">Movie &amp; TV Trivia</h2>
