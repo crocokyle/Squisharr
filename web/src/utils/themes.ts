@@ -23,6 +23,13 @@ export const THEMES: ThemeDef[] = [
     swatches: { bg: '#000000', card: '#0a0a0a', border: '#262626', text: '#ffffff', accent: '#38bdf8' },
   },
   {
+    id: 'lofi',
+    name: 'Leonida',
+    mode: 'dark',
+    description: '8-bit sunset skyline, warm twilight oranges, magenta, and neon mint',
+    swatches: { bg: '#140f29', card: '#21173b', border: '#633e8c', text: '#fff6f0', accent: '#ff8c42' },
+  },
+  {
     id: 'midnight',
     name: 'Slate Blue',
     mode: 'dark',
@@ -56,13 +63,6 @@ export const THEMES: ThemeDef[] = [
     mode: 'dark',
     description: 'Warm graphite surfaces with crisp orange accents',
     swatches: { bg: '#110d0b', card: '#1a1411', border: '#3a2b24', text: '#faf6f3', accent: '#f97316' },
-  },
-  {
-    id: 'lofi',
-    name: 'Lofi 8-Bit',
-    mode: 'dark',
-    description: '8-bit sunset skyline, warm twilight oranges, magenta, and cat-eye mint',
-    swatches: { bg: '#140f29', card: '#21173b', border: '#633e8c', text: '#fff6f0', accent: '#ff8c42' },
   },
   {
     id: 'paper',
