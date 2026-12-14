@@ -131,8 +131,61 @@ func (s *Scheduler) runSubtitleRemovalJob(ctx context.Context, job db.Job) {
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
 
+	pollDone := make(chan struct{})
+	go func() {
+		ticker := time.NewTicker(2 * time.Second)
+		defer ticker.Stop()
+		pollClient := &http.Client{Timeout: 3 * time.Second}
+		lastDetail := ""
+		stageStart := time.Now()
+		lastStage := ""
+		for {
+			select {
+			case <-pollDone:
+				return
+			case <-jobCtx.Done():
+				return
+			case <-ticker.C:
+				req, rErr := http.NewRequestWithContext(jobCtx, http.MethodGet, vsrURL+"/status/"+job.ID, nil)
+				if rErr != nil {
+					continue
+				}
+				r, dErr := pollClient.Do(req)
+				if dErr != nil {
+					continue
+				}
+				var st struct {
+					Stage   string  `json:"stage"`
+					Percent float64 `json:"percent"`
+					Detail  string  `json:"detail"`
+				}
+				_ = json.NewDecoder(r.Body).Decode(&st)
+				_ = r.Body.Close()
+				if st.Stage == "" {
+					continue
+				}
+				if st.Stage != lastStage {
+					lastStage = st.Stage
+					stageStart = time.Now()
+				}
+				var eta float64
+				if st.Percent > 0.5 && st.Percent < 100 {
+					eta = time.Since(stageStart).Seconds() * (100 - st.Percent) / st.Percent
+				}
+				if s.Tracker != nil {
+					s.Tracker.SetStageProgress(job.ID, st.Stage, st.Percent, eta)
+				}
+				if st.Detail != "" && st.Detail != lastDetail {
+					lastDetail = st.Detail
+					appendLog(fmt.Sprintf("[vsr] %s: %s (%.1f%%)", st.Stage, st.Detail, st.Percent))
+				}
+			}
+		}
+	}()
+
 	client := &http.Client{Timeout: 0}
 	resp, err := client.Do(httpReq)
+	close(pollDone)
 	if err != nil {
 		if jobCtx.Err() != nil {
 			finishFailed(mf, "cancelled by user")

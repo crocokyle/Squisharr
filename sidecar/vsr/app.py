@@ -2,12 +2,15 @@ import os
 os.environ.setdefault("PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK", "True")
 os.environ.setdefault("FLAGS_use_mkldnn", "0")
 
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 from pathlib import Path
-from typing import Optional
+from typing import Callable, Optional
 
 import cv2
 import requests
@@ -20,9 +23,22 @@ VSR_DIR = os.environ.get("VSR_DIR", "/opt/vsr")
 if os.path.isdir(VSR_DIR) and VSR_DIR not in sys.path:
     sys.path.insert(0, VSR_DIR)
 
-app = FastAPI(title="Squisharr VSR Sidecar", version="1.0.0")
+app = FastAPI(title="Squisharr VSR Sidecar", version="1.1.0")
 
 _ocr_detector = None
+_status_lock = threading.Lock()
+_job_status: dict[str, dict] = {}
+
+
+def set_job_status(job_id: str, stage: str, percent: float, detail: str = "") -> None:
+    with _status_lock:
+        _job_status[job_id] = {
+            "job_id": job_id,
+            "stage": stage,
+            "percent": round(max(0.0, min(100.0, percent)), 2),
+            "detail": detail,
+            "updated_at": time.time(),
+        }
 
 
 def get_detector():
@@ -66,7 +82,12 @@ def _has_text_boxes(mode: str, detector, band) -> bool:
     return len(boxes) > 0
 
 
-def detect_burned_in_subtitles(video_path: str, sample_count: int = 20, min_hits: int = 2) -> tuple[bool, int, int]:
+def detect_burned_in_subtitles(
+    video_path: str,
+    sample_count: int = 20,
+    min_hits: int = 2,
+    on_progress: Optional[Callable[[int, int, int], None]] = None,
+) -> tuple[bool, int, int]:
     """
     Sample evenly spaced frames across the middle 80% of the video and run
     PaddleOCR DBNet text-box detection on the bottom 25% subtitle band.
@@ -98,15 +119,25 @@ def detect_burned_in_subtitles(video_path: str, sample_count: int = 20, min_hits
             band = frame[int(h * 0.72) : h, 0:w]
             if _has_text_boxes(mode, detector, band):
                 hits += 1
+            if on_progress is not None:
+                on_progress(sampled, sample_count, hits)
         return hits >= min_hits, hits, sampled
     finally:
         cap.release()
 
 
-def run_vsr_sttn(input_path: str, output_path: str) -> None:
+_PROG_RE = re.compile(r"\[vsr-prog\]\s+([0-9]+(?:\.[0-9]+)?)")
+_TQDM_RE = re.compile(r"Processing:\s*\d+\s*-\s*(\d+)\s*/\s*Total:\s*(\d+)")
+
+
+def run_vsr_sttn(
+    input_path: str,
+    output_path: str,
+    on_progress: Optional[Callable[[str, float, str], None]] = None,
+) -> None:
     """
     Run YaoFANGUK/video-subtitle-remover (Apache 2.0) in STTN (MIT) mode,
-    then remux audio/subtitles/chapters from the original file via FFmpeg.
+    streaming progress updates, then remux audio/subtitles/chapters via FFmpeg.
     """
     vsr_script = Path(VSR_DIR) / "backend" / "main.py"
     if not vsr_script.exists():
@@ -114,29 +145,63 @@ def run_vsr_sttn(input_path: str, output_path: str) -> None:
 
     with tempfile.TemporaryDirectory(prefix="vsr_work_") as tmp:
         raw_out = str(Path(tmp) / "inpainted.mp4")
-        # Invoke VSR in STTN mode
         env = os.environ.copy()
         env["VSR_MODE"] = "STTN"
         env["QT_QPA_PLATFORM"] = "offscreen"
-        cmd = [
-            sys.executable,
-            "-c",
-            (
-                "import sys; "
-                f"sys.path.insert(0, {VSR_DIR!r}); "
-                "from backend.main import SubtitleRemover; "
-                "import backend.config as cfg; "
-                "cfg.MODE = getattr(cfg.InpaintMode, 'STTN_DET', getattr(cfg.InpaintMode, 'STTN_AUTO', list(cfg.InpaintMode)[0])); "
-                f"sr = SubtitleRemover({input_path!r}, gui_mode=False); "
-                f"sr.video_out_path = {raw_out!r}; "
-                "sr.run()"
-            ),
-        ]
-        proc = subprocess.run(cmd, env=env, capture_output=True, text=True)
-        if proc.returncode != 0 or not os.path.exists(raw_out):
-            raise RuntimeError(f"VSR STTN failed (exit={proc.returncode}): {proc.stderr[-1500:]}")
+        env["PYTHONUNBUFFERED"] = "1"
+        runner = (
+            "import sys, threading, time; "
+            f"sys.path.insert(0, {VSR_DIR!r}); "
+            "from backend.main import SubtitleRemover; "
+            "import backend.config as cfg; "
+            "cfg.MODE = getattr(cfg.InpaintMode, 'STTN_DET', getattr(cfg.InpaintMode, 'STTN_AUTO', list(cfg.InpaintMode)[0])); "
+            f"sr = SubtitleRemover({input_path!r}, gui_mode=False); "
+            f"sr.video_out_path = {raw_out!r}; "
+            "stop_ev = threading.Event(); "
+            "def _watch():\n"
+            "  while not stop_ev.wait(1.0):\n"
+            "    p = getattr(sr, 'progress_total', None)\n"
+            "    if p is not None:\n"
+            "      print(f'[vsr-prog] {float(p):.2f}', flush=True)\n"
+            "t = threading.Thread(target=_watch, daemon=True); t.start(); "
+            "sr.run(); stop_ev.set()"
+        )
+        proc = subprocess.Popen(
+            [sys.executable, "-c", runner],
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            bufsize=1,
+        )
+        tail_lines: list[str] = []
+        last_pct = 0.0
+        assert proc.stdout is not None
+        for line in proc.stdout:
+            s = line.strip()
+            if not s:
+                continue
+            m_prog = _PROG_RE.search(s)
+            if m_prog:
+                last_pct = float(m_prog.group(1))
+                if on_progress is not None:
+                    on_progress("Inpainting subtitles (STTN)", last_pct, f"STTN {last_pct:.1f}%")
+                continue
+            m_tqdm = _TQDM_RE.search(s)
+            if m_tqdm:
+                cur_f, tot_f = int(m_tqdm.group(1)), max(1, int(m_tqdm.group(2)))
+                last_pct = max(last_pct, min(99.0, (cur_f / tot_f) * 100.0))
+                if on_progress is not None:
+                    on_progress("Inpainting subtitles (STTN)", last_pct, f"frames {cur_f}/{tot_f}")
+            tail_lines.append(s)
+            if len(tail_lines) > 40:
+                tail_lines.pop(0)
+        rc = proc.wait()
+        if rc != 0 or not os.path.exists(raw_out):
+            raise RuntimeError(f"VSR STTN failed (exit={rc}): " + "\n".join(tail_lines[-20:]))
 
-        # Remux inpainted video with original audio/subtitles/chapters into MKV
+        if on_progress is not None:
+            on_progress("Muxing cleaned video", 99.0, "remuxing audio & chapters")
         mux_cmd = [
             "ffmpeg",
             "-y",
@@ -184,6 +249,15 @@ def health():
     }
 
 
+@app.get("/status/{job_id}")
+def job_status(job_id: str):
+    with _status_lock:
+        st = _job_status.get(job_id)
+    if st is None:
+        return {"job_id": job_id, "stage": "", "percent": 0.0, "detail": ""}
+    return st
+
+
 @app.post("/process")
 def process_video(req: ProcessRequest):
     work_dir = tempfile.mkdtemp(prefix=f"squisharr_vsr_{req.job_id}_")
@@ -192,9 +266,11 @@ def process_video(req: ProcessRequest):
     out_path = os.path.join(work_dir, f"{req.job_id}.mkv")
 
     try:
+        set_job_status(req.job_id, "Preparing input", 0.0, "")
         if req.input_path and os.path.exists(req.input_path):
             local_in = req.input_path
         elif req.stream_url:
+            set_job_status(req.job_id, "Downloading source", 0.0, "")
             local_in = os.path.join(work_dir, "input.mkv")
             cleanup_in = True
             with requests.get(req.stream_url, stream=True, timeout=60) as r:
@@ -206,7 +282,15 @@ def process_video(req: ProcessRequest):
         else:
             raise HTTPException(status_code=400, detail="neither local input_path nor stream_url is accessible")
 
-        detected, hits, sampled = detect_burned_in_subtitles(local_in)
+        detected, hits, sampled = detect_burned_in_subtitles(
+            local_in,
+            on_progress=lambda cur, tot, h: set_job_status(
+                req.job_id,
+                "Detecting subtitles (PaddleOCR)",
+                (cur / max(1, tot)) * 100.0,
+                f"sampled {cur}/{tot} frames (hits={h})",
+            ),
+        )
         if not detected:
             shutil.rmtree(work_dir, ignore_errors=True)
             return JSONResponse(
@@ -220,7 +304,12 @@ def process_video(req: ProcessRequest):
                 },
             )
 
-        run_vsr_sttn(local_in, out_path)
+        set_job_status(req.job_id, "Inpainting subtitles (STTN)", 0.0, f"detected {hits}/{sampled} frames")
+        run_vsr_sttn(
+            local_in,
+            out_path,
+            on_progress=lambda stage, pct, detail: set_job_status(req.job_id, stage, pct, detail),
+        )
         if cleanup_in and local_in and os.path.exists(local_in):
             os.remove(local_in)
 
@@ -235,3 +324,6 @@ def process_video(req: ProcessRequest):
     except Exception as exc:
         shutil.rmtree(work_dir, ignore_errors=True)
         raise HTTPException(status_code=500, detail=str(exc))
+    finally:
+        with _status_lock:
+            _job_status.pop(req.job_id, None)
