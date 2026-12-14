@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
-import { Activity, LogOut, Lock, FlaskConical, Settings, Pencil, Loader2, CheckCircle2, AlertCircle, X, ArrowUpCircle, HelpCircle } from 'lucide-react';
+import { Activity, LogOut, Lock, FlaskConical, Settings, Pencil, Loader2, CheckCircle2, AlertCircle, X, ArrowUpCircle, HelpCircle, Clapperboard } from 'lucide-react';
 import { api, AuthStatus, JobStatusCounts, ScanStatus } from './api';
 import { Dashboard } from './components/Dashboard';
 import { ActiveJobsCard, JobTabsCard } from './components/JobsView';
 import { TestMode } from './components/TestMode';
 import { SettingsSection, SettingsView } from './components/SettingsView';
 import { HistoryDrawer } from './components/HistoryDrawer';
+import { MovieTriviaModal } from './components/MovieTriviaModal';
 import { RunPauseControl } from './components/RunPauseControl';
 import { SquisharrIcon } from './components/SquisharrIcon';
 
@@ -63,6 +64,7 @@ export default function App() {
   const [latestVersion, setLatestVersion] = useState<string>('');
   const [updateAvailable, setUpdateAvailable] = useState(false);
   const [editDashboardLayout, setEditDashboardLayout] = useState(false);
+  const [triviaOpen, setTriviaOpen] = useState(false);
 
   const navigate = (next: NavTab, nextSection?: SettingsSection) => {
     const sec = nextSection ?? settingsSection;
@@ -423,6 +425,14 @@ export default function App() {
                 <Pencil className="h-4 w-4" />
               </button>
             )}
+            <button
+              type="button"
+              onClick={() => setTriviaOpen(true)}
+              className="ml-1 inline-flex items-center gap-1.5 rounded-lg border border-purple-500/30 bg-purple-500/10 px-2.5 py-1.5 text-xs font-medium text-purple-200 transition-colors hover:bg-purple-500/20"
+            >
+              <Clapperboard className="h-3.5 w-3.5 text-purple-300" />
+              Movie Trivia
+            </button>
             <a
               href={pathForTab('settings', settingsSection)}
               title="Settings"
@@ -478,6 +488,7 @@ export default function App() {
         mode={historyTarget?.mode ?? 'live'}
         onClose={() => setHistoryTarget(null)}
       />
+      <MovieTriviaModal open={triviaOpen} onClose={() => setTriviaOpen(false)} />
     </div>
   );
 }

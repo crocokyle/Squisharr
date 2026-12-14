@@ -387,6 +387,7 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ file_id }),
     }),
+  getTriviaRound: () => req<TriviaRound>('/api/trivia/round'),
   getLoggingSettings: () => req<LoggingSettings>('/api/settings/logging'),
   updateLoggingSettings: (payload: { max_logs_per_file: number }) =>
     req<LoggingSettingsUpdateResponse>('/api/settings/logging', {
@@ -394,6 +395,22 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 };
+
+export interface TriviaQuestion {
+  job_id: string;
+  image_url: string;
+  title: string;
+  options: string[];
+  correct_index: number;
+  difficulty: 'easy' | 'medium' | 'hard' | string;
+  points: number;
+  kind: string;
+}
+
+export interface TriviaRound {
+  questions: TriviaQuestion[];
+  total_possible_points: number;
+}
 
 export interface LoggingSettings {
   max_logs_per_file: number;

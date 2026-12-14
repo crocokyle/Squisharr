@@ -1086,6 +1086,49 @@ func (d *DB) SetJobPreviewTimestamp(jobID string, tsSec float64) error {
 	return err
 }
 
+// TriviaCandidate represents a completed job that may have a preview screenshot for trivia.
+type TriviaCandidate struct {
+	JobID    string
+	FilePath string
+}
+
+// ListTriviaData returns recent completed non-test jobs and media file paths for trivia generation.
+func (d *DB) ListTriviaData() ([]TriviaCandidate, []string, error) {
+	rows, err := d.reader().Query(
+		`SELECT j.id, m.path
+		 FROM jobs j
+		 JOIN media_files m ON m.id = j.file_id
+		 WHERE j.status = 'success' AND j.is_test = 0
+		 ORDER BY j.finished_at DESC
+		 LIMIT 2000`,
+	)
+	if err != nil {
+		return nil, nil, err
+	}
+	var candidates []TriviaCandidate
+	for rows.Next() {
+		var c TriviaCandidate
+		if err := rows.Scan(&c.JobID, &c.FilePath); err == nil && c.JobID != "" && c.FilePath != "" {
+			candidates = append(candidates, c)
+		}
+	}
+	rows.Close()
+
+	pRows, err := d.reader().Query(`SELECT path FROM media_files ORDER BY id DESC LIMIT 3000`)
+	if err != nil {
+		return candidates, nil, err
+	}
+	defer pRows.Close()
+	var paths []string
+	for pRows.Next() {
+		var p string
+		if err := pRows.Scan(&p); err == nil && p != "" {
+			paths = append(paths, p)
+		}
+	}
+	return candidates, paths, pRows.Err()
+}
+
 // GetJobPreviewTimestamp returns the captured comparison frame timestamp for a job.
 func (d *DB) GetJobPreviewTimestamp(jobID string) (float64, error) {
 	var ts float64
