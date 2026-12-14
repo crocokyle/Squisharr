@@ -15,7 +15,25 @@ type nodeSavedConfig struct {
 	CacheDir  string `json:"cache_dir,omitempty"`
 }
 
+var configDirOverride string
+
+func systemNodeConfigDir() string {
+	if runtime.GOOS == "windows" {
+		if base := strings.TrimSpace(os.Getenv("ProgramData")); base != "" {
+			return filepath.Join(base, "squisharr")
+		}
+		return filepath.Join(`C:\ProgramData`, "squisharr")
+	}
+	return "/etc/squisharr"
+}
+
 func nodeInstallDir() string {
+	if strings.TrimSpace(configDirOverride) != "" {
+		return strings.TrimSpace(configDirOverride)
+	}
+	if isRunningAsService() {
+		return systemNodeConfigDir()
+	}
 	if runtime.GOOS == "windows" {
 		if base := strings.TrimSpace(os.Getenv("LOCALAPPDATA")); base != "" {
 			return filepath.Join(base, "squisharr")
@@ -28,6 +46,25 @@ func nodeInstallDir() string {
 		return filepath.Join(home, ".config", "squisharr")
 	}
 	return "."
+}
+
+func buildSystemServiceConfig(serverAddr, nodeID, cacheDir string) nodeSavedConfig {
+	sysDir := systemNodeConfigDir()
+	resolvedCache := strings.TrimSpace(cacheDir)
+	if resolvedCache == "" {
+		resolvedCache = filepath.Join(sysDir, "node-cache")
+	} else if home, err := os.UserHomeDir(); err == nil && home != "" {
+		cleanCache := filepath.Clean(resolvedCache)
+		cleanHome := filepath.Clean(home)
+		if strings.HasPrefix(strings.ToLower(cleanCache), strings.ToLower(cleanHome)) {
+			resolvedCache = filepath.Join(sysDir, "node-cache")
+		}
+	}
+	return nodeSavedConfig{
+		ServerURL: strings.TrimSpace(serverAddr),
+		NodeID:    strings.TrimSpace(nodeID),
+		CacheDir:  resolvedCache,
+	}
 }
 
 func loadNodeConfig(installDir string) nodeSavedConfig {

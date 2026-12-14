@@ -27,6 +27,7 @@ export function NodeSettingsModal({
   const [cacheInputDraft, setCacheInputDraft] = useState(false);
   const [autoUpdateDraft, setAutoUpdateDraft] = useState(true);
   const [runOnStartupDraft, setRunOnStartupDraft] = useState(false);
+  const [runAsServiceDraft, setRunAsServiceDraft] = useState(false);
   const [runModeDraft, setRunModeDraft] = useState<'windowed' | 'tray'>('windowed');
   const [allowCPUForGPUDraft, setAllowCPUForGPUDraft] = useState(false);
   const [allowGPUForCPUDraft, setAllowGPUForCPUDraft] = useState(false);
@@ -43,7 +44,9 @@ export function NodeSettingsModal({
     setCacheDraft(node.cache_dir || '');
     setCacheInputDraft(Boolean(node.cache_input));
     setAutoUpdateDraft(node.auto_update !== false);
-    setRunOnStartupDraft(Boolean(node.run_on_startup));
+    const asService = Boolean(node.run_as_service);
+    setRunOnStartupDraft(asService ? false : Boolean(node.run_on_startup));
+    setRunAsServiceDraft(asService);
     setRunModeDraft(node.run_mode === 'tray' ? 'tray' : 'windowed');
     setAllowCPUForGPUDraft(Boolean(node.allow_cpu_for_gpu));
     setAllowGPUForCPUDraft((node.capabilities ? node.capabilities.includes('gpu') : node.has_nvenc) && Boolean(node.allow_gpu_for_cpu));
@@ -90,6 +93,7 @@ export function NodeSettingsModal({
       let nextCacheInput = Boolean(node.cache_input);
       let nextAutoUpdate = node.auto_update !== false;
       let nextRunOnStartup = Boolean(node.run_on_startup);
+      let nextRunAsService = Boolean(node.run_as_service);
       let nextRunMode: 'windowed' | 'tray' = node.run_mode === 'tray' ? 'tray' : 'windowed';
       let nextAllowCPUForGPU = Boolean(node.allow_cpu_for_gpu);
       let nextAllowGPUForCPU = Boolean(node.allow_gpu_for_cpu);
@@ -114,13 +118,16 @@ export function NodeSettingsModal({
       if (
         !node.is_local &&
         (runOnStartupDraft !== Boolean(node.run_on_startup) ||
+          runAsServiceDraft !== Boolean(node.run_as_service) ||
           runModeDraft !== (node.run_mode === 'tray' ? 'tray' : 'windowed'))
       ) {
         const res = await api.setNodeLaunchSettings(node.node_id, {
           run_on_startup: runOnStartupDraft,
+          run_as_service: runAsServiceDraft,
           run_mode: runModeDraft,
         });
         nextRunOnStartup = res.run_on_startup;
+        nextRunAsService = res.run_as_service;
         nextRunMode = res.run_mode;
       }
       if (
@@ -146,6 +153,7 @@ export function NodeSettingsModal({
         cache_input: nextCacheInput,
         auto_update: nextAutoUpdate,
         run_on_startup: nextRunOnStartup,
+        run_as_service: nextRunAsService,
         run_mode: nextRunMode,
         allow_cpu_for_gpu: nextAllowCPUForGPU,
         allow_gpu_for_cpu: nextAllowGPUForCPU,
@@ -288,20 +296,24 @@ export function NodeSettingsModal({
                   />
                 </button>
               </div>
-              <div className="flex items-center justify-between gap-3 rounded-lg border border-neutral-800/80 bg-black/60 px-3 py-2.5 text-xs">
+              <div className={`flex items-center justify-between gap-3 rounded-lg border border-neutral-800/80 bg-black/60 px-3 py-2.5 text-xs ${runAsServiceDraft ? 'opacity-50' : ''}`}>
                 <div>
                   <div className="font-medium text-neutral-200">Enable on startup</div>
                   <div className="text-[11px] text-neutral-500">
-                    Start this node automatically when the host machine logs in
+                    {runAsServiceDraft
+                      ? 'Disabled while Install as service is enabled (service starts automatically at boot)'
+                      : 'Start this node automatically when the host machine logs in'}
                   </div>
                 </div>
                 <button
                   type="button"
                   role="switch"
-                  aria-checked={runOnStartupDraft}
+                  disabled={runAsServiceDraft}
+                  aria-checked={runAsServiceDraft ? false : runOnStartupDraft}
                   aria-label="Enable on startup"
                   onClick={() => setRunOnStartupDraft((v) => !v)}
                   className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors ${
+                    runAsServiceDraft ? 'cursor-not-allowed border-neutral-800 bg-neutral-900' :
                     runOnStartupDraft
                       ? 'border-emerald-500/60 bg-emerald-600'
                       : 'border-neutral-700 bg-neutral-800'
@@ -309,16 +321,50 @@ export function NodeSettingsModal({
                 >
                   <span
                     className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white transition-transform ${
-                      runOnStartupDraft ? 'translate-x-4' : 'translate-x-0.5'
+                      !runAsServiceDraft && runOnStartupDraft ? 'translate-x-4' : 'translate-x-0.5'
                     }`}
                   />
                 </button>
               </div>
               <div className="flex items-center justify-between gap-3 rounded-lg border border-neutral-800/80 bg-black/60 px-3 py-2.5 text-xs">
                 <div>
+                  <div className="font-medium text-neutral-200">Install as service</div>
+                  <div className="text-[11px] text-neutral-500">
+                    Run as SYSTEM on Windows or systemd on Linux so this node starts without logging in
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={runAsServiceDraft}
+                  aria-label="Install as service"
+                  onClick={() => {
+                    setRunAsServiceDraft((v) => {
+                      const next = !v;
+                      if (next) setRunOnStartupDraft(false);
+                      return next;
+                    });
+                  }}
+                  className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors ${
+                    runAsServiceDraft
+                      ? 'border-emerald-500/60 bg-emerald-600'
+                      : 'border-neutral-700 bg-neutral-800'
+                  }`}
+                >
+                  <span
+                    className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white transition-transform ${
+                      runAsServiceDraft ? 'translate-x-4' : 'translate-x-0.5'
+                    }`}
+                  />
+                </button>
+              </div>
+              <div className={`flex items-center justify-between gap-3 rounded-lg border border-neutral-800/80 bg-black/60 px-3 py-2.5 text-xs ${runAsServiceDraft ? 'opacity-50' : ''}`}>
+                <div>
                   <div className="font-medium text-neutral-200">Display mode</div>
                   <div className="text-[11px] text-neutral-500">
-                    Run in system tray or keep console window visible
+                    {runAsServiceDraft
+                      ? 'Not used while running headless as a system service'
+                      : 'Run in system tray or keep console window visible'}
                   </div>
                 </div>
                 <div className="inline-flex rounded-lg border border-neutral-800 bg-neutral-950 p-0.5">
@@ -329,8 +375,10 @@ export function NodeSettingsModal({
                     <button
                       key={opt.value}
                       type="button"
+                      disabled={runAsServiceDraft}
                       onClick={() => setRunModeDraft(opt.value)}
                       className={`rounded-md px-2.5 py-1 text-[11px] font-medium transition-colors ${
+                        runAsServiceDraft ? 'cursor-not-allowed text-neutral-600' :
                         runModeDraft === opt.value
                           ? 'bg-sky-500/20 text-sky-300'
                           : 'text-neutral-400 hover:text-neutral-200'

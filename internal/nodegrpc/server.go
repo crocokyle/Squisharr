@@ -41,6 +41,7 @@ type RemoteNode struct {
 	Incompatible          bool        `json:"incompatible"`
 	AutoUpdate            bool        `json:"auto_update"`
 	RunOnStartup          bool        `json:"run_on_startup"`
+	RunAsService          bool        `json:"run_as_service"`
 	RunMode               string      `json:"run_mode"`
 	AllowCPUForGPU        bool         `json:"allow_cpu_for_gpu"`
 	AllowGPUForCPU        bool         `json:"allow_gpu_for_cpu"`
@@ -151,6 +152,7 @@ func (h *Hub) SetStore(store *db.DB) {
 				CacheDir:      r.CacheDir,
 				AutoUpdate:    r.AutoUpdate,
 				RunOnStartup:   r.RunOnStartup,
+				RunAsService:   r.RunAsService,
 				RunMode:        r.RunMode,
 				AllowCPUForGPU: r.AllowCPUForGPU,
 				AllowGPUForCPU: r.AllowGPUForCPU,
@@ -257,8 +259,11 @@ func (h *Hub) SetNodeAutoUpdate(nodeID string, autoUpdate bool) error {
 	return nil
 }
 
-// SetNodeLaunchSettings updates and persists a remote node's startup and tray/windowed preferences.
-func (h *Hub) SetNodeLaunchSettings(nodeID string, runOnStartup bool, runMode string) error {
+// SetNodeLaunchSettings updates and persists a remote node's startup, service, and tray/windowed preferences.
+func (h *Hub) SetNodeLaunchSettings(nodeID string, runOnStartup, runAsService bool, runMode string) error {
+	if runAsService {
+		runOnStartup = false
+	}
 	if runMode != "tray" {
 		runMode = "windowed"
 	}
@@ -269,11 +274,12 @@ func (h *Hub) SetNodeLaunchSettings(nodeID string, runOnStartup bool, runMode st
 		return fmt.Errorf("node %q not found", nodeID)
 	}
 	n.RunOnStartup = runOnStartup
+	n.RunAsService = runAsService
 	n.RunMode = runMode
 	store := h.store
 	h.mu.Unlock()
 	if store != nil {
-		_ = store.UpdateRemoteNodeLaunchSettings(nodeID, runOnStartup, runMode)
+		_ = store.UpdateRemoteNodeLaunchSettings(nodeID, runOnStartup, runAsService, runMode)
 	}
 	return nil
 }
@@ -520,6 +526,7 @@ func (h *Hub) RegisterNode(_ context.Context, req *RegisterRequest) (*RegisterRe
 	paused := true
 	autoUpdate := true
 	runOnStartup := false
+	runAsService := false
 	runMode := "windowed"
 	allowCPUForGPU := false
 	allowGPUForCPU := false
@@ -531,6 +538,7 @@ func (h *Hub) RegisterNode(_ context.Context, req *RegisterRequest) (*RegisterRe
 		paused = existing.Paused
 		autoUpdate = existing.AutoUpdate
 		runOnStartup = existing.RunOnStartup
+		runAsService = existing.RunAsService
 		if existing.RunMode == "tray" {
 			runMode = "tray"
 		}
@@ -563,6 +571,7 @@ func (h *Hub) RegisterNode(_ context.Context, req *RegisterRequest) (*RegisterRe
 		Incompatible:          !compatible,
 		AutoUpdate:            autoUpdate,
 		RunOnStartup:          runOnStartup,
+		RunAsService:          runAsService,
 		RunMode:               runMode,
 		AllowCPUForGPU:        allowCPUForGPU,
 		AllowGPUForCPU:        allowGPUForCPU,
@@ -598,6 +607,7 @@ func (h *Hub) RegisterNode(_ context.Context, req *RegisterRequest) (*RegisterRe
 			IOWorkers:     node.Workers.IO,
 			AutoUpdate:    node.AutoUpdate,
 			RunOnStartup:   node.RunOnStartup,
+			RunAsService:   node.RunAsService,
 			RunMode:        node.RunMode,
 			AllowCPUForGPU: node.AllowCPUForGPU,
 			AllowGPUForCPU: node.AllowGPUForCPU,
@@ -607,6 +617,7 @@ func (h *Hub) RegisterNode(_ context.Context, req *RegisterRequest) (*RegisterRe
 	}
 	wCopy := node.Workers
 	startupCopy := node.RunOnStartup
+	serviceCopy := node.RunAsService
 	log.Printf("Remote node registered: id=%q hostname=%q v%s os=%s/%s cpu=%d nvenc=%v compatible=%v",
 		node.NodeID, node.Hostname, req.Version, req.OS, req.Arch, node.CPUCores, node.HasNVENC, compatible)
 	return &RegisterResponse{
@@ -616,6 +627,7 @@ func (h *Hub) RegisterNode(_ context.Context, req *RegisterRequest) (*RegisterRe
 		HeartbeatIntervalSec: 5,
 		Workers:              &wCopy,
 		RunOnStartup:         &startupCopy,
+		RunAsService:         &serviceCopy,
 		RunMode:              node.RunMode,
 	}, nil
 }
@@ -765,6 +777,7 @@ func (h *Hub) Heartbeat(_ context.Context, req *HeartbeatRequest) (*HeartbeatRes
 	var updateFilename string
 	var httpPort int
 	var runOnStartup bool
+	var runAsService bool
 	var runMode string
 	var onHeartbeat func(nodeID string, activeJobIDs []string)
 	store := h.store
@@ -796,6 +809,7 @@ func (h *Hub) Heartbeat(_ context.Context, req *HeartbeatRequest) (*HeartbeatRes
 		cacheDir = n.CacheDir
 		wCopy = n.Workers
 		runOnStartup = n.RunOnStartup
+		runAsService = n.RunAsService
 		runMode = n.RunMode
 		if runMode != "tray" {
 			runMode = "windowed"
@@ -836,6 +850,7 @@ func (h *Hub) Heartbeat(_ context.Context, req *HeartbeatRequest) (*HeartbeatRes
 		Workers:         &wCopy,
 		CancelledJobIDs: cancelledIDs,
 		RunOnStartup:    &runOnStartup,
+		RunAsService:    &runAsService,
 		RunMode:         runMode,
 	}
 	if updateFilename != "" {

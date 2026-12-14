@@ -46,7 +46,7 @@ export function Dashboard({
   activeJobsNode,
   jobTabsNode,
 }: DashboardProps) {
-  const [granularity, setGranularity] = useState<'minute' | '10m' | 'hourly' | 'daily' | 'weekly'>('minute');
+  const [granularity, setGranularity] = useState<'hourly' | 'daily' | 'weekly'>('hourly');
   const [hiddenHistorySeries, setHiddenHistorySeries] = useState<Record<string, boolean>>({ saved_gb: true });
   const [hiddenNodeSeries, setHiddenNodeSeries] = useState<Record<string, boolean>>({});
   const [stats, setStats] = useState<DashboardStats | null>(null);
@@ -78,7 +78,7 @@ export function Dashboard({
     api.getSettings()
       .then((s) => {
         const g = s?.job_history_granularity;
-        if (g === 'minute' || g === '10m' || g === 'hourly' || g === 'daily' || g === 'weekly') {
+        if (g === 'hourly' || g === 'daily' || g === 'weekly') {
           setGranularity(g);
         }
       })
@@ -644,14 +644,14 @@ export function Dashboard({
 
           <div className="mt-3 flex justify-center">
             <div className="inline-flex rounded-lg border border-neutral-800 bg-black p-0.5 text-xs">
-              {(['minute', '10m', 'hourly', 'daily', 'weekly'] as const).map((g) => (
+              {(['hourly', 'daily', 'weekly'] as const).map((g) => (
                 <button
                   key={g}
                   onClick={() => {
                     setGranularity(g);
                     api.updateSettings({ job_history_granularity: g }).catch(() => {});
                   }}
-                  className={`rounded-md px-2.5 py-1 ${g === '10m' ? '' : 'capitalize'} ${
+                  className={`rounded-md px-2.5 py-1 capitalize ${
                     granularity === g ? 'bg-sky-500/20 text-sky-300' : 'text-slate-400 hover:text-slate-200'
                   }`}
                 >

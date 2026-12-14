@@ -402,11 +402,15 @@ func (s *Server) handleSetNodeLaunchSettings(w http.ResponseWriter, r *http.Requ
 	}
 	var req struct {
 		RunOnStartup bool   `json:"run_on_startup"`
+		RunAsService bool   `json:"run_as_service"`
 		RunMode      string `json:"run_mode"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json"})
 		return
+	}
+	if req.RunAsService {
+		req.RunOnStartup = false
 	}
 	if req.RunMode != "tray" {
 		req.RunMode = "windowed"
@@ -415,13 +419,14 @@ func (s *Server) handleSetNodeLaunchSettings(w http.ResponseWriter, r *http.Requ
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "node hub unavailable"})
 		return
 	}
-	if err := s.hub.SetNodeLaunchSettings(id, req.RunOnStartup, req.RunMode); err != nil {
+	if err := s.hub.SetNodeLaunchSettings(id, req.RunOnStartup, req.RunAsService, req.RunMode); err != nil {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": err.Error()})
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"node_id":        id,
 		"run_on_startup": req.RunOnStartup,
+		"run_as_service": req.RunAsService,
 		"run_mode":       req.RunMode,
 	})
 }

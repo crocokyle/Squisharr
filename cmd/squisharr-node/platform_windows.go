@@ -126,6 +126,9 @@ func installedNodeExePath() string {
 // ensureLightweightInstall copies squisharr-node into %LocalAppData%\squisharr\squisharr-node.exe
 // when launched from Downloads or another temporary folder so startup entries persist cleanly.
 func ensureLightweightInstall() {
+	if isRunningAsService() {
+		return
+	}
 	exePath, err := os.Executable()
 	if err != nil {
 		return

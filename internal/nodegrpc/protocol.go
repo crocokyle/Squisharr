@@ -51,6 +51,7 @@ type RegisterResponse struct {
 	HeartbeatIntervalSec int          `json:"heartbeat_interval_sec"`
 	Workers              *NodeWorkers `json:"workers,omitempty"`
 	RunOnStartup         *bool        `json:"run_on_startup,omitempty"`
+	RunAsService         *bool        `json:"run_as_service,omitempty"`
 	RunMode              string       `json:"run_mode,omitempty"`
 }
 
@@ -81,6 +82,7 @@ type HeartbeatResponse struct {
 	UpdatePath      string       `json:"update_path,omitempty"`
 	HTTPPort        int          `json:"http_port,omitempty"`
 	RunOnStartup    *bool        `json:"run_on_startup,omitempty"`
+	RunAsService    *bool        `json:"run_as_service,omitempty"`
 	RunMode         string       `json:"run_mode,omitempty"`
 }
 

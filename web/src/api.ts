@@ -310,8 +310,8 @@ export const api = {
         body: JSON.stringify({ auto_workers }),
       },
     ),
-  setNodeLaunchSettings: (id: string, payload: { run_on_startup: boolean; run_mode: 'windowed' | 'tray' }) =>
-    req<{ node_id: string; run_on_startup: boolean; run_mode: 'windowed' | 'tray' }>(
+  setNodeLaunchSettings: (id: string, payload: { run_on_startup: boolean; run_as_service: boolean; run_mode: 'windowed' | 'tray' }) =>
+    req<{ node_id: string; run_on_startup: boolean; run_as_service: boolean; run_mode: 'windowed' | 'tray' }>(
       `/api/nodes/${encodeURIComponent(id)}/launch-settings`,
       {
         method: 'PUT',
@@ -424,6 +424,7 @@ export interface RemoteNode {
   incompatible?: boolean;
   auto_update?: boolean;
   run_on_startup?: boolean;
+  run_as_service?: boolean;
   run_mode?: 'windowed' | 'tray';
   allow_cpu_for_gpu?: boolean;
   allow_gpu_for_cpu?: boolean;

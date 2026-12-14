@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"flag"
 	"fmt"
 	"io"
 	"log"
@@ -33,6 +34,18 @@ import (
 )
 
 func main() {
+	fs := flag.NewFlagSet("squisharr-node", flag.ContinueOnError)
+	var (
+		flagConfigDir        = fs.String("config-dir", "", "override config directory")
+		flagInstallService   = fs.Bool("install-service", false, "install and start as a system service (SYSTEM on Windows, systemd on Linux)")
+		flagUninstallService = fs.Bool("uninstall-service", false, "stop and remove the system service")
+		flagServer           = fs.String("server", "", "central server gRPC address")
+		flagNodeID           = fs.String("node-id", "", "node identifier")
+		flagCacheDir         = fs.String("cache-dir", "", "node cache directory")
+	)
+	_ = fs.Parse(os.Args[1:])
+	configDirOverride = strings.TrimSpace(*flagConfigDir)
+
 	nodeLogBuf := logs.NewRingBuffer(2 << 20)
 	log.SetOutput(io.MultiWriter(os.Stderr, nodeLogBuf))
 
@@ -42,18 +55,62 @@ func main() {
 
 	hostname, _ := os.Hostname()
 	installDir := nodeInstallDir()
-	ensureLightweightInstall()
+	if !*flagInstallService && !*flagUninstallService {
+		ensureLightweightInstall()
+	}
+	envServer := strings.TrimSpace(*flagServer)
+	if envServer == "" {
+		envServer = os.Getenv("SERVER_URL")
+	}
+	envNodeID := strings.TrimSpace(*flagNodeID)
+	if envNodeID == "" {
+		envNodeID = os.Getenv("NODE_ID")
+	}
+	envCacheDir := strings.TrimSpace(*flagCacheDir)
+	if envCacheDir == "" {
+		envCacheDir = os.Getenv("SQUISHARR_CACHE_DIR")
+	}
 	serverAddr, nodeID, cacheDir := resolveNodeRuntimeConfig(
 		installDir,
-		os.Getenv("SERVER_URL"),
-		os.Getenv("NODE_ID"),
-		os.Getenv("SQUISHARR_CACHE_DIR"),
+		envServer,
+		envNodeID,
+		envCacheDir,
 		hostname,
 	)
+
+	if *flagInstallService {
+		if err := installSystemService(serverAddr, nodeID, cacheDir); err != nil {
+			log.Fatalf("install system service failed: %v", err)
+		}
+		return
+	}
+	if *flagUninstallService {
+		if err := uninstallSystemService(); err != nil {
+			log.Fatalf("uninstall system service failed: %v", err)
+		}
+		return
+	}
+
 	_ = os.MkdirAll(cacheDir, 0o755)
 	purgeNodeCacheDir(cacheDir)
 
+	runNode := func(ctx context.Context) {
+		runNodeLoop(ctx, nodeLogBuf, hostname, serverAddr, nodeID, cacheDir)
+	}
+	if handled, err := runAsServiceIfApplicable(runNode); handled {
+		if err != nil {
+			log.Fatalf("service run failed: %v", err)
+		}
+		return
+	}
+
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	runNode(ctx)
+}
+
+func runNodeLoop(ctx context.Context, nodeLogBuf *logs.RingBuffer, hostname, serverAddr, nodeID, cacheDir string) {
+	ctx, stop := context.WithCancel(ctx)
 	defer stop()
 
 	ffmpegPath, ffErr := ensureFFmpeg(ctx)
@@ -123,10 +180,16 @@ func main() {
 	jobCancels := map[string]context.CancelFunc{}
 	updating := false
 	var appliedStartup *bool
+	var appliedService *bool
 	appliedRunMode := ""
-	applyLaunch := func(startup *bool, runMode string) {
-		if startup != nil && (appliedStartup == nil || *appliedStartup != *startup) {
-			v := *startup
+	applyLaunch := func(startup, asService *bool, runMode string) {
+		effectiveStartup := startup
+		if asService != nil && *asService {
+			disabled := false
+			effectiveStartup = &disabled
+		}
+		if effectiveStartup != nil && (appliedStartup == nil || *appliedStartup != *effectiveStartup) {
+			v := *effectiveStartup
 			appliedStartup = &v
 			if err := setStartupEnabled(v); err != nil {
 				log.Printf("startup setting warning: %v", err)
@@ -134,13 +197,24 @@ func main() {
 				log.Printf("Node run-on-startup set to %v", v)
 			}
 		}
+		if asService != nil && (appliedService == nil || *appliedService != *asService) {
+			v := *asService
+			appliedService = &v
+			if err := setServiceEnabled(v, serverAddr, nodeID, cacheDir); err != nil {
+				log.Printf("system service setting warning: %v", err)
+			} else {
+				log.Printf("Node system service set to %v", v)
+			}
+		}
 		if runMode != "" && runMode != appliedRunMode {
 			appliedRunMode = runMode
-			applyRunMode(runMode, nodeID, stop)
+			if !isRunningAsService() {
+				applyRunMode(runMode, nodeID, stop)
+			}
 			log.Printf("Node run mode set to %s", runMode)
 		}
 	}
-	applyLaunch(regResp.RunOnStartup, regResp.RunMode)
+	applyLaunch(regResp.RunOnStartup, regResp.RunAsService, regResp.RunMode)
 	workers := nodegrpc.NodeWorkers{CPU: 1, IO: 1}
 	if hasNVENC {
 		workers.GPU = 1
@@ -216,7 +290,7 @@ func main() {
 					workers = *hbResp.Workers
 					activeMu.Unlock()
 				}
-				applyLaunch(hbResp.RunOnStartup, hbResp.RunMode)
+				applyLaunch(hbResp.RunOnStartup, hbResp.RunAsService, hbResp.RunMode)
 				if len(hbResp.CancelledJobIDs) > 0 {
 					activeMu.Lock()
 					for _, cid := range hbResp.CancelledJobIDs {
@@ -503,6 +577,15 @@ func applySelfUpdateAndRestart(ctx context.Context, updateURL string) error {
 			_ = os.Remove(tmpPath)
 			return fmt.Errorf("replace binary: %w", err)
 		}
+	}
+
+	if isRunningAsService() {
+		log.Printf("Updated binary installed; exiting so service manager restarts squisharr-node")
+		if runtime.GOOS == "windows" {
+			// Non-zero exit triggers SCM failure recovery restart action.
+			os.Exit(1)
+		}
+		os.Exit(0)
 	}
 
 	cmd := exec.Command(exePath, os.Args[1:]...)

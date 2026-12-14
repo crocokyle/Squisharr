@@ -37,3 +37,26 @@ func TestResolveNodeRuntimeConfigPersistsAcrossRestarts(t *testing.T) {
 		t.Fatalf("expected updated persisted server new-server:9494, got %q", srv4)
 	}
 }
+
+func TestBuildSystemServiceConfigAndOverride(t *testing.T) {
+	orig := configDirOverride
+	t.Cleanup(func() { configDirOverride = orig })
+
+	customDir := t.TempDir()
+	configDirOverride = customDir
+	if got := nodeInstallDir(); got != customDir {
+		t.Fatalf("expected nodeInstallDir()=%q, got %q", customDir, got)
+	}
+
+	cfg := buildSystemServiceConfig("mint-docker-01:9494", "KYLES-PC", "")
+	expectedCache := filepath.Join(systemNodeConfigDir(), "node-cache")
+	if cfg.ServerURL != "mint-docker-01:9494" || cfg.NodeID != "KYLES-PC" || cfg.CacheDir != expectedCache {
+		t.Fatalf("unexpected service config: %+v", cfg)
+	}
+
+	customCache := filepath.Join(string(filepath.Separator), "mnt", "nvme-cache")
+	cfgCustom := buildSystemServiceConfig("mint-docker-01:9494", "KYLES-PC", customCache)
+	if cfgCustom.CacheDir != customCache {
+		t.Fatalf("expected custom cache %q to be preserved, got %q", customCache, cfgCustom.CacheDir)
+	}
+}
