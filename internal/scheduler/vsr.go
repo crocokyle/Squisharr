@@ -67,6 +67,23 @@ func (s *Scheduler) SetLocalVSREnabled(enabled bool) error {
 	return nil
 }
 
+// ResumeLocalVSR reconciles any pending local VSR install or uninstall left incomplete across a restart.
+func (s *Scheduler) ResumeLocalVSR(ctx context.Context) {
+	if s.localVSR == nil || s.store == nil {
+		return
+	}
+	v, err := s.store.GetAppSetting("local_vsr_enabled")
+	if err != nil {
+		return
+	}
+	if v == "true" && !s.localVSR.IsInstalled() {
+		hasNVENC := s.encoder != nil && s.encoder.Name() == "nvenc"
+		s.localVSR.SyncDesired(ctx, true, hasNVENC)
+	} else if v == "false" && s.localVSR.IsInstalled() {
+		s.localVSR.SyncDesired(ctx, false, false)
+	}
+}
+
 func (s *Scheduler) dispatchSubtitleRemovalIfIdle(ctx context.Context, queued []db.Job) {
 	if s.vsrActive.Load() {
 		return

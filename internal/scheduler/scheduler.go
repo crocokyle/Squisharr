@@ -1220,6 +1220,8 @@ func (p *slotPool) release(jobID string, heldSlot db.WorkerType, wasDelivery boo
 // Start runs the background worker dispatch loop until ctx is canceled,
 // respecting live GPU, CPU, and I/O worker concurrency limits.
 func (s *Scheduler) Start(ctx context.Context) {
+	s.ResumeLocalVSR(ctx)
+
 	ticker := time.NewTicker(2 * time.Second)
 	defer ticker.Stop()
 	purgeTicker := time.NewTicker(10 * time.Minute)
