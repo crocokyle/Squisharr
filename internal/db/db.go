@@ -1122,6 +1122,72 @@ func (d *DB) ListPrunableLogPathsForFile(fileID int64, keepPerFile int) ([]strin
 	return out, rows.Err()
 }
 
+// PrunableJobArtifact identifies a pruned job's ID and stored log path.
+type PrunableJobArtifact struct {
+	JobID   string
+	LogPath string
+}
+
+// ListPrunableJobArtifactsForFile returns finished jobs for fileID beyond the keepPerFile most recent jobs.
+func (d *DB) ListPrunableJobArtifactsForFile(fileID int64, keepPerFile int) ([]PrunableJobArtifact, error) {
+	if keepPerFile <= 0 {
+		return nil, nil
+	}
+	rows, err := d.sql.Query(
+		`SELECT id, log_path FROM jobs
+		 WHERE file_id = ? AND status IN ('success', 'failed', 'cancelled', 'skipped')
+		 ORDER BY COALESCE(finished_at, queued_at) DESC, rowid DESC
+		 LIMIT -1 OFFSET ?`,
+		fileID, keepPerFile,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []PrunableJobArtifact
+	for rows.Next() {
+		var a PrunableJobArtifact
+		if err := rows.Scan(&a.JobID, &a.LogPath); err != nil {
+			return nil, err
+		}
+		if a.JobID != "" {
+			out = append(out, a)
+		}
+	}
+	return out, rows.Err()
+}
+
+// ListAllPrunableJobArtifacts returns finished jobs across every media_file beyond the keepPerFile most recent jobs per file.
+func (d *DB) ListAllPrunableJobArtifacts(keepPerFile int) ([]PrunableJobArtifact, error) {
+	if keepPerFile <= 0 {
+		return nil, nil
+	}
+	rows, err := d.sql.Query(
+		`SELECT id, log_path FROM (
+			SELECT id, log_path,
+				ROW_NUMBER() OVER (PARTITION BY file_id ORDER BY COALESCE(finished_at, queued_at) DESC, rowid DESC) AS rn
+			FROM jobs
+			WHERE status IN ('success', 'failed', 'cancelled', 'skipped')
+		) WHERE rn > ?`,
+		keepPerFile,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []PrunableJobArtifact
+	for rows.Next() {
+		var a PrunableJobArtifact
+		if err := rows.Scan(&a.JobID, &a.LogPath); err != nil {
+			return nil, err
+		}
+		if a.JobID != "" {
+			out = append(out, a)
+		}
+	}
+	return out, rows.Err()
+}
+
 // ListAllPrunableLogPaths returns all log_paths across every media_file beyond the keepPerFile most recent logged jobs per file.
 func (d *DB) ListAllPrunableLogPaths(keepPerFile int) ([]string, error) {
 	if keepPerFile <= 0 {

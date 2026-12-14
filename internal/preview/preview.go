@@ -42,6 +42,16 @@ func PreviewPaths(configDir, jobID string) (beforePath, afterPath string) {
 	return filepath.Join(dir, jobID+"_before.jpg"), filepath.Join(dir, jobID+"_after.jpg")
 }
 
+// DeletePreviews removes any before/after preview JPEGs stored for jobID.
+func DeletePreviews(configDir, jobID string) {
+	if configDir == "" || jobID == "" {
+		return
+	}
+	beforePath, afterPath := PreviewPaths(configDir, jobID)
+	_ = os.Remove(beforePath)
+	_ = os.Remove(afterPath)
+}
+
 // FindPeakBitrateTimestamp samples up to 4 short 2-second intervals across the video
 // using fast keyframe seeking and returns the timestamp in the highest-bitrate window.
 func FindPeakBitrateTimestamp(ctx context.Context, ffprobePath, inputPath string, durationSec float64) float64 {

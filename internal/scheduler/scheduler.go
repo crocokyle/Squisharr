@@ -358,45 +358,51 @@ func (s *Scheduler) SetMaxLogsPerFile(n int) {
 	}
 }
 
-// PruneFileLogs removes stored log files for fileID exceeding MaxLogsPerFile and clears their DB log_path.
+// PruneFileLogs removes stored log files and preview screenshots for fileID exceeding MaxLogsPerFile.
 func (s *Scheduler) PruneFileLogs(fileID int64) int {
 	keep := s.GetMaxLogsPerFile()
 	if keep <= 0 || s.store == nil {
 		return 0
 	}
-	paths, err := s.store.ListPrunableLogPathsForFile(fileID, keep)
-	if err != nil || len(paths) == 0 {
+	items, err := s.store.ListPrunableJobArtifactsForFile(fileID, keep)
+	if err != nil || len(items) == 0 {
 		return 0
 	}
 	pruned := 0
-	for _, rel := range paths {
-		if s.logStore != nil {
-			_ = s.logStore.DeleteLog(rel)
-		}
-		if err := s.store.ClearPrunedLogPath(rel); err == nil {
-			pruned++
+	for _, item := range items {
+		preview.DeletePreviews(s.cfg.ConfigDir, item.JobID)
+		if item.LogPath != "" {
+			if s.logStore != nil {
+				_ = s.logStore.DeleteLog(item.LogPath)
+			}
+			if err := s.store.ClearPrunedLogPath(item.LogPath); err == nil {
+				pruned++
+			}
 		}
 	}
 	return pruned
 }
 
-// PruneAllLogs removes stored log files across all media files exceeding MaxLogsPerFile.
+// PruneAllLogs removes stored log files and preview screenshots across all media files exceeding MaxLogsPerFile.
 func (s *Scheduler) PruneAllLogs() (int, error) {
 	keep := s.GetMaxLogsPerFile()
 	if keep <= 0 || s.store == nil {
 		return 0, nil
 	}
-	paths, err := s.store.ListAllPrunableLogPaths(keep)
+	items, err := s.store.ListAllPrunableJobArtifacts(keep)
 	if err != nil {
 		return 0, err
 	}
 	pruned := 0
-	for _, rel := range paths {
-		if s.logStore != nil {
-			_ = s.logStore.DeleteLog(rel)
-		}
-		if err := s.store.ClearPrunedLogPath(rel); err == nil {
-			pruned++
+	for _, item := range items {
+		preview.DeletePreviews(s.cfg.ConfigDir, item.JobID)
+		if item.LogPath != "" {
+			if s.logStore != nil {
+				_ = s.logStore.DeleteLog(item.LogPath)
+			}
+			if err := s.store.ClearPrunedLogPath(item.LogPath); err == nil {
+				pruned++
+			}
 		}
 	}
 	return pruned, nil

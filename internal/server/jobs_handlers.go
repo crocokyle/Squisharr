@@ -240,6 +240,11 @@ func (s *Server) handleFileHistory(w http.ResponseWriter, r *http.Request) {
 	if jobs == nil {
 		jobs = []db.Job{}
 	}
+	if s.sched != nil {
+		if keep := s.sched.GetMaxLogsPerFile(); keep > 0 && len(jobs) > keep {
+			jobs = jobs[:keep]
+		}
+	}
 	for i := range jobs {
 		if jobs[i].Status != db.JobStatusSuccess {
 			continue
