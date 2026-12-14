@@ -26,6 +26,7 @@ import (
 	"github.com/crocokyle/Squisharr/internal/profile"
 	"github.com/crocokyle/Squisharr/internal/progress"
 	"github.com/crocokyle/Squisharr/internal/scanner"
+	"github.com/crocokyle/Squisharr/internal/vsr"
 	"github.com/google/uuid"
 )
 
@@ -77,6 +78,7 @@ type Scheduler struct {
 	hasOnlineVSRNodeFn    func() bool
 	vsrActive             atomic.Bool
 	vsrStreamURLFn        func(jobID, filePath string) string
+	localVSR              *vsr.Manager
 	serverIOCapMu         sync.Mutex
 	serverIORemoteCap     int
 	serverIORemoteCapAt   time.Time
@@ -147,6 +149,10 @@ func New(store *db.DB, logStore *logs.Store, cfg config.Config, encoder compiler
 			}
 		}
 	}
+	var localVSRMgr *vsr.Manager
+	if strings.TrimSpace(cfg.ConfigDir) != "" {
+		localVSRMgr = vsr.NewManager(cfg.ConfigDir)
+	}
 	s := &Scheduler{
 		store:              store,
 		logStore:           logStore,
@@ -166,6 +172,7 @@ func New(store *db.DB, logStore *logs.Store, cfg config.Config, encoder compiler
 		activeCancels:      make(map[string]context.CancelFunc),
 		liveLogs:           make(map[string]string),
 		deliveryPool:       newDeliveryLimiter(),
+		localVSR:           localVSRMgr,
 	}
 	s.workModel = NewWorkModel()
 	s.burnMeter = NewBurnMeter(s.workModel)

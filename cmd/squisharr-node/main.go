@@ -27,6 +27,7 @@ import (
 	"github.com/crocokyle/Squisharr/internal/preview"
 	"github.com/crocokyle/Squisharr/internal/progress"
 	"github.com/crocokyle/Squisharr/internal/version"
+	"github.com/crocokyle/Squisharr/internal/vsr"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
@@ -152,10 +153,10 @@ func runNodeLoop(ctx context.Context, nodeLogBuf *logs.RingBuffer, hostname, ser
 	}
 	defer conn.Close()
 
-	vsrMgr := newVSRManager(nodeInstallDir())
+	vsrMgr := vsr.NewManager(nodeInstallDir())
 
 	register := func() (nodegrpc.RegisterResponse, error) {
-		vsrStatus, vsrErr := vsrMgr.getState()
+		vsrStatus, vsrErr := vsrMgr.GetState()
 		var resp nodegrpc.RegisterResponse
 		rerr := conn.Invoke(ctx, "/"+nodegrpc.ServiceName+"/RegisterNode", &nodegrpc.RegisterRequest{
 			NodeID:           nodeID,
@@ -227,7 +228,7 @@ func runNodeLoop(ctx context.Context, nodeLogBuf *logs.RingBuffer, hostname, ser
 		if vsrEnabled != nil && (appliedVSR == nil || *appliedVSR != *vsrEnabled) {
 			v := *vsrEnabled
 			appliedVSR = &v
-			vsrMgr.syncDesired(ctx, v, hasNVENC)
+			vsrMgr.SyncDesired(ctx, v, hasNVENC)
 		}
 		if runMode != "" && runMode != appliedRunMode {
 			appliedRunMode = runMode
@@ -273,7 +274,7 @@ func runNodeLoop(ctx context.Context, nodeLogBuf *logs.RingBuffer, hostname, ser
 				activeMu.Unlock()
 				cpuPct, ioWaitPct := cpuSampler.SampleBreakdown()
 				gpu := metrics.SampleGPU()
-				vsrStatus, vsrErr := vsrMgr.getState()
+				vsrStatus, vsrErr := vsrMgr.GetState()
 				var hbResp nodegrpc.HeartbeatResponse
 				hbCtx, hbCancel := context.WithTimeout(ctx, 10*time.Second)
 				hbErr := conn.Invoke(hbCtx, "/"+nodegrpc.ServiceName+"/Heartbeat", &nodegrpc.HeartbeatRequest{
@@ -374,7 +375,7 @@ func runNodeLoop(ctx context.Context, nodeLogBuf *logs.RingBuffer, hostname, ser
 					NodeID:            nodeID,
 					HasNVENC:          hasNVENC,
 					HasOpenCLTonemap:  hasOpenCL,
-					VSRInstalled:      vsrMgr.isInstalled(),
+					VSRInstalled:      vsrMgr.IsInstalled(),
 					ActiveWorkers:     nodegrpc.NodeWorkers{GPU: aGPU, CPU: aCPU, IO: aIO},
 					PendingDeliveries: pendingDel,
 				}, &claimResp)
@@ -628,7 +629,7 @@ func applySelfUpdateAndRestart(ctx context.Context, updateURL string) error {
 	return nil
 }
 
-func runRemoteJob(jobCtx, rootCtx context.Context, jobCancel context.CancelFunc, conn *grpc.ClientConn, serverAddr, nodeID, cacheDir, ffmpegPath string, vsrMgr *vsrManager, job nodegrpc.ClaimJobResponse, onTranscodeDone func()) {
+func runRemoteJob(jobCtx, rootCtx context.Context, jobCancel context.CancelFunc, conn *grpc.ClientConn, serverAddr, nodeID, cacheDir, ffmpegPath string, vsrMgr *vsr.Manager, job nodegrpc.ClaimJobResponse, onTranscodeDone func()) {
 	ctx := jobCtx
 	log.Printf("Claimed job %s (%s): %s", job.JobID, job.WorkerType, job.InputPath)
 	start := time.Now()
@@ -691,7 +692,7 @@ func runRemoteJob(jobCtx, rootCtx context.Context, jobCancel context.CancelFunc,
 	defer os.Remove(tempOut)
 
 	if job.JobKind == "subtitle_removal" {
-		if vsrMgr == nil || !vsrMgr.isInstalled() {
+		if vsrMgr == nil || !vsrMgr.IsInstalled() {
 			reportCompletion(ctx, conn, nodeID, job.JobID, -1, "VSR runtime not installed on node", logBuf.String(), time.Since(start), nil)
 			return
 		}
@@ -728,7 +729,7 @@ func runRemoteJob(jobCtx, rootCtx context.Context, jobCancel context.CancelFunc,
 			}, &r)
 			pCancel()
 		}
-		hitTS, vsrErr := vsrMgr.runJob(ctx, ffmpegPath, inputPath, tempOut,
+		hitTS, vsrErr := vsrMgr.RunJob(ctx, ffmpegPath, inputPath, tempOut,
 			func(line string) {
 				logMu.Lock()
 				fmt.Fprintln(&logBuf, line)

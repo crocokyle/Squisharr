@@ -332,7 +332,7 @@ export function NodeSettingsModal({
                   />
                 </button>
               </div>
-              <div className="flex items-center justify-between gap-3 rounded-lg border border-neutral-800/80 bg-black/60 px-3 py-2.5 text-xs">
+          <div className="flex items-center justify-between gap-3 rounded-lg border border-neutral-800/80 bg-black/60 px-3 py-2.5 text-xs">
                 <div>
                   <div className="font-medium text-neutral-200">Install as service</div>
                   <div className="text-[11px] text-neutral-500">
@@ -398,7 +398,9 @@ export function NodeSettingsModal({
                   ))}
                 </div>
               </div>
-              <div className="flex items-center justify-between gap-3 rounded-lg border border-neutral-800/80 bg-black/60 px-3 py-2.5 text-xs">
+            </>
+          )}
+          <div className="flex items-center justify-between gap-3 rounded-lg border border-neutral-800/80 bg-black/60 px-3 py-2.5 text-xs">
                 <div className="min-w-0">
                   <div className="flex items-center gap-2">
                     <span className="font-medium text-neutral-200">Subtitle Removal (VSR)</span>
@@ -439,7 +441,7 @@ export function NodeSettingsModal({
                   type="button"
                   disabled={
                     togglingVSR ||
-                    !node.online ||
+                    (!node.is_local && !node.online) ||
                     node.vsr_status === 'installing' ||
                     node.vsr_status === 'uninstalling'
                   }
@@ -450,7 +452,7 @@ export function NodeSettingsModal({
                     try {
                       await api.setNodeVSR(node.node_id, next);
                       setVsrEnabledLocal(next);
-                      if (next) {
+                      if (next && !node.is_local) {
                         setUacPromptContext('vsr');
                       }
                       onSaved({
@@ -479,8 +481,6 @@ export function NodeSettingsModal({
                     : 'Install VSR'}
                 </button>
               </div>
-            </>
-          )}
           <div className="rounded-lg border border-neutral-800/80 bg-black/60 px-3 py-2 text-xs text-neutral-400 space-y-1">
             <div className="flex items-center justify-between">
               <span>Node Version</span>

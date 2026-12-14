@@ -57,8 +57,9 @@ func (s *Server) handleSearchLibraryFiles(w http.ResponseWriter, r *http.Request
 }
 
 func (s *Server) handleVSRHealth(w http.ResponseWriter, r *http.Request) {
-	nodeVSRReady := s.hub != nil && s.hub.HasOnlineVSRNode()
-	nodeVSREnabled := s.hub != nil && s.hub.HasAnyVSRNode()
+	_, _, localVSREnabled := s.sched.LocalVSRStatus()
+	nodeVSRReady := (s.hub != nil && s.hub.HasOnlineVSRNode()) || s.sched.HasLocalVSRInstalled()
+	nodeVSREnabled := (s.hub != nil && s.hub.HasAnyVSRNode()) || localVSREnabled
 	vsrURL, _ := s.store.GetAppSetting("vsr_sidecar_url")
 	vsrURL = strings.TrimRight(strings.TrimSpace(vsrURL), "/")
 	if vsrURL == "" {
@@ -107,9 +108,10 @@ func (s *Server) handleVSREnqueue(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	vsrURL, _ := s.store.GetAppSetting("vsr_sidecar_url")
-	hasNodeVSR := s.hub != nil && s.hub.HasAnyVSRNode()
+	_, _, localVSREnabled := s.sched.LocalVSRStatus()
+	hasNodeVSR := (s.hub != nil && s.hub.HasAnyVSRNode()) || localVSREnabled
 	if strings.TrimSpace(vsrURL) == "" && !hasNodeVSR {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "configure a VSR sidecar URL or install VSR on a remote node before queuing subtitle removal"})
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "configure a VSR sidecar URL or install VSR on the server or a remote node before queuing subtitle removal"})
 		return
 	}
 	if r.Host != "" {

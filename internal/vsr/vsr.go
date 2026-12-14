@@ -1,4 +1,4 @@
-package main
+package vsr
 
 import (
 	"archive/tar"
@@ -27,15 +27,15 @@ const (
 	uvLinuxURL    = "https://github.com/astral-sh/uv/releases/latest/download/uv-x86_64-unknown-linux-gnu.tar.gz"
 )
 
-type vsrManager struct {
+type Manager struct {
 	mu      sync.Mutex
 	baseDir string
 	status  string // "not_installed", "installing", "installed", "uninstalling", "error"
 	errMsg  string
 }
 
-func newVSRManager(installDir string) *vsrManager {
-	m := &vsrManager{
+func NewManager(installDir string) *Manager {
+	m := &Manager{
 		baseDir: filepath.Join(installDir, "vsr"),
 		status:  "not_installed",
 	}
@@ -45,26 +45,26 @@ func newVSRManager(installDir string) *vsrManager {
 	return m
 }
 
-func (m *vsrManager) venvPythonPath() string {
+func (m *Manager) venvPythonPath() string {
 	if runtime.GOOS == "windows" {
 		return filepath.Join(m.baseDir, "venv", "Scripts", "python.exe")
 	}
 	return filepath.Join(m.baseDir, "venv", "bin", "python")
 }
 
-func (m *vsrManager) readyMarkerPath() string {
+func (m *Manager) readyMarkerPath() string {
 	return filepath.Join(m.baseDir, "vsr-ready.json")
 }
 
-func (m *vsrManager) runnerScriptPath() string {
+func (m *Manager) runnerScriptPath() string {
 	return filepath.Join(m.baseDir, "vsr_runner.py")
 }
 
-func (m *vsrManager) repoDir() string {
+func (m *Manager) repoDir() string {
 	return filepath.Join(m.baseDir, "repo")
 }
 
-func (m *vsrManager) hasReadyFiles() bool {
+func (m *Manager) hasReadyFiles() bool {
 	data, err := os.ReadFile(m.readyMarkerPath())
 	if err != nil {
 		return false
@@ -84,19 +84,19 @@ func (m *vsrManager) hasReadyFiles() bool {
 	return true
 }
 
-func (m *vsrManager) getState() (status, errMsg string) {
+func (m *Manager) GetState() (status, errMsg string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.status, m.errMsg
 }
 
-func (m *vsrManager) isInstalled() bool {
+func (m *Manager) IsInstalled() bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.status == "installed"
 }
 
-func (m *vsrManager) syncDesired(ctx context.Context, desired bool, hasNVENC bool) {
+func (m *Manager) SyncDesired(ctx context.Context, desired bool, hasNVENC bool) {
 	m.mu.Lock()
 	cur := m.status
 	if desired {
@@ -138,7 +138,7 @@ func (m *vsrManager) syncDesired(ctx context.Context, desired bool, hasNVENC boo
 	}()
 }
 
-func (m *vsrManager) install(ctx context.Context, hasNVENC bool) error {
+func (m *Manager) install(ctx context.Context, hasNVENC bool) error {
 	log.Printf("Installing VSR runtime into %s (cuda=%v)...", m.baseDir, hasNVENC)
 	if err := os.MkdirAll(m.baseDir, 0o755); err != nil {
 		return err
@@ -237,7 +237,7 @@ func (m *vsrManager) install(ctx context.Context, hasNVENC bool) error {
 	return nil
 }
 
-func (m *vsrManager) uninstall() error {
+func (m *Manager) uninstall() error {
 	log.Printf("Uninstalling VSR runtime from %s...", m.baseDir)
 	if err := os.RemoveAll(m.baseDir); err != nil {
 		return err
@@ -250,7 +250,7 @@ func (m *vsrManager) uninstall() error {
 	return nil
 }
 
-func (m *vsrManager) ensureUV(ctx context.Context) (string, error) {
+func (m *Manager) ensureUV(ctx context.Context) (string, error) {
 	if p, err := exec.LookPath("uv"); err == nil {
 		return p, nil
 	}
@@ -352,7 +352,7 @@ func (m *vsrManager) ensureUV(ctx context.Context) (string, error) {
 	return "", fmt.Errorf("%s not found in uv archive", binName)
 }
 
-func (m *vsrManager) downloadAndPatchVSRRepo(ctx context.Context) error {
+func (m *Manager) downloadAndPatchVSRRepo(ctx context.Context) error {
 	repoDir := m.repoDir()
 	_ = os.RemoveAll(repoDir)
 	if err := os.MkdirAll(repoDir, 0o755); err != nil {
@@ -430,7 +430,7 @@ func (m *vsrManager) downloadAndPatchVSRRepo(ctx context.Context) error {
 	return nil
 }
 
-func (m *vsrManager) runJob(
+func (m *Manager) RunJob(
 	ctx context.Context,
 	ffmpegPath, inputPath, outputPath string,
 	onLog func(string),

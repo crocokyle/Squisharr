@@ -14,10 +14,50 @@ import (
 
 	"github.com/crocokyle/Squisharr/internal/compiler"
 	"github.com/crocokyle/Squisharr/internal/db"
+	"github.com/crocokyle/Squisharr/internal/preview"
 	"github.com/crocokyle/Squisharr/internal/profile"
 	"github.com/crocokyle/Squisharr/internal/scanner"
 	"github.com/google/uuid"
 )
+
+// LocalVSRStatus returns the server's built-in VSR installation status, error, and desired enabled state.
+func (s *Scheduler) LocalVSRStatus() (status, errMsg string, enabled bool) {
+	if s.store != nil {
+		if v, err := s.store.GetAppSetting("local_vsr_enabled"); err == nil && v == "true" {
+			enabled = true
+		}
+	}
+	if s.localVSR == nil {
+		return "not_installed", "", enabled
+	}
+	st, errS := s.localVSR.GetState()
+	if st == "installed" || st == "installing" {
+		enabled = true
+	}
+	return st, errS, enabled
+}
+
+// HasLocalVSRInstalled reports whether the server's built-in VSR runtime is installed and ready.
+func (s *Scheduler) HasLocalVSRInstalled() bool {
+	return s.localVSR != nil && s.localVSR.IsInstalled()
+}
+
+// SetLocalVSREnabled starts installing or uninstalling the built-in VSR runtime on the server.
+func (s *Scheduler) SetLocalVSREnabled(enabled bool) error {
+	if s.localVSR == nil {
+		return fmt.Errorf("local VSR manager unavailable (missing config directory)")
+	}
+	if s.store != nil {
+		val := "false"
+		if enabled {
+			val = "true"
+		}
+		_ = s.store.SetAppSetting("local_vsr_enabled", val)
+	}
+	hasNVENC := s.encoder != nil && s.encoder.Name() == "nvenc"
+	s.localVSR.SyncDesired(context.Background(), enabled, hasNVENC)
+	return nil
+}
 
 func (s *Scheduler) dispatchSubtitleRemovalIfIdle(ctx context.Context, queued []db.Job) {
 	if s.vsrActive.Load() {
@@ -109,8 +149,14 @@ func (s *Scheduler) runSubtitleRemovalJob(ctx context.Context, job db.Job) {
 
 	vsrURL, _ := s.store.GetAppSetting("vsr_sidecar_url")
 	vsrURL = strings.TrimRight(strings.TrimSpace(vsrURL), "/")
-	if vsrURL == "" {
-		finishFailed(mf, "vsr_sidecar_url is not configured")
+	useLocalVSR := s.localVSR != nil && s.localVSR.IsInstalled()
+	if !useLocalVSR && vsrURL == "" {
+		finishFailed(mf, "vsr_sidecar_url is not configured and local server VSR is not installed")
+		return
+	}
+
+	if useLocalVSR {
+		s.runLocalSubtitleRemovalJob(jobCtx, start, job, mf, lib, appendLog, func() string { return logBuf.String() }, finishFailed)
 		return
 	}
 
@@ -286,6 +332,118 @@ func (s *Scheduler) runSubtitleRemovalJob(ctx context.Context, job db.Job) {
 	job.DurationMS = fin.Sub(start).Milliseconds()
 	if s.logStore != nil {
 		if rel, sz, err := s.logStore.WriteJobLog(job.ID, logBuf.String()); err == nil {
+			job.LogPath = rel
+			job.LogSizeBytes = sz
+		}
+	}
+	_ = s.store.UpdateJobCompletion(&job)
+	if verErr == nil && job.Status == db.JobStatusSuccess {
+		s.requeueAfterSubtitleRemoval(jobCtx, *mf, *lib, finalPath)
+	}
+}
+
+func (s *Scheduler) runLocalSubtitleRemovalJob(
+	jobCtx context.Context,
+	start time.Time,
+	job db.Job,
+	mf *db.MediaFile,
+	lib *db.Library,
+	appendLog func(string),
+	getLog func() string,
+	finishFailed func(*db.MediaFile, string),
+) {
+	cacheDir := strings.TrimSpace(lib.CacheDir)
+	if cacheDir == "" {
+		cacheDir = s.GetCacheDir()
+	}
+	if cacheDir == "" {
+		cacheDir = os.TempDir()
+	}
+	_ = os.MkdirAll(cacheDir, 0o755)
+	tempOut := filepath.Join(cacheDir, fmt.Sprintf("%s.vsr.out.mkv", job.ID))
+	defer os.Remove(tempOut)
+
+	appendLog(fmt.Sprintf("[vsr] mode=local_server file=%s", mf.Path))
+	if s.Tracker != nil {
+		s.Tracker.SetStage(job.ID, "Detecting subtitles (PaddleOCR)")
+	}
+
+	var lastStage string
+	var stageStart time.Time
+	hitTS, err := s.localVSR.RunJob(
+		jobCtx,
+		s.ffmpegPath,
+		mf.Path,
+		tempOut,
+		appendLog,
+		func(stage string, pct float64) {
+			if stage != lastStage {
+				lastStage = stage
+				stageStart = time.Now()
+			}
+			var eta float64
+			if pct > 0.5 && pct < 100 && !stageStart.IsZero() {
+				eta = time.Since(stageStart).Seconds() * (100.0 - pct) / pct
+			}
+			if s.Tracker != nil {
+				s.Tracker.SetStageProgress(job.ID, stage, pct, eta)
+			}
+		},
+	)
+	if err != nil {
+		finishFailed(mf, err.Error())
+		return
+	}
+
+	var stageFn func(string)
+	var copyBackFn func(int64, int64, float64)
+	if s.Tracker != nil {
+		stageFn = func(stage string) { s.Tracker.SetStage(job.ID, stage) }
+		copyBackFn = func(copied, total int64, rate float64) {
+			if total <= 0 {
+				return
+			}
+			pct := float64(copied) / float64(total) * 100
+			var eta float64
+			if rate > 0 {
+				eta = float64(total-copied) / rate
+			}
+			s.Tracker.SetStageProgress(job.ID, "Move to library", pct, eta)
+		}
+	}
+
+	var capturedPreviewTS float64
+	if s.cfg.ConfigDir != "" {
+		bp, ap := preview.PreviewPaths(s.cfg.ConfigDir, job.ID)
+		var ts float64
+		var perr error
+		if hitTS > 0 {
+			ts, perr = preview.CaptureComparisonPairAt(jobCtx, s.ffmpegPath, mf.Path, tempOut, hitTS, bp, ap)
+		} else {
+			ts, perr = preview.CaptureComparisonPair(jobCtx, s.ffmpegPath, s.ffprobePath, mf.Path, tempOut, 0, bp, ap)
+		}
+		if perr == nil {
+			capturedPreviewTS = ts
+		}
+	}
+
+	finalPath, ver, verErr := s.finalizeTranscode(
+		jobCtx, &job, *mf, *lib, false, 0, tempOut, ".mkv", stageFn, copyBackFn,
+	)
+	if verErr != nil {
+		appendLog("[vsr] finalize error: " + verErr.Error())
+	} else {
+		appendLog(fmt.Sprintf("[vsr] replaced=%s original=%d output=%d", finalPath, ver.OriginalSize, ver.OutputSize))
+		if capturedPreviewTS > 0 {
+			_ = s.store.SetJobPreviewTimestamp(job.ID, capturedPreviewTS)
+		}
+	}
+
+	fin := time.Now().UTC()
+	job.FinishedAt = &fin
+	job.DurationMS = fin.Sub(start).Milliseconds()
+	if s.logStore != nil {
+		if rel, sz, err := s.logStore.WriteJobLog(job.ID, getLog()); err == nil {
 			job.LogPath = rel
 			job.LogSizeBytes = sz
 		}

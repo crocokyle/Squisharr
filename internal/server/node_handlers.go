@@ -54,6 +54,7 @@ func (s *Server) handleListNodes(w http.ResponseWriter, r *http.Request) {
 	}
 	localSchedDec := s.sched.GetNodeScheduleDecision("local", localBase, now)
 	effLocal := s.sched.GetEffectiveNodeWorkers("local", localSchedDec.Caps, localAuto, hasNVENC)
+	localVSRStatus, localVSRErr, localVSREnabled := s.sched.LocalVSRStatus()
 	localNode := nodegrpc.RemoteNode{
 		NodeID:               "local",
 		Hostname:             s.localNodeDisplayName(),
@@ -78,6 +79,9 @@ func (s *Server) handleListNodes(w http.ResponseWriter, r *http.Request) {
 		HasNVENC:     hasNVENC,
 		Capabilities: nodegrpc.NodeCapabilities(hasNVENC),
 		CacheDir:     s.sched.GetCacheDir(),
+		VSREnabled:   localVSREnabled,
+		VSRStatus:    localVSRStatus,
+		VSRError:     localVSRErr,
 		CacheInput:   s.sched.GetCacheInput(),
 		Online:       true,
 		Paused:       s.sched.IsPaused(),
@@ -478,8 +482,8 @@ func (s *Server) handleSetNodeLaunchSettings(w http.ResponseWriter, r *http.Requ
 
 func (s *Server) handleSetNodeVSR(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	if id == "" || id == "local" {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "cannot configure VSR on local node"})
+	if id == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "node id is required"})
 		return
 	}
 	var req struct {
@@ -487,6 +491,17 @@ func (s *Server) handleSetNodeVSR(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json"})
+		return
+	}
+	if id == "local" {
+		if err := s.sched.SetLocalVSREnabled(req.VSREnabled); err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"node_id":     id,
+			"vsr_enabled": req.VSREnabled,
+		})
 		return
 	}
 	if s.hub == nil {
