@@ -16,7 +16,7 @@ interface AnswerRecord {
   earnedPoints: number;
 }
 
-const QUESTION_SECONDS = 20;
+const QUESTION_SECONDS = 15;
 
 const DIFFICULTIES = [
   {
@@ -252,7 +252,7 @@ export function MovieTriviaModal({ open, onClose }: MovieTriviaModalProps) {
             <div className="text-center space-y-1">
               <h3 className="text-sm font-semibold text-white">Choose Your Difficulty</h3>
               <p className="text-xs text-neutral-400">
-                10 screenshots · 20 seconds per question · Obscurity &amp; visual detail set each question&apos;s points
+                10 screenshots · 15 seconds per question · Obscurity &amp; visual detail set each question&apos;s points
               </p>
             </div>
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
