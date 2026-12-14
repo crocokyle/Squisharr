@@ -117,6 +117,7 @@ def run_vsr_sttn(input_path: str, output_path: str) -> None:
         # Invoke VSR in STTN mode
         env = os.environ.copy()
         env["VSR_MODE"] = "STTN"
+        env["QT_QPA_PLATFORM"] = "offscreen"
         cmd = [
             sys.executable,
             "-c",

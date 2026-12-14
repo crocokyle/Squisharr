@@ -3,7 +3,7 @@ FROM pytorch/pytorch:2.4.1-cuda12.4-cudnn9-runtime
 WORKDIR /app
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    ffmpeg git libgl1 libglib2.0-0 libgomp1 \
+    ffmpeg git libgl1 libegl1 libxkbcommon0 libdbus-1-3 libglib2.0-0 libgomp1 \
     && rm -rf /var/lib/apt/lists/*
 
 # Clone YaoFANGUK/video-subtitle-remover (Apache 2.0) + STTN (MIT)
