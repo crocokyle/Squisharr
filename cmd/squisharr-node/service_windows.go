@@ -178,6 +178,7 @@ func installSystemService(serverAddr, nodeID, cacheDir string) error {
 
 	// Configure automatic restart on failure so self-updates restart cleanly.
 	_ = exec.Command("sc", "failure", windowsServiceName, "reset=", "60", "actions=", "restart/2000/restart/2000/restart/2000").Run()
+	unregisterWindowsUninstallEntry(registry.CURRENT_USER)
 	registerWindowsUninstallEntry(registry.LOCAL_MACHINE, svcExe, sysDir)
 
 	st, err := s.Query()

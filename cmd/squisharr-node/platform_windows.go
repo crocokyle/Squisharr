@@ -144,7 +144,13 @@ func ensureLightweightInstall() {
 		return
 	}
 	target := installedNodeExePath()
-	defer registerWindowsUninstallEntry(registry.CURRENT_USER, target, filepath.Dir(target))
+	defer func() {
+		if isServiceInstalled() || hasWindowsUninstallEntry(registry.LOCAL_MACHINE) {
+			unregisterWindowsUninstallEntry(registry.CURRENT_USER)
+			return
+		}
+		registerWindowsUninstallEntry(registry.CURRENT_USER, target, filepath.Dir(target))
+	}()
 	if strings.EqualFold(filepath.Clean(exePath), filepath.Clean(target)) {
 		return
 	}
@@ -183,6 +189,15 @@ func registerWindowsUninstallEntry(root registry.Key, exePath, installDir string
 		}
 		_ = k.SetDWordValue("EstimatedSize", kb)
 	}
+}
+
+func hasWindowsUninstallEntry(root registry.Key) bool {
+	k, err := registry.OpenKey(root, windowsUninstallSubKey, registry.QUERY_VALUE)
+	if err != nil {
+		return false
+	}
+	k.Close()
+	return true
 }
 
 func unregisterWindowsUninstallEntry(root registry.Key) {
