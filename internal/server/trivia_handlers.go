@@ -2,6 +2,7 @@ package server
 
 import (
 	"encoding/json"
+	"image/jpeg"
 	"math"
 	"math/rand"
 	"net/http"
@@ -10,6 +11,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/crocokyle/Squisharr/internal/preview"
 )
@@ -27,11 +29,115 @@ type triviaQuestion struct {
 }
 
 var (
-	triviaTVEpisodeRe = regexp.MustCompile(`(?i)\s*[-._ ]+S\d{1,3}E\d{1,3}.*$`)
-	triviaYearRe      = regexp.MustCompile(`\((\d{4})\)`)
-	triviaSeasonDirRe = regexp.MustCompile(`(?i)^season\s*\d+$`)
-	triviaFranchiseRe = regexp.MustCompile(`(?i)\b(part\s+[ivx\d]+|chapter\s+\d+|vol\.?\s*\d+|[2-9]|ii|iii|iv)\b`)
+	triviaTVEpisodeRe     = regexp.MustCompile(`(?i)\s*[-._ ]+S\d{1,3}E\d{1,3}.*$`)
+	triviaYearRe          = regexp.MustCompile(`\((\d{4})\)`)
+	triviaSeasonDirRe     = regexp.MustCompile(`(?i)^season\s*\d+$`)
+	triviaFranchiseRe     = regexp.MustCompile(`(?i)\b(part\s+[ivx\d]+|chapter\s+\d+|vol\.?\s*\d+|[2-9]|ii|iii|iv)\b`)
+	screenshotObsCache    sync.Map // jobID -> int
 )
+
+// rateScreenshotObscurity inspects brightness, contrast, and edge detail of a JPEG frame
+// and returns a 0 (very clear/distinct) to 100 (dark/flat/abstract/hard) obscurity score.
+func rateScreenshotObscurity(jobID, jpegPath string) int {
+	if jobID != "" {
+		if v, ok := screenshotObsCache.Load(jobID); ok {
+			if n, ok2 := v.(int); ok2 {
+				return n
+			}
+		}
+	}
+	f, err := os.Open(jpegPath)
+	if err != nil {
+		return 50
+	}
+	defer f.Close()
+
+	img, err := jpeg.Decode(f)
+	if err != nil {
+		return 50
+	}
+	b := img.Bounds()
+	w, h := b.Dx(), b.Dy()
+	if w < 16 || h < 16 {
+		return 50
+	}
+
+	stepX := max(1, w/160)
+	stepY := max(1, h/90)
+
+	var count float64
+	var sumLuma, sumLumaSq, sumEdge float64
+
+	lumaAt := func(x, y int) float64 {
+		r, g, bl, _ := img.At(x, y).RGBA()
+		// Convert 16-bit RGBA to 0..255 Rec.709 luminance.
+		return (0.2126*float64(r) + 0.7152*float64(g) + 0.0722*float64(bl)) / 257.0
+	}
+
+	for y := b.Min.Y; y < b.Max.Y-stepY; y += stepY {
+		for x := b.Min.X; x < b.Max.X-stepX; x += stepX {
+			l := lumaAt(x, y)
+			lr := lumaAt(x+stepX, y)
+			ld := lumaAt(x, y+stepY)
+			sumLuma += l
+			sumLumaSq += l * l
+			sumEdge += math.Abs(l-lr) + math.Abs(l-ld)
+			count++
+		}
+	}
+	if count == 0 {
+		return 50
+	}
+
+	meanLuma := sumLuma / count
+	variance := max(0, (sumLumaSq/count)-(meanLuma*meanLuma))
+	stdDev := math.Sqrt(variance)
+	meanEdge := sumEdge / (count * 2.0)
+
+	score := 40
+	// Darkness / blown-out brightness makes frames harder to identify.
+	switch {
+	case meanLuma < 30:
+		score += 28
+	case meanLuma < 55:
+		score += 15
+	case meanLuma > 225:
+		score += 15
+	case meanLuma >= 80 && meanLuma <= 185:
+		score -= 8
+	}
+
+	// Flat/low-contrast scenes (fog, silhouettes, solid walls) are more obscure.
+	switch {
+	case stdDev < 22:
+		score += 18
+	case stdDev < 38:
+		score += 8
+	case stdDev >= 55:
+		score -= 8
+	}
+
+	// Low edge detail means blurry, abstract, or empty frames.
+	switch {
+	case meanEdge < 6:
+		score += 20
+	case meanEdge < 11:
+		score += 8
+	case meanEdge >= 18:
+		score -= 10
+	}
+
+	if score < 0 {
+		score = 0
+	}
+	if score > 100 {
+		score = 100
+	}
+	if jobID != "" {
+		screenshotObsCache.Store(jobID, score)
+	}
+	return score
+}
 
 func parseTriviaTitle(rawPath string) (title string, year int, isTV bool) {
 	base := filepath.Base(rawPath)
@@ -192,6 +298,9 @@ func (s *Server) handleGetTriviaRound(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	// Shuffle candidates before sampling screenshots so we analyze a diverse sample quickly.
+	rand.Shuffle(len(candidates), func(i, j int) { candidates[i], candidates[j] = candidates[j], candidates[i] })
+
 	type readyItem struct {
 		jobID     string
 		title     string
@@ -202,7 +311,13 @@ func (s *Server) handleGetTriviaRound(w http.ResponseWriter, r *http.Request) {
 		diff      string
 	}
 	byDiff := map[string][]readyItem{}
+	seenSampleTitles := make(map[string]bool)
+	const maxAnalyzed = 45
+	analyzed := 0
 	for _, c := range candidates {
+		if analyzed >= maxAnalyzed {
+			break
+		}
 		_, afterPath := preview.PreviewPaths(s.cfg.ConfigDir, c.JobID)
 		if info, serr := os.Stat(afterPath); serr != nil || info.IsDir() || info.Size() == 0 {
 			continue
@@ -212,13 +327,35 @@ func (s *Server) handleGetTriviaRound(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		key := strings.ToLower(t)
-		diff, obs, pts := computeObscurity(t, y, isTV, titleCounts[key], c.FFprobeJSON)
+		if seenSampleTitles[key] {
+			continue
+		}
+		seenSampleTitles[key] = true
+		analyzed++
+
+		_, titleObs, _ := computeObscurity(t, y, isTV, titleCounts[key], c.FFprobeJSON)
+		shotObs := rateScreenshotObscurity(c.JobID, afterPath)
+		combinedObs := int(math.Round(float64(titleObs)*0.55 + float64(shotObs)*0.45))
+		if combinedObs < 0 {
+			combinedObs = 0
+		}
+		if combinedObs > 100 {
+			combinedObs = 100
+		}
+		diff := "medium"
+		switch {
+		case combinedObs < 38:
+			diff = "easy"
+		case combinedObs >= 63:
+			diff = "hard"
+		}
+		pts := 75 + int(math.Round(float64(combinedObs)*0.65))
 		byDiff[diff] = append(byDiff[diff], readyItem{
 			jobID:     c.JobID,
 			title:     t,
 			key:       key,
 			isTV:      isTV,
-			obscurity: obs,
+			obscurity: combinedObs,
 			points:    pts,
 			diff:      diff,
 		})
