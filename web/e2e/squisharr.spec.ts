@@ -44,7 +44,7 @@ test.describe('Squisharr Web UI', () => {
     await expect(page).toHaveURL(/\/settings\/downloads$/);
     await expect(page.getByRole('heading', { name: 'Download Node Binaries' })).toBeVisible();
 
-    await expect(page.getByRole('button', { name: 'Movie Trivia' })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Frame Trivia' })).toBeVisible();
     await expect(page.getByRole('link', { name: 'Test Mode' })).toHaveCount(0);
 
     expect(errors).toEqual([]);

@@ -417,7 +417,7 @@ export default function App() {
               }`}
             >
               <TriviaIcon className="h-4 w-4 shrink-0" />
-              Movie Trivia
+              Frame Trivia
             </button>
             {tab === 'dashboard' && (
               <button
