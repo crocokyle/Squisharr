@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+
+	"github.com/crocokyle/Squisharr/internal/nodedefaults"
 )
 
 type nodeSavedConfig struct {
@@ -96,6 +98,11 @@ func resolveNodeRuntimeConfig(installDir, envServer, envNodeID, envCacheDir, def
 	serverAddr = strings.TrimSpace(envServer)
 	if serverAddr == "" {
 		serverAddr = strings.TrimSpace(saved.ServerURL)
+	}
+	if serverAddr == "" {
+		if embedded, ok := nodedefaults.ReadFromExecutable(); ok {
+			serverAddr = embedded.ServerURL
+		}
 	}
 	if serverAddr == "" {
 		serverAddr = "localhost:9494"

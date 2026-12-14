@@ -4,14 +4,17 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/crocokyle/Squisharr/internal/db"
+	"github.com/crocokyle/Squisharr/internal/nodedefaults"
 	"github.com/crocokyle/Squisharr/internal/nodegrpc"
 	"github.com/crocokyle/Squisharr/internal/scheduler"
 	"github.com/crocokyle/Squisharr/internal/version"
@@ -718,6 +721,32 @@ func (s *Server) handleListDownloads(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func requestDefaultServerAddr(r *http.Request, grpcPort int) string {
+	rawHost := strings.TrimSpace(r.Header.Get("X-Forwarded-Host"))
+	if rawHost != "" {
+		if idx := strings.IndexByte(rawHost, ','); idx >= 0 {
+			rawHost = strings.TrimSpace(rawHost[:idx])
+		}
+	} else {
+		rawHost = strings.TrimSpace(r.Host)
+	}
+	if rawHost == "" {
+		return ""
+	}
+	host := rawHost
+	if h, _, err := net.SplitHostPort(rawHost); err == nil {
+		host = h
+	}
+	host = strings.Trim(strings.TrimSpace(host), "[]")
+	if host == "" {
+		return ""
+	}
+	if grpcPort <= 0 {
+		grpcPort = 9494
+	}
+	return net.JoinHostPort(host, strconv.Itoa(grpcPort))
+}
+
 func (s *Server) handleDownloadBinary(w http.ResponseWriter, r *http.Request) {
 	filename := r.PathValue("filename")
 	allowed := false
@@ -732,10 +761,29 @@ func (s *Server) handleDownloadBinary(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	fullPath := filepath.Join(s.cfg.DownloadsDir, filename)
-	if _, err := os.Stat(fullPath); err != nil {
+	f, err := os.Open(fullPath)
+	if err != nil {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "binary not built or unavailable"})
 		return
 	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil || info.IsDir() {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "binary not built or unavailable"})
+		return
+	}
+
+	var trailer []byte
+	if serverAddr := requestDefaultServerAddr(r, s.cfg.GRPCPort); serverAddr != "" {
+		trailer, _ = nodedefaults.EncodeTrailer(nodedefaults.Config{ServerURL: serverAddr})
+	}
+
+	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", filename))
-	http.ServeFile(w, r, fullPath)
+	w.Header().Set("Content-Length", strconv.FormatInt(info.Size()+int64(len(trailer)), 10))
+	w.WriteHeader(http.StatusOK)
+	_, _ = io.Copy(w, f)
+	if len(trailer) > 0 {
+		_, _ = w.Write(trailer)
+	}
 }
