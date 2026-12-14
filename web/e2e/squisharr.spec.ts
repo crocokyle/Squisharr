@@ -44,11 +44,8 @@ test.describe('Squisharr Web UI', () => {
     await expect(page).toHaveURL(/\/settings\/downloads$/);
     await expect(page.getByRole('heading', { name: 'Download Node Binaries' })).toBeVisible();
 
-    await page.getByRole('link', { name: 'Test Mode' }).click();
-    await expect(page).toHaveURL(/\/test-mode$/);
-    await page.reload();
-    await expect(page).toHaveURL(/\/test-mode$/);
-    await expect(page.getByRole('button', { name: /Test Profile|Stop Test/ })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Movie Trivia' })).toBeVisible();
+    await expect(page.getByRole('link', { name: 'Test Mode' })).toHaveCount(0);
 
     expect(errors).toEqual([]);
   });
@@ -181,105 +178,6 @@ test.describe('Squisharr Web UI', () => {
     // Clean up temporary library
     await page.getByRole('button', { name: `Delete ${libName}` }).click();
     await expect(page.getByRole('switch', { name: `Toggle ${libName}` })).toHaveCount(0);
-
-    expect(errors).toEqual([]);
-  });
-
-  test('Test Mode Generate Sample Library prompts for directory and submits request', async ({ page }) => {
-    const errors = trackErrors(page);
-
-    await page.goto('/test-mode');
-    const genBtn = page.getByRole('button', { name: 'Generate Sample Library' });
-    await expect(genBtn).toBeVisible();
-
-    // Open prompt, verify input & cancel
-    await genBtn.click();
-    const dirInput = page.getByLabel('Library Directory');
-    await expect(dirInput).toBeVisible();
-    await page.getByRole('button', { name: 'Cancel' }).click();
-    await expect(dirInput).toHaveCount(0);
-
-    // Re-open, validate empty directory error
-    await genBtn.click();
-    await dirInput.fill('   ');
-    await page.getByRole('button', { name: 'Generate', exact: true }).click();
-    await expect(page.getByText('Library directory is required.')).toBeVisible();
-
-    // Mock backend generation endpoint to avoid generating 240x30m videos during E2E
-    let postedDir = '';
-    await page.route('**/api/test-mode/sample-library', async (route) => {
-      if (route.request().method() === 'POST') {
-        const body = route.request().postDataJSON() as { dir?: string };
-        postedDir = body.dir || '';
-        await route.fulfill({
-          status: 202,
-          contentType: 'application/json',
-          body: JSON.stringify({ running: true, dir: postedDir, completed: 0, total: 240 }),
-        });
-      } else {
-        await route.fulfill({
-          status: 200,
-          contentType: 'application/json',
-          body: JSON.stringify({ running: false, dir: postedDir, completed: 240, total: 240 }),
-        });
-      }
-    });
-
-    await dirInput.fill('/media/e2e-sample');
-    await page.getByRole('button', { name: 'Generate', exact: true }).click();
-    await expect.poll(() => postedDir).toBe('/media/e2e-sample');
-    await expect(page.getByText('Generating sample library in /media/e2e-sample... (0/240 files)')).toBeVisible();
-    await expect(page.getByText('Generated 240 sample media files in /media/e2e-sample.')).toBeVisible({ timeout: 5000 });
-
-    expect(errors).toEqual([]);
-  });
-
-  test('Test Mode runs, shows ETA/Tasks/legend, sorts, opens/closes history, cancels, and stops', async ({ page }) => {
-    const errors = trackErrors(page);
-
-    await page.goto('/test-mode');
-
-    // Ensure clean state if a previous test run is still active
-    const stopBtn = page.getByRole('button', { name: 'Stop Test' });
-    if (await stopBtn.isVisible().catch(() => false)) {
-      await stopBtn.click();
-    }
-    await page.getByRole('button', { name: 'Clear Test History' }).click();
-
-    await page.getByRole('button', { name: 'Test Profile' }).click();
-    await expect(page.getByRole('button', { name: 'Stop Test' })).toBeVisible({ timeout: 10_000 });
-
-    const activeCard = page.locator('.rounded-xl', { has: page.getByRole('heading', { name: 'Active Test Jobs' }) }).first();
-    await expect(activeCard.getByRole('button', { name: 'Graph' })).toBeVisible();
-    await expect(activeCard.getByRole('button', { name: 'Table' })).toBeVisible();
-    await activeCard.getByRole('button', { name: 'Table' }).click();
-
-    await expect(activeCard.getByText('GPU', { exact: true })).toBeVisible();
-    await expect(activeCard.getByText('CPU', { exact: true })).toBeVisible();
-    await expect(activeCard.getByText('I/O', { exact: true })).toBeVisible();
-
-    // Wait for at least one active row to appear
-    const firstCancel = activeCard.getByRole('button', { name: 'Cancel' }).first();
-    await expect(firstCancel).toBeVisible({ timeout: 15_000 });
-
-    // Verify dedicated ETA and Tasks columns exist and are clickable to sort
-    await expect(activeCard.locator('th', { hasText: 'Tasks' })).toBeVisible();
-    await expect(activeCard.locator('th', { hasText: 'ETA' })).toBeVisible();
-    await activeCard.locator('th', { hasText: 'File' }).click();
-
-    // Open Test Mode File Job History drawer and close by clicking outside backdrop
-    await activeCard.locator('button[title="View Per-File Job History"]').first().click();
-    await expect(page.getByRole('heading', { name: 'Test Mode File Job History' })).toBeVisible();
-    await page.locator('.fixed.inset-0.z-50').click({ position: { x: 10, y: 10 } });
-    await expect(page.getByRole('heading', { name: 'Test Mode File Job History' })).toHaveCount(0);
-
-    // Cancel an active job and verify it stays gone across a poll cycle
-    await firstCancel.click();
-    await page.waitForTimeout(2500);
-
-    // Stop Test Mode cleanly
-    await page.getByRole('button', { name: 'Stop Test' }).click();
-    await expect(page.getByRole('button', { name: 'Test Profile' })).toBeVisible({ timeout: 10_000 });
 
     expect(errors).toEqual([]);
   });
@@ -784,7 +682,7 @@ test.describe('Squisharr Web UI', () => {
     await expect(toast).toBeVisible();
     await expect(toast).toContainText('Scanning Cyberpunk...');
 
-    await page.getByRole('link', { name: 'Test Mode' }).click();
+    await page.getByRole('link', { name: 'Dashboard' }).click();
     await expect(toast).toBeVisible();
 
     scanDone = true;

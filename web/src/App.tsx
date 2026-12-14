@@ -1,9 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
-import { Activity, LogOut, Lock, FlaskConical, Settings, Pencil, Loader2, CheckCircle2, AlertCircle, X, ArrowUpCircle, HelpCircle } from 'lucide-react';
+import { Activity, LogOut, Lock, Settings, Pencil, Loader2, CheckCircle2, AlertCircle, X, ArrowUpCircle, HelpCircle } from 'lucide-react';
 import { api, AuthStatus, JobStatusCounts, ScanStatus } from './api';
 import { Dashboard } from './components/Dashboard';
 import { ActiveJobsCard, JobTabsCard } from './components/JobsView';
-import { TestMode } from './components/TestMode';
 import { SettingsSection, SettingsView } from './components/SettingsView';
 import { HistoryDrawer } from './components/HistoryDrawer';
 import { MovieTriviaModal } from './components/MovieTriviaModal';
@@ -11,10 +10,9 @@ import { RunPauseControl } from './components/RunPauseControl';
 import { SquisharrIcon } from './components/SquisharrIcon';
 import { TriviaIcon } from './components/TriviaIcon';
 
-type NavTab = 'dashboard' | 'test' | 'settings';
+type NavTab = 'dashboard' | 'settings';
 
 function tabFromPath(pathname: string): NavTab {
-  if (pathname.startsWith('/test-mode')) return 'test';
   if (
     pathname.startsWith('/settings') ||
     pathname.startsWith('/libraries') ||
@@ -37,7 +35,6 @@ function settingsSectionFromPath(pathname: string): SettingsSection {
 }
 
 function pathForTab(tab: NavTab, section: SettingsSection = 'profiles'): string {
-  if (tab === 'test') return '/test-mode';
   if (tab === 'settings') return `/settings/${section}`;
   return '/';
 }
@@ -218,7 +215,6 @@ export default function App() {
 
   const navItems: { id: NavTab; label: string; icon: typeof Activity }[] = [
     { id: 'dashboard', label: 'Dashboard', icon: Activity },
-    { id: 'test', label: 'Test Mode', icon: FlaskConical },
   ];
 
   const openHistory = (id: number, path: string, mode: 'live' | 'test' = 'live') =>
@@ -411,6 +407,18 @@ export default function App() {
                 {label}
               </a>
             ))}
+            <button
+              type="button"
+              onClick={() => setTriviaOpen(true)}
+              className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition-colors ${
+                triviaOpen
+                  ? 'bg-purple-500/20 text-purple-200'
+                  : 'text-neutral-400 hover:bg-neutral-900 hover:text-neutral-200'
+              }`}
+            >
+              <TriviaIcon className="h-4 w-4 shrink-0" />
+              Movie Trivia
+            </button>
             {tab === 'dashboard' && (
               <button
                 type="button"
@@ -426,14 +434,6 @@ export default function App() {
                 <Pencil className="h-4 w-4" />
               </button>
             )}
-            <button
-              type="button"
-              onClick={() => setTriviaOpen(true)}
-              className="ml-1 inline-flex items-center gap-1.5 rounded-lg border border-purple-500/30 bg-purple-500/10 px-2.5 py-1.5 text-xs font-medium text-purple-200 transition-colors hover:bg-purple-500/20"
-            >
-              <TriviaIcon className="h-4 w-4 shrink-0" />
-              Movie Trivia
-            </button>
             <a
               href={pathForTab('settings', settingsSection)}
               title="Settings"
@@ -474,7 +474,6 @@ export default function App() {
             jobTabsNode={<JobTabsCard counts={liveJobCounts} onOpenHistory={(id, path) => openHistory(id, path, 'live')} />}
           />
         )}
-        {tab === 'test' && <TestMode onOpenHistory={(id, path) => openHistory(id, path, 'test')} />}
         {tab === 'settings' && (
           <SettingsView
             section={settingsSection}
