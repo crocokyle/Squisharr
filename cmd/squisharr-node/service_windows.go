@@ -16,6 +16,7 @@ import (
 	"unsafe"
 
 	"golang.org/x/sys/windows"
+	"golang.org/x/sys/windows/registry"
 	"golang.org/x/sys/windows/svc"
 	"golang.org/x/sys/windows/svc/mgr"
 )
@@ -177,6 +178,7 @@ func installSystemService(serverAddr, nodeID, cacheDir string) error {
 
 	// Configure automatic restart on failure so self-updates restart cleanly.
 	_ = exec.Command("sc", "failure", windowsServiceName, "reset=", "60", "actions=", "restart/2000/restart/2000/restart/2000").Run()
+	registerWindowsUninstallEntry(registry.LOCAL_MACHINE, svcExe, sysDir)
 
 	st, err := s.Query()
 	if err == nil && st.State != svc.Running {
@@ -217,6 +219,7 @@ func uninstallSystemService() error {
 	if err := s.Delete(); err != nil {
 		return fmt.Errorf("delete service %s: %w", windowsServiceName, err)
 	}
+	unregisterWindowsUninstallEntry(registry.LOCAL_MACHINE)
 	log.Printf("Uninstalled Windows service %s", windowsServiceName)
 	return nil
 }

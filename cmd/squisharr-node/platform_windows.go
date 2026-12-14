@@ -13,11 +13,15 @@ import (
 	"sync"
 	"syscall"
 	"unsafe"
+
+	"github.com/crocokyle/Squisharr/internal/version"
+	"golang.org/x/sys/windows/registry"
 )
 
 const (
-	windowsRunRegKey   = `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`
-	windowsRunRegValue = "SquisharrNode"
+	windowsRunRegKey       = `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`
+	windowsRunRegValue     = "SquisharrNode"
+	windowsUninstallSubKey = `Software\Microsoft\Windows\CurrentVersion\Uninstall\SquisharrNode`
 
 	swHide = 0
 	swShow = 5
@@ -140,6 +144,7 @@ func ensureLightweightInstall() {
 		return
 	}
 	target := installedNodeExePath()
+	defer registerWindowsUninstallEntry(registry.CURRENT_USER, target, filepath.Dir(target))
 	if strings.EqualFold(filepath.Clean(exePath), filepath.Clean(target)) {
 		return
 	}
@@ -155,6 +160,75 @@ func ensureLightweightInstall() {
 		return
 	}
 	log.Printf("Installed squisharr-node to %s", target)
+}
+
+func registerWindowsUninstallEntry(root registry.Key, exePath, installDir string) {
+	k, _, err := registry.CreateKey(root, windowsUninstallSubKey, registry.SET_VALUE)
+	if err != nil {
+		return
+	}
+	defer k.Close()
+	_ = k.SetStringValue("DisplayName", "Squisharr Remote Node")
+	_ = k.SetStringValue("DisplayVersion", version.Version)
+	_ = k.SetStringValue("Publisher", "Squisharr")
+	_ = k.SetStringValue("InstallLocation", installDir)
+	_ = k.SetStringValue("DisplayIcon", exePath)
+	_ = k.SetStringValue("UninstallString", fmt.Sprintf(`"%s" --uninstall`, exePath))
+	_ = k.SetDWordValue("NoModify", 1)
+	_ = k.SetDWordValue("NoRepair", 1)
+	if info, err := os.Stat(exePath); err == nil {
+		kb := uint32(info.Size() / 1024)
+		if kb == 0 {
+			kb = 1
+		}
+		_ = k.SetDWordValue("EstimatedSize", kb)
+	}
+}
+
+func unregisterWindowsUninstallEntry(root registry.Key) {
+	_ = registry.DeleteKey(root, windowsUninstallSubKey)
+}
+
+func scheduleDirCleanup(dir string) {
+	if strings.TrimSpace(dir) == "" {
+		return
+	}
+	cmd := exec.Command("cmd.exe", "/c", fmt.Sprintf(`timeout /t 2 /nobreak >nul & rmdir /s /q "%s"`, dir))
+	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+	_ = cmd.Start()
+}
+
+func uninstallNodeApp() error {
+	_ = setStartupEnabled(false)
+	unregisterWindowsUninstallEntry(registry.CURRENT_USER)
+	unregisterWindowsUninstallEntry(registry.LOCAL_MACHINE)
+
+	if isServiceInstalled() {
+		if err := uninstallSystemService(); err != nil {
+			return err
+		}
+	}
+
+	userDir := nodeInstallDir()
+	sysDir := systemNodeConfigDir()
+	exePath, _ := os.Executable()
+	if resolved, err := filepath.EvalSymlinks(exePath); err == nil {
+		exePath = resolved
+	}
+	exeDir := filepath.Dir(exePath)
+
+	for _, dir := range []string{userDir, sysDir} {
+		if strings.TrimSpace(dir) == "" {
+			continue
+		}
+		if strings.EqualFold(filepath.Clean(dir), filepath.Clean(exeDir)) {
+			scheduleDirCleanup(dir)
+		} else {
+			_ = os.RemoveAll(dir)
+		}
+	}
+	log.Printf("Uninstalled Squisharr Remote Node")
+	return nil
 }
 
 func setStartupEnabled(enabled bool) error {

@@ -39,6 +39,7 @@ func main() {
 		flagConfigDir        = fs.String("config-dir", "", "override config directory")
 		flagInstallService   = fs.Bool("install-service", false, "install and start as a system service (SYSTEM on Windows, systemd on Linux)")
 		flagUninstallService = fs.Bool("uninstall-service", false, "stop and remove the system service")
+		flagUninstall        = fs.Bool("uninstall", false, "completely uninstall Squisharr Remote Node")
 		flagServer           = fs.String("server", "", "central server gRPC address")
 		flagNodeID           = fs.String("node-id", "", "node identifier")
 		flagCacheDir         = fs.String("cache-dir", "", "node cache directory")
@@ -51,6 +52,13 @@ func main() {
 
 	if exePath, err := os.Executable(); err == nil {
 		_ = os.Remove(exePath + ".old")
+	}
+
+	if *flagUninstall {
+		if err := uninstallNodeApp(); err != nil {
+			log.Fatalf("uninstall failed: %v", err)
+		}
+		return
 	}
 
 	hostname, _ := os.Hostname()

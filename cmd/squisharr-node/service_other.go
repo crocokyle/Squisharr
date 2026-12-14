@@ -145,6 +145,18 @@ func uninstallSystemService() error {
 	return nil
 }
 
+func uninstallNodeApp() error {
+	if isServiceInstalled() {
+		_ = uninstallSystemService()
+	}
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		_ = os.Remove(filepath.Join(home, ".config", "autostart", "squisharr-node.desktop"))
+		_ = os.RemoveAll(filepath.Join(home, ".config", "squisharr"))
+	}
+	_ = os.RemoveAll(systemNodeConfigDir())
+	return nil
+}
+
 func setServiceEnabled(enabled bool, serverAddr, nodeID, cacheDir string) error {
 	if enabled {
 		if isRunningAsService() || isServiceInstalled() {
