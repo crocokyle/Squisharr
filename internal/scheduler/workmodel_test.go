@@ -620,3 +620,20 @@ func TestVSRSubtitleRemovalFailsEarlyWhenNoSubsDetected(t *testing.T) {
 		t.Fatalf("unexpected error summary: %q", failed[0].ErrorSummary)
 	}
 }
+
+func TestSelectBestQueuedJobRespectsManualPriority(t *testing.T) {
+	sched := New(nil, nil, config.Config{}, compiler.NVENCProvider{}, "nonexistent-ffmpeg", "ffprobe")
+	now := time.Now()
+	slotOK := func(st db.WorkerType) bool { return st == db.WorkerGPU }
+
+	queued := []db.Job{
+		{ID: "normal-old", WorkerType: db.WorkerGPU, TaskDiffJSON: `[{"type":"video_transcode"}]`, QueuedAt: now.Add(-4 * time.Hour), Priority: 0},
+		{ID: "bumped-new", WorkerType: db.WorkerGPU, TaskDiffJSON: `[{"type":"video_transcode"}]`, QueuedAt: now, Priority: 10},
+		{ID: "bumped-top", WorkerType: db.WorkerGPU, TaskDiffJSON: `[{"type":"video_transcode"}]`, QueuedAt: now, Priority: 20},
+	}
+
+	best, _, _, _, ok := sched.SelectBestQueuedJob("local", queued, false, slotOK, false, false, true, true, now)
+	if !ok || best.ID != "bumped-top" {
+		t.Fatalf("expected bumped-top (Priority=20) to win over normal-old, got ok=%v id=%s", ok, best.ID)
+	}
+}

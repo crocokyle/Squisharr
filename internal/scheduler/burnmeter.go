@@ -586,13 +586,13 @@ func (s *Scheduler) SelectBestQueuedJob(
 		}
 
 		if activeMix.TotalJobs > 0 && predGain < minAdmissionGain {
-			if bestExplore == nil || score > bestExplore.score {
+			if bestExplore == nil || j.Priority > bestExplore.job.Priority || (j.Priority == bestExplore.job.Priority && score > bestExplore.score) {
 				bestExplore = cand
 			}
 			continue
 		}
 
-		if best == nil || score > best.score {
+		if best == nil || j.Priority > best.job.Priority || (j.Priority == best.job.Priority && score > best.score) {
 			best = cand
 		}
 	}
