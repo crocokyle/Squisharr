@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
-import { Clock, Loader2, RotateCcw, Sparkles, Trophy, X } from 'lucide-react';
+import { Clock, Loader2, Play, RotateCcw, Sparkles, Trophy, Volume2, VolumeX, X } from 'lucide-react';
 import { api, TriviaQuestion } from '../api';
 import { TriviaIcon } from './TriviaIcon';
+import { triviaAudio } from '../utils/triviaAudio';
 
 interface MovieTriviaModalProps {
   open: boolean;
@@ -17,8 +18,34 @@ interface AnswerRecord {
 
 const QUESTION_SECONDS = 20;
 
+const DIFFICULTIES = [
+  {
+    id: 'easy' as const,
+    label: 'Easy',
+    desc: 'Mostly familiar hits, multi-season shows & clear bright frames',
+    accent: 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300',
+    ring: 'ring-emerald-500/40',
+  },
+  {
+    id: 'medium' as const,
+    label: 'Medium',
+    desc: 'Balanced mix of mainstream titles and trickier frames',
+    accent: 'border-amber-500/40 bg-amber-500/10 text-amber-300',
+    ring: 'ring-amber-500/40',
+  },
+  {
+    id: 'hard' as const,
+    label: 'Hard',
+    desc: 'Dark/abstract frames, classics & deep cuts · Higher points',
+    accent: 'border-rose-500/40 bg-rose-500/10 text-rose-300',
+    ring: 'ring-rose-500/40',
+  },
+];
+
 export function MovieTriviaModal({ open, onClose }: MovieTriviaModalProps) {
+  const [phase, setPhase] = useState<'setup' | 'playing' | 'finished'>('setup');
   const [difficulty, setDifficulty] = useState<'easy' | 'medium' | 'hard'>('medium');
+  const [muted, setMuted] = useState(false);
   const [loading, setLoading] = useState(false);
   const [errMsg, setErrMsg] = useState('');
   const [questions, setQuestions] = useState<TriviaQuestion[]>([]);
@@ -28,15 +55,34 @@ export function MovieTriviaModal({ open, onClose }: MovieTriviaModalProps) {
   const [selectedIdx, setSelectedIdx] = useState<number | null>(null);
   const [revealed, setRevealed] = useState(false);
   const [answers, setAnswers] = useState<AnswerRecord[]>([]);
-  const [finished, setFinished] = useState(false);
   const [animatedScore, setAnimatedScore] = useState(0);
   const advanceTimerRef = useRef<number | null>(null);
 
-  const loadRound = async (diff: 'easy' | 'medium' | 'hard' = difficulty) => {
+  const resetToSetup = () => {
     if (advanceTimerRef.current !== null) {
       window.clearTimeout(advanceTimerRef.current);
       advanceTimerRef.current = null;
     }
+    setPhase('setup');
+    setLoading(false);
+    setErrMsg('');
+    setQuestions([]);
+    setTotalPossible(0);
+    setCurrentIdx(0);
+    setTimeLeft(QUESTION_SECONDS);
+    setSelectedIdx(null);
+    setRevealed(false);
+    setAnswers([]);
+    setAnimatedScore(0);
+  };
+
+  const startRound = async (diff: 'easy' | 'medium' | 'hard' = difficulty) => {
+    if (advanceTimerRef.current !== null) {
+      window.clearTimeout(advanceTimerRef.current);
+      advanceTimerRef.current = null;
+    }
+    triviaAudio.start(muted);
+    setPhase('playing');
     setLoading(true);
     setErrMsg('');
     setQuestions([]);
@@ -46,7 +92,6 @@ export function MovieTriviaModal({ open, onClose }: MovieTriviaModalProps) {
     setSelectedIdx(null);
     setRevealed(false);
     setAnswers([]);
-    setFinished(false);
     setAnimatedScore(0);
     try {
       const res = await api.getTriviaRound(diff);
@@ -65,7 +110,7 @@ export function MovieTriviaModal({ open, onClose }: MovieTriviaModalProps) {
 
   useEffect(() => {
     if (open) {
-      loadRound();
+      resetToSetup();
     } else if (advanceTimerRef.current !== null) {
       window.clearTimeout(advanceTimerRef.current);
       advanceTimerRef.current = null;
@@ -86,6 +131,11 @@ export function MovieTriviaModal({ open, onClose }: MovieTriviaModalProps) {
     setRevealed(true);
     const isCorrect = choiceIdx !== null && choiceIdx === currentQ.correct_index;
     const earned = isCorrect ? currentQ.points : 0;
+    if (isCorrect) {
+      triviaAudio.correct(muted);
+    } else {
+      triviaAudio.wrong(muted);
+    }
     setAnswers((prev) => [
       ...prev,
       {
@@ -98,7 +148,8 @@ export function MovieTriviaModal({ open, onClose }: MovieTriviaModalProps) {
 
     advanceTimerRef.current = window.setTimeout(() => {
       if (currentIdx + 1 >= questions.length) {
-        setFinished(true);
+        setPhase('finished');
+        triviaAudio.fanfare(muted);
       } else {
         setCurrentIdx((idx) => idx + 1);
         setTimeLeft(QUESTION_SECONDS);
@@ -109,7 +160,7 @@ export function MovieTriviaModal({ open, onClose }: MovieTriviaModalProps) {
   };
 
   useEffect(() => {
-    if (!open || loading || finished || revealed || !currentQ) return;
+    if (!open || phase !== 'playing' || loading || revealed || !currentQ) return;
     const id = window.setInterval(() => {
       setTimeLeft((prev) => {
         if (prev <= 1) {
@@ -117,16 +168,20 @@ export function MovieTriviaModal({ open, onClose }: MovieTriviaModalProps) {
           handleReveal(null);
           return 0;
         }
-        return prev - 1;
+        const next = prev - 1;
+        if (next <= 5) {
+          triviaAudio.tick(muted);
+        }
+        return next;
       });
     }, 1000);
     return () => window.clearInterval(id);
-  }, [open, loading, finished, revealed, currentIdx, currentQ]);
+  }, [open, phase, loading, revealed, currentIdx, currentQ, muted]);
 
   const finalScore = answers.reduce((sum, a) => sum + a.earnedPoints, 0);
 
   useEffect(() => {
-    if (!finished) return;
+    if (phase !== 'finished') return;
     let raf = 0;
     const start = performance.now();
     const duration = 1200;
@@ -140,7 +195,7 @@ export function MovieTriviaModal({ open, onClose }: MovieTriviaModalProps) {
     };
     raf = requestAnimationFrame(step);
     return () => cancelAnimationFrame(raf);
-  }, [finished, finalScore]);
+  }, [phase, finalScore]);
 
   if (!open) return null;
 
@@ -171,30 +226,16 @@ export function MovieTriviaModal({ open, onClose }: MovieTriviaModalProps) {
               <p className="text-xs text-neutral-400">Guess the title from your transcoded frame screenshots</p>
             </div>
           </div>
-          <div className="flex items-center gap-2">
-            <div className="inline-flex rounded-lg border border-neutral-800 bg-black p-0.5 text-xs">
-              {(['easy', 'medium', 'hard'] as const).map((d) => (
-                <button
-                  key={d}
-                  type="button"
-                  onClick={() => {
-                    setDifficulty(d);
-                    loadRound(d);
-                  }}
-                  className={`rounded-md px-2.5 py-1 capitalize transition-colors ${
-                    difficulty === d
-                      ? d === 'hard'
-                        ? 'bg-rose-500/20 text-rose-300'
-                        : d === 'easy'
-                          ? 'bg-emerald-500/20 text-emerald-300'
-                          : 'bg-amber-500/20 text-amber-300'
-                      : 'text-neutral-400 hover:text-neutral-200'
-                  }`}
-                >
-                  {d}
-                </button>
-              ))}
-            </div>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => setMuted((m) => !m)}
+              aria-label={muted ? 'Unmute sound effects' : 'Mute sound effects'}
+              title={muted ? 'Unmute sound effects' : 'Mute sound effects'}
+              className="rounded-lg p-1.5 text-neutral-400 hover:bg-neutral-900 hover:text-white"
+            >
+              {muted ? <VolumeX className="h-4 w-4" /> : <Volume2 className="h-4 w-4" />}
+            </button>
             <button
               type="button"
               onClick={onClose}
@@ -206,27 +247,68 @@ export function MovieTriviaModal({ open, onClose }: MovieTriviaModalProps) {
           </div>
         </div>
 
-        {loading && (
+        {phase === 'setup' && (
+          <div className="space-y-5 py-2">
+            <div className="text-center space-y-1">
+              <h3 className="text-sm font-semibold text-white">Choose Your Difficulty</h3>
+              <p className="text-xs text-neutral-400">
+                10 screenshots · 20 seconds per question · Obscurity &amp; visual detail set each question&apos;s points
+              </p>
+            </div>
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+              {DIFFICULTIES.map((d) => {
+                const active = difficulty === d.id;
+                return (
+                  <button
+                    key={d.id}
+                    type="button"
+                    onClick={() => setDifficulty(d.id)}
+                    className={`rounded-xl border p-4 text-left transition-all ${
+                      active
+                        ? `${d.accent} ring-2 ${d.ring}`
+                        : 'border-neutral-800 bg-black/60 text-neutral-300 hover:border-neutral-700 hover:bg-neutral-900/60'
+                    }`}
+                  >
+                    <div className="text-sm font-semibold">{d.label}</div>
+                    <p className="mt-1 text-xs leading-relaxed text-neutral-400">{d.desc}</p>
+                  </button>
+                );
+              })}
+            </div>
+            <div className="flex justify-center pt-1">
+              <button
+                type="button"
+                onClick={() => startRound(difficulty)}
+                className="inline-flex items-center gap-2 rounded-xl bg-purple-600 px-6 py-2.5 text-sm font-semibold text-white shadow-lg transition-colors hover:bg-purple-500"
+              >
+                <Play className="h-4 w-4 fill-current" />
+                Start Game
+              </button>
+            </div>
+          </div>
+        )}
+
+        {phase === 'playing' && loading && (
           <div className="flex h-80 flex-col items-center justify-center gap-3 text-xs text-neutral-400">
             <Loader2 className="h-6 w-6 animate-spin text-purple-400" />
             <span>Picking 10 screenshots from your completed jobs...</span>
           </div>
         )}
 
-        {!loading && errMsg && (
+        {phase === 'playing' && !loading && errMsg && (
           <div className="rounded-xl border border-neutral-800 bg-black/60 p-6 text-center space-y-3">
             <p className="text-sm text-neutral-300">{errMsg}</p>
             <button
               type="button"
-              onClick={onClose}
+              onClick={resetToSetup}
               className="rounded-lg border border-neutral-700 px-4 py-1.5 text-xs text-neutral-300 hover:bg-neutral-900"
             >
-              Close
+              Back
             </button>
           </div>
         )}
 
-        {!loading && !errMsg && !finished && currentQ && (
+        {phase === 'playing' && !loading && !errMsg && currentQ && (
           <div className="space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-3 text-xs">
               <div className="flex items-center gap-2">
@@ -309,7 +391,7 @@ export function MovieTriviaModal({ open, onClose }: MovieTriviaModalProps) {
           </div>
         )}
 
-        {!loading && !errMsg && finished && (
+        {phase === 'finished' && !loading && !errMsg && (
           <div className="space-y-5">
             <div className="flex flex-col items-center justify-center rounded-2xl border border-purple-500/30 bg-gradient-to-b from-purple-500/10 to-black p-6 text-center">
               <Trophy className="mb-2 h-10 w-10 text-amber-400" />
@@ -347,14 +429,14 @@ export function MovieTriviaModal({ open, onClose }: MovieTriviaModalProps) {
             <div className="flex items-center justify-end gap-2">
               <button
                 type="button"
-                onClick={onClose}
+                onClick={resetToSetup}
                 className="rounded-lg border border-neutral-800 px-4 py-2 text-xs text-neutral-300 hover:bg-neutral-900"
               >
-                Close
+                Change Difficulty
               </button>
               <button
                 type="button"
-                onClick={() => loadRound(difficulty)}
+                onClick={() => startRound(difficulty)}
                 className="inline-flex items-center gap-1.5 rounded-lg bg-purple-600 px-4 py-2 text-xs font-semibold text-white hover:bg-purple-500"
               >
                 <RotateCcw className="h-3.5 w-3.5" />
