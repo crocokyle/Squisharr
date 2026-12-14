@@ -621,9 +621,10 @@ def main():
             "copy",
             output_path,
         ]
-        mux = subprocess.run(mux_cmd, capture_output=True, text=True)
+        mux = subprocess.run(mux_cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
         if mux.returncode != 0 or not os.path.exists(output_path):
-            raise RuntimeError(f"ffmpeg mux failed ({mux.returncode}): {mux.stderr[-1000:]}")
+            stderr_tail = (mux.stderr or "")[-1000:]
+            raise RuntimeError(f"ffmpeg mux failed ({mux.returncode}): {stderr_tail}")
         print("[vsr-prog] 100.00", flush=True)
 
 

@@ -230,9 +230,10 @@ def run_vsr_sttn(
             "copy",
             output_path,
         ]
-        mux = subprocess.run(mux_cmd, capture_output=True, text=True)
+        mux = subprocess.run(mux_cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
         if mux.returncode != 0 or not os.path.exists(output_path):
-            raise RuntimeError(f"ffmpeg mux failed (exit={mux.returncode}): {mux.stderr[-1500:]}")
+            stderr_tail = (mux.stderr or "")[-1500:]
+            raise RuntimeError(f"ffmpeg mux failed (exit={mux.returncode}): {stderr_tail}")
 
 
 class ProcessRequest(BaseModel):
