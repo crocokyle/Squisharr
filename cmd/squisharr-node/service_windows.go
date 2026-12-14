@@ -222,16 +222,20 @@ func uninstallSystemService() error {
 }
 
 func isServiceInstalled() bool {
-	m, err := mgr.Connect()
+	scm, err := windows.OpenSCManager(nil, nil, windows.SC_MANAGER_CONNECT)
 	if err != nil {
 		return false
 	}
-	defer m.Disconnect()
-	s, err := m.OpenService(windowsServiceName)
+	defer windows.CloseServiceHandle(scm)
+	namePtr, err := windows.UTF16PtrFromString(windowsServiceName)
 	if err != nil {
 		return false
 	}
-	s.Close()
+	svcHandle, err := windows.OpenService(scm, namePtr, windows.SERVICE_QUERY_STATUS)
+	if err != nil {
+		return false
+	}
+	_ = windows.CloseServiceHandle(svcHandle)
 	return true
 }
 
