@@ -72,7 +72,7 @@ func (m *vsrManager) hasReadyFiles() bool {
 	var marker struct {
 		Version int `json:"version"`
 	}
-	if json.Unmarshal(data, &marker) != nil || marker.Version < 2 {
+	if json.Unmarshal(data, &marker) != nil || marker.Version < 3 {
 		return false
 	}
 	if _, err := os.Stat(m.venvPythonPath()); err != nil {
@@ -195,6 +195,7 @@ func (m *vsrManager) install(ctx context.Context, hasNVENC bool) error {
 	deps := []string{
 		"paddlepaddle",
 		"paddleocr",
+		"onnxruntime",
 		"opencv-python-headless",
 		"numpy<2",
 	}
@@ -214,13 +215,13 @@ func (m *vsrManager) install(ctx context.Context, hasNVENC bool) error {
 	}
 
 	verifyCmd := exec.CommandContext(ctx, pyExe, "-c", "import sys, torch, paddleocr, cv2; sys.path.insert(0, sys.argv[1]); from backend.main import SubtitleRemover; print(torch.cuda.is_available())", m.repoDir())
-	verifyCmd.Env = append(os.Environ(), "QT_QPA_PLATFORM=offscreen", "PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK=True")
+	verifyCmd.Env = append(os.Environ(), "QT_QPA_PLATFORM=offscreen", "PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK=True", "PYTHONIOENCODING=utf-8", "PYTHONUTF8=1")
 	if out, err := verifyCmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("verify VSR python environment: %w (%s)", err, strings.TrimSpace(string(out)))
 	}
 
 	marker, _ := json.Marshal(map[string]any{
-		"version":      2,
+		"version":      3,
 		"installed_at": time.Now().UTC().Format(time.RFC3339),
 		"cuda":         hasNVENC,
 	})
@@ -443,6 +444,8 @@ func (m *vsrManager) runJob(
 		"FLAGS_use_mkldnn=0",
 		"QT_QPA_PLATFORM=offscreen",
 		"PYTHONUNBUFFERED=1",
+		"PYTHONIOENCODING=utf-8",
+		"PYTHONUTF8=1",
 	)
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
