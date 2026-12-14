@@ -127,8 +127,8 @@ def run_vsr_sttn(input_path: str, output_path: str) -> None:
                 "from backend.main import SubtitleRemover; "
                 "import backend.config as cfg; "
                 "cfg.MODE = getattr(cfg.InpaintMode, 'STTN_DET', getattr(cfg.InpaintMode, 'STTN_AUTO', list(cfg.InpaintMode)[0])); "
-                f"sr = SubtitleRemover({input_path!r}, sub_area=None); "
-                f"sr.video_out_name = {raw_out!r}; "
+                f"sr = SubtitleRemover({input_path!r}, gui_mode=False); "
+                f"sr.video_out_path = {raw_out!r}; "
                 "sr.run()"
             ),
         ]
