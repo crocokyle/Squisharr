@@ -12,7 +12,7 @@ function trackErrors(page: Page) {
 }
 
 test.describe('Squisharr Web UI', () => {
-  test('navigation preserves URLs across refresh and Dashboard defaults to Minute', async ({ page }) => {
+  test('navigation preserves URLs across refresh and Dashboard defaults to Hourly', async ({ page }) => {
     const errors = trackErrors(page);
 
     await page.goto('/');
@@ -21,7 +21,9 @@ test.describe('Squisharr Web UI', () => {
     await expect(page.getByRole('progressbar', { name: /free drive space/ })).toBeVisible();
     await expect(page.getByRole('heading', { name: 'Active Jobs' })).toBeVisible();
     await expect(page.getByText('Job History')).toBeVisible();
-    await expect(page.getByRole('button', { name: 'minute' })).toHaveClass(/bg-sky-500\/20/);
+    await expect(page.getByRole('button', { name: 'hourly' })).toHaveClass(/bg-sky-500\/20/);
+    await expect(page.getByRole('button', { name: 'minute' })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: '10m' })).toHaveCount(0);
 
     await page.getByRole('link', { name: 'Settings' }).click();
     await expect(page).toHaveURL(/\/settings\/profiles$/);
