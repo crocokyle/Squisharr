@@ -3,3 +3,221 @@
 :root {
   color-scheme: dark;
 }
+
+/* Dark theme variants */
+html[data-theme="midnight"] {
+  --sq-bg: #090d16;
+  --sq-card: #0f172a;
+  --sq-card-alpha: rgba(15, 23, 42, 0.9);
+  --sq-sub: #131d33;
+  --sq-border: #1e293b;
+  --sq-border-soft: rgba(30, 41, 59, 0.85);
+}
+
+html[data-theme="nord"] {
+  --sq-bg: #1b2029;
+  --sq-card: #232935;
+  --sq-card-alpha: rgba(35, 41, 53, 0.92);
+  --sq-sub: #2b3342;
+  --sq-border: #343d4e;
+  --sq-border-soft: rgba(52, 61, 78, 0.85);
+}
+
+html[data-theme="cinema"] {
+  --sq-bg: #0e0914;
+  --sq-card: #171021;
+  --sq-card-alpha: rgba(23, 16, 33, 0.92);
+  --sq-sub: #201530;
+  --sq-border: #2d1f3d;
+  --sq-border-soft: rgba(45, 31, 61, 0.85);
+}
+
+html[data-theme="forest"] {
+  --sq-bg: #060f0b;
+  --sq-card: #0c1914;
+  --sq-card-alpha: rgba(12, 25, 20, 0.92);
+  --sq-sub: #12241d;
+  --sq-border: #1a3329;
+  --sq-border-soft: rgba(26, 51, 41, 0.85);
+}
+
+html[data-theme="midnight"] body,
+html[data-theme="nord"] body,
+html[data-theme="cinema"] body,
+html[data-theme="forest"] body {
+  background-color: var(--sq-bg);
+}
+
+html[data-theme="midnight"] .bg-black,
+html[data-theme="nord"] .bg-black,
+html[data-theme="cinema"] .bg-black,
+html[data-theme="forest"] .bg-black {
+  background-color: var(--sq-bg) !important;
+}
+
+html[data-theme="midnight"] .bg-black\/60,
+html[data-theme="nord"] .bg-black\/60,
+html[data-theme="cinema"] .bg-black\/60,
+html[data-theme="forest"] .bg-black\/60,
+html[data-theme="midnight"] .bg-black\/80,
+html[data-theme="nord"] .bg-black\/80,
+html[data-theme="cinema"] .bg-black\/80,
+html[data-theme="forest"] .bg-black\/80,
+html[data-theme="midnight"] .bg-black\/90,
+html[data-theme="nord"] .bg-black\/90,
+html[data-theme="cinema"] .bg-black\/90,
+html[data-theme="forest"] .bg-black\/90 {
+  background-color: var(--sq-card-alpha) !important;
+}
+
+html[data-theme="midnight"] .bg-neutral-950,
+html[data-theme="nord"] .bg-neutral-950,
+html[data-theme="cinema"] .bg-neutral-950,
+html[data-theme="forest"] .bg-neutral-950,
+html[data-theme="midnight"] .bg-neutral-950\/95,
+html[data-theme="nord"] .bg-neutral-950\/95,
+html[data-theme="cinema"] .bg-neutral-950\/95,
+html[data-theme="forest"] .bg-neutral-950\/95 {
+  background-color: var(--sq-card) !important;
+}
+
+html[data-theme="midnight"] .bg-neutral-900,
+html[data-theme="nord"] .bg-neutral-900,
+html[data-theme="cinema"] .bg-neutral-900,
+html[data-theme="forest"] .bg-neutral-900,
+html[data-theme="midnight"] .bg-neutral-900\/70,
+html[data-theme="nord"] .bg-neutral-900\/70,
+html[data-theme="cinema"] .bg-neutral-900\/70,
+html[data-theme="forest"] .bg-neutral-900\/70 {
+  background-color: var(--sq-sub) !important;
+}
+
+html[data-theme="midnight"] .border-neutral-800,
+html[data-theme="nord"] .border-neutral-800,
+html[data-theme="cinema"] .border-neutral-800,
+html[data-theme="forest"] .border-neutral-800,
+html[data-theme="midnight"] .border-neutral-800\/80,
+html[data-theme="nord"] .border-neutral-800\/80,
+html[data-theme="cinema"] .border-neutral-800\/80,
+html[data-theme="forest"] .border-neutral-800\/80 {
+  border-color: var(--sq-border-soft) !important;
+}
+
+/* Light theme variants */
+html[data-theme="paper"] {
+  color-scheme: light;
+  --sq-bg: #f4f2ec;
+  --sq-card: #ffffff;
+  --sq-sub: #ebe7dd;
+  --sq-border: #ddd8cc;
+  --sq-text-1: #1c1917;
+  --sq-text-2: #44403c;
+  --sq-text-3: #57534e;
+  --sq-text-4: #78716c;
+}
+
+html[data-theme="daylight"] {
+  color-scheme: light;
+  --sq-bg: #f1f5f9;
+  --sq-card: #ffffff;
+  --sq-sub: #e2e8f0;
+  --sq-border: #cbd5e1;
+  --sq-text-1: #0f172a;
+  --sq-text-2: #334155;
+  --sq-text-3: #475569;
+  --sq-text-4: #64748b;
+}
+
+html[data-theme="paper"] body,
+html[data-theme="daylight"] body {
+  background-color: var(--sq-bg);
+  color: var(--sq-text-1);
+}
+
+html[data-theme="paper"] .bg-black,
+html[data-theme="daylight"] .bg-black,
+html[data-theme="paper"] .bg-black\/60,
+html[data-theme="daylight"] .bg-black\/60,
+html[data-theme="paper"] .bg-black\/80,
+html[data-theme="daylight"] .bg-black\/80,
+html[data-theme="paper"] .bg-black\/90,
+html[data-theme="daylight"] .bg-black\/90 {
+  background-color: var(--sq-bg) !important;
+}
+
+html[data-theme="paper"] .bg-neutral-950,
+html[data-theme="daylight"] .bg-neutral-950,
+html[data-theme="paper"] .bg-neutral-950\/95,
+html[data-theme="daylight"] .bg-neutral-950\/95 {
+  background-color: var(--sq-card) !important;
+}
+
+html[data-theme="paper"] .bg-neutral-900,
+html[data-theme="daylight"] .bg-neutral-900,
+html[data-theme="paper"] .bg-neutral-900\/70,
+html[data-theme="daylight"] .bg-neutral-900\/70,
+html[data-theme="paper"] .bg-neutral-800,
+html[data-theme="daylight"] .bg-neutral-800 {
+  background-color: var(--sq-sub) !important;
+}
+
+html[data-theme="paper"] .border-neutral-800,
+html[data-theme="daylight"] .border-neutral-800,
+html[data-theme="paper"] .border-neutral-800\/80,
+html[data-theme="daylight"] .border-neutral-800\/80,
+html[data-theme="paper"] .border-neutral-700,
+html[data-theme="daylight"] .border-neutral-700 {
+  border-color: var(--sq-border) !important;
+}
+
+html[data-theme="paper"] .text-white:not([class*="bg-sky-"]):not([class*="bg-purple-"]):not([class*="bg-emerald-"]):not([class*="bg-rose-"]):not([class*="bg-amber-"]),
+html[data-theme="daylight"] .text-white:not([class*="bg-sky-"]):not([class*="bg-purple-"]):not([class*="bg-emerald-"]):not([class*="bg-rose-"]):not([class*="bg-amber-"]),
+html[data-theme="paper"] .text-neutral-100,
+html[data-theme="daylight"] .text-neutral-100 {
+  color: var(--sq-text-1) !important;
+}
+
+html[data-theme="paper"] .text-neutral-200,
+html[data-theme="daylight"] .text-neutral-200 {
+  color: var(--sq-text-2) !important;
+}
+
+html[data-theme="paper"] .text-neutral-300,
+html[data-theme="daylight"] .text-neutral-300 {
+  color: var(--sq-text-3) !important;
+}
+
+html[data-theme="paper"] .text-neutral-400,
+html[data-theme="daylight"] .text-neutral-400,
+html[data-theme="paper"] .text-neutral-500,
+html[data-theme="daylight"] .text-neutral-500,
+html[data-theme="paper"] .text-slate-400,
+html[data-theme="daylight"] .text-slate-400 {
+  color: var(--sq-text-4) !important;
+}
+
+/* Keep light-mode accent badges readable */
+html[data-theme="paper"] .text-sky-300,
+html[data-theme="daylight"] .text-sky-300,
+html[data-theme="paper"] .text-sky-200,
+html[data-theme="daylight"] .text-sky-200 {
+  color: #0369a1 !important;
+}
+html[data-theme="paper"] .text-emerald-300,
+html[data-theme="daylight"] .text-emerald-300 {
+  color: #047857 !important;
+}
+html[data-theme="paper"] .text-amber-300,
+html[data-theme="daylight"] .text-amber-300 {
+  color: #b45309 !important;
+}
+html[data-theme="paper"] .text-rose-300,
+html[data-theme="daylight"] .text-rose-300 {
+  color: #be123c !important;
+}
+html[data-theme="paper"] .text-purple-200,
+html[data-theme="daylight"] .text-purple-200,
+html[data-theme="paper"] .text-purple-300,
+html[data-theme="daylight"] .text-purple-300 {
+  color: #6d28d9 !important;
+}

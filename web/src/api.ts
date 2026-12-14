@@ -353,9 +353,9 @@ export const api = {
       { method: 'POST' },
     ),
   listDownloads: () => req<DownloadsResponse>('/api/downloads'),
-  getSettings: () => req<{ job_history_granularity?: string; vsr_sidecar_url?: string }>('/api/settings'),
-  updateSettings: (payload: { job_history_granularity?: string; vsr_sidecar_url?: string }) =>
-    req<{ job_history_granularity?: string; vsr_sidecar_url?: string }>('/api/settings', {
+  getSettings: () => req<{ job_history_granularity?: string; vsr_sidecar_url?: string; ui_theme?: string }>('/api/settings'),
+  updateSettings: (payload: { job_history_granularity?: string; vsr_sidecar_url?: string; ui_theme?: string }) =>
+    req<{ job_history_granularity?: string; vsr_sidecar_url?: string; ui_theme?: string }>('/api/settings', {
       method: 'PUT',
       body: JSON.stringify(payload),
     }),

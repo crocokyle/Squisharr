@@ -9,6 +9,7 @@ import { MovieTriviaModal } from './components/MovieTriviaModal';
 import { RunPauseControl } from './components/RunPauseControl';
 import { SquisharrIcon } from './components/SquisharrIcon';
 import { TriviaIcon } from './components/TriviaIcon';
+import { applyTheme, getInitialTheme, isValidThemeId } from './utils/themes';
 
 type NavTab = 'dashboard' | 'settings';
 
@@ -30,6 +31,7 @@ function settingsSectionFromPath(pathname: string): SettingsSection {
   if (pathname.startsWith('/settings/downloads') || pathname.startsWith('/downloads')) return 'downloads';
   if (pathname.startsWith('/settings/subtitle-removal')) return 'subtitle-removal';
   if (pathname.startsWith('/settings/logging')) return 'logging';
+  if (pathname.startsWith('/settings/appearance')) return 'appearance';
   if (pathname.startsWith('/settings/developer')) return 'developer';
   return 'profiles';
 }
@@ -115,6 +117,17 @@ export default function App() {
   const checkAuth = () => {
     api.authStatus().then(setAuth).catch(() => {});
   };
+
+  useEffect(() => {
+    applyTheme(getInitialTheme());
+    api.getSettings()
+      .then((s) => {
+        if (isValidThemeId(s.ui_theme)) {
+          applyTheme(s.ui_theme);
+        }
+      })
+      .catch(() => {});
+  }, []);
 
   useEffect(() => {
     checkAuth();

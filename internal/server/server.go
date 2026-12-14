@@ -325,6 +325,10 @@ func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 		granularity = saved
 	}
 	vsrURL, _ := s.store.GetAppSetting("vsr_sidecar_url")
+	uiTheme, _ := s.store.GetAppSetting("ui_theme")
+	if uiTheme == "" {
+		uiTheme = "oled"
+	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"auth_enabled":            authEnabled,
@@ -334,6 +338,7 @@ func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 		"log_retention_max_days":  s.cfg.LogRetentionMaxDays,
 		"job_history_granularity": granularity,
 		"vsr_sidecar_url":         vsrURL,
+		"ui_theme":                uiTheme,
 	})
 }
 
@@ -344,6 +349,7 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 		AuthPassword          string  `json:"auth_password"`
 		JobHistoryGranularity string  `json:"job_history_granularity"`
 		VSRSidecarURL         *string `json:"vsr_sidecar_url"`
+		UITheme               string  `json:"ui_theme"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json"})
@@ -367,6 +373,10 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.VSRSidecarURL != nil {
 		_ = s.store.SetAppSetting("vsr_sidecar_url", strings.TrimRight(strings.TrimSpace(*req.VSRSidecarURL), "/"))
+	}
+	switch req.UITheme {
+	case "oled", "midnight", "nord", "cinema", "forest", "paper", "daylight":
+		_ = s.store.SetAppSetting("ui_theme", req.UITheme)
 	}
 
 	s.handleGetSettings(w, r)

@@ -1,11 +1,12 @@
-import { Code2, Download, Eraser, FileText, FolderOpen, Server, Sliders } from 'lucide-react';
+import { Code2, Download, Eraser, FileText, FolderOpen, Palette, Server, Sliders } from 'lucide-react';
+import { AppearanceView } from './AppearanceView';
 import { SetupWizard } from './SetupWizard';
 import { DownloadsView } from './DownloadsView';
 import { DeveloperView } from './DeveloperView';
 import { LoggingView } from './LoggingView';
 import { SubtitleRemovalView } from './SubtitleRemovalView';
 
-export type SettingsSection = 'profiles' | 'libraries' | 'nodes' | 'downloads' | 'subtitle-removal' | 'logging' | 'developer';
+export type SettingsSection = 'profiles' | 'libraries' | 'nodes' | 'downloads' | 'subtitle-removal' | 'logging' | 'appearance' | 'developer';
 
 const SETTINGS_NAV: { id: SettingsSection; label: string; icon: typeof Sliders }[] = [
   { id: 'profiles', label: 'Profiles', icon: Sliders },
@@ -14,6 +15,7 @@ const SETTINGS_NAV: { id: SettingsSection; label: string; icon: typeof Sliders }
   { id: 'downloads', label: 'Node Downloads', icon: Download },
   { id: 'subtitle-removal', label: 'Subtitle Removal', icon: Eraser },
   { id: 'logging', label: 'Logging', icon: FileText },
+  { id: 'appearance', label: 'Appearance', icon: Palette },
   { id: 'developer', label: 'Developer Mode', icon: Code2 },
 ];
 
@@ -53,8 +55,9 @@ export function SettingsView({
       <div className="min-w-0">
         {(section === 'profiles' || section === 'libraries') && <SetupWizard section={section} />}
         {(section === 'nodes' || section === 'downloads') && <DownloadsView section={section} />}
-        {section === 'subtitle-removal' && <SubtitleRemovalView />}
+        {(section === 'subtitle-removal') && <SubtitleRemovalView />}
         {section === 'logging' && <LoggingView />}
+        {section === 'appearance' && <AppearanceView />}
         {section === 'developer' && <DeveloperView />}
       </div>
     </div>
