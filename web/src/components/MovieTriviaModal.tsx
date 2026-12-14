@@ -17,6 +17,7 @@ interface AnswerRecord {
 const QUESTION_SECONDS = 20;
 
 export function MovieTriviaModal({ open, onClose }: MovieTriviaModalProps) {
+  const [difficulty, setDifficulty] = useState<'easy' | 'medium' | 'hard'>('medium');
   const [loading, setLoading] = useState(false);
   const [errMsg, setErrMsg] = useState('');
   const [questions, setQuestions] = useState<TriviaQuestion[]>([]);
@@ -30,7 +31,7 @@ export function MovieTriviaModal({ open, onClose }: MovieTriviaModalProps) {
   const [animatedScore, setAnimatedScore] = useState(0);
   const advanceTimerRef = useRef<number | null>(null);
 
-  const loadRound = async () => {
+  const loadRound = async (diff: 'easy' | 'medium' | 'hard' = difficulty) => {
     if (advanceTimerRef.current !== null) {
       window.clearTimeout(advanceTimerRef.current);
       advanceTimerRef.current = null;
@@ -47,7 +48,7 @@ export function MovieTriviaModal({ open, onClose }: MovieTriviaModalProps) {
     setFinished(false);
     setAnimatedScore(0);
     try {
-      const res = await api.getTriviaRound();
+      const res = await api.getTriviaRound(diff);
       if (!res.questions || res.questions.length === 0) {
         setErrMsg('Not enough completed video jobs with preview screenshots yet (need at least 4 library titles and 1+ screenshot).');
       } else {
@@ -169,14 +170,39 @@ export function MovieTriviaModal({ open, onClose }: MovieTriviaModalProps) {
               <p className="text-xs text-neutral-400">Guess the title from your transcoded frame screenshots</p>
             </div>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Close Movie Trivia"
-            className="rounded-lg p-1.5 text-neutral-400 hover:bg-neutral-900 hover:text-white"
-          >
-            <X className="h-4 w-4" />
-          </button>
+          <div className="flex items-center gap-2">
+            <div className="inline-flex rounded-lg border border-neutral-800 bg-black p-0.5 text-xs">
+              {(['easy', 'medium', 'hard'] as const).map((d) => (
+                <button
+                  key={d}
+                  type="button"
+                  onClick={() => {
+                    setDifficulty(d);
+                    loadRound(d);
+                  }}
+                  className={`rounded-md px-2.5 py-1 capitalize transition-colors ${
+                    difficulty === d
+                      ? d === 'hard'
+                        ? 'bg-rose-500/20 text-rose-300'
+                        : d === 'easy'
+                          ? 'bg-emerald-500/20 text-emerald-300'
+                          : 'bg-amber-500/20 text-amber-300'
+                      : 'text-neutral-400 hover:text-neutral-200'
+                  }`}
+                >
+                  {d}
+                </button>
+              ))}
+            </div>
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Close Movie Trivia"
+              className="rounded-lg p-1.5 text-neutral-400 hover:bg-neutral-900 hover:text-white"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
         </div>
 
         {loading && (
@@ -327,7 +353,7 @@ export function MovieTriviaModal({ open, onClose }: MovieTriviaModalProps) {
               </button>
               <button
                 type="button"
-                onClick={loadRound}
+                onClick={() => loadRound(difficulty)}
                 className="inline-flex items-center gap-1.5 rounded-lg bg-purple-600 px-4 py-2 text-xs font-semibold text-white hover:bg-purple-500"
               >
                 <RotateCcw className="h-3.5 w-3.5" />

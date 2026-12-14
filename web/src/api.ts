@@ -387,7 +387,8 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ file_id }),
     }),
-  getTriviaRound: () => req<TriviaRound>('/api/trivia/round'),
+  getTriviaRound: (difficulty: 'easy' | 'medium' | 'hard' = 'medium') =>
+    req<TriviaRound>(`/api/trivia/round?difficulty=${encodeURIComponent(difficulty)}`),
   getLoggingSettings: () => req<LoggingSettings>('/api/settings/logging'),
   updateLoggingSettings: (payload: { max_logs_per_file: number }) =>
     req<LoggingSettingsUpdateResponse>('/api/settings/logging', {
@@ -403,11 +404,13 @@ export interface TriviaQuestion {
   options: string[];
   correct_index: number;
   difficulty: 'easy' | 'medium' | 'hard' | string;
+  obscurity?: number;
   points: number;
   kind: string;
 }
 
 export interface TriviaRound {
+  difficulty?: string;
   questions: TriviaQuestion[];
   total_possible_points: number;
 }

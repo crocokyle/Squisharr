@@ -1088,14 +1088,15 @@ func (d *DB) SetJobPreviewTimestamp(jobID string, tsSec float64) error {
 
 // TriviaCandidate represents a completed job that may have a preview screenshot for trivia.
 type TriviaCandidate struct {
-	JobID    string
-	FilePath string
+	JobID       string
+	FilePath    string
+	FFprobeJSON string
 }
 
 // ListTriviaData returns recent completed non-test jobs and media file paths for trivia generation.
 func (d *DB) ListTriviaData() ([]TriviaCandidate, []string, error) {
 	rows, err := d.reader().Query(
-		`SELECT j.id, m.path
+		`SELECT j.id, m.path, COALESCE(m.ffprobe_json, '')
 		 FROM jobs j
 		 JOIN media_files m ON m.id = j.file_id
 		 WHERE j.status = 'success' AND j.is_test = 0
@@ -1108,7 +1109,7 @@ func (d *DB) ListTriviaData() ([]TriviaCandidate, []string, error) {
 	var candidates []TriviaCandidate
 	for rows.Next() {
 		var c TriviaCandidate
-		if err := rows.Scan(&c.JobID, &c.FilePath); err == nil && c.JobID != "" && c.FilePath != "" {
+		if err := rows.Scan(&c.JobID, &c.FilePath, &c.FFprobeJSON); err == nil && c.JobID != "" && c.FilePath != "" {
 			candidates = append(candidates, c)
 		}
 	}
