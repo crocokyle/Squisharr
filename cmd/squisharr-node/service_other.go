@@ -38,6 +38,13 @@ func isServiceInstalled() bool {
 	return err == nil
 }
 
+func isServiceRunning() bool {
+	if runtime.GOOS != "linux" {
+		return false
+	}
+	return exec.Command("systemctl", "is-active", "--quiet", linuxServiceName).Run() == nil
+}
+
 func installSystemService(serverAddr, nodeID, cacheDir string) error {
 	if _, err := os.Stat("/.dockerenv"); err == nil {
 		return nil

@@ -900,6 +900,10 @@ func (h *Hub) Heartbeat(_ context.Context, req *HeartbeatRequest) (*HeartbeatRes
 			n.Arch = req.Arch
 		}
 		n.Incompatible = !version.IsCompatible(n.Version)
+		if !n.Incompatible && n.Version == version.Version {
+			n.UpdatePending = false
+			n.pendingUpdateFilename = ""
+		}
 		if n.Incompatible && n.AutoUpdate && !n.UpdatePending {
 			if fn, found := h.resolveNodeBinaryLocked(n.OS, n.Arch); found {
 				n.UpdatePending = true

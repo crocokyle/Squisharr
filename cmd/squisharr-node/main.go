@@ -56,6 +56,10 @@ func main() {
 	hostname, _ := os.Hostname()
 	installDir := nodeInstallDir()
 	if !*flagInstallService && !*flagUninstallService {
+		if !isRunningAsService() && isServiceRunning() {
+			log.Printf("Squisharr system service is already running; exiting duplicate user-session instance.")
+			return
+		}
 		ensureLightweightInstall()
 	}
 	envServer := strings.TrimSpace(*flagServer)
@@ -315,7 +319,7 @@ func runNodeLoop(ctx context.Context, nodeLogBuf *logs.RingBuffer, hostname, ser
 					}
 					activeMu.Unlock()
 				}
-				if hbResp.UpdateAvailable && hbResp.UpdatePath != "" && hbResp.HTTPPort > 0 {
+				if hbResp.UpdateAvailable && hbResp.UpdatePath != "" && hbResp.HTTPPort > 0 && hbResp.UpdateVersion != version.Version {
 					activeMu.Lock()
 					updating = true
 					activeCount := len(activeJobIDs)

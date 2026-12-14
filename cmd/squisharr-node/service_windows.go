@@ -239,6 +239,28 @@ func isServiceInstalled() bool {
 	return true
 }
 
+func isServiceRunning() bool {
+	scm, err := windows.OpenSCManager(nil, nil, windows.SC_MANAGER_CONNECT)
+	if err != nil {
+		return false
+	}
+	defer windows.CloseServiceHandle(scm)
+	namePtr, err := windows.UTF16PtrFromString(windowsServiceName)
+	if err != nil {
+		return false
+	}
+	svcHandle, err := windows.OpenService(scm, namePtr, windows.SERVICE_QUERY_STATUS)
+	if err != nil {
+		return false
+	}
+	defer windows.CloseServiceHandle(svcHandle)
+	var st windows.SERVICE_STATUS
+	if err := windows.QueryServiceStatus(svcHandle, &st); err != nil {
+		return false
+	}
+	return st.CurrentState == windows.SERVICE_RUNNING || st.CurrentState == windows.SERVICE_START_PENDING
+}
+
 func setServiceEnabled(enabled bool, serverAddr, nodeID, cacheDir string) error {
 	if enabled {
 		if isRunningAsService() || isServiceInstalled() {
