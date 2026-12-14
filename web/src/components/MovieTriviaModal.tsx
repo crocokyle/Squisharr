@@ -213,7 +213,7 @@ export function MovieTriviaModal({ open, onClose }: MovieTriviaModalProps) {
       className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto bg-black/80 p-4 backdrop-blur-sm"
       role="dialog"
       aria-modal="true"
-      aria-label="Movie Trivia"
+      aria-label="Frame Trivia"
     >
       <div className="w-full max-w-4xl rounded-2xl border border-neutral-800 bg-neutral-950 p-6 shadow-2xl">
         <div className="mb-4 flex items-center justify-between gap-3">
@@ -222,7 +222,7 @@ export function MovieTriviaModal({ open, onClose }: MovieTriviaModalProps) {
               <TriviaIcon className="h-6 w-6" />
             </div>
             <div>
-              <h2 className="text-base font-semibold text-white">Movie &amp; TV Trivia</h2>
+              <h2 className="text-base font-semibold text-white">Frame Trivia</h2>
               <p className="text-xs text-neutral-400">Guess the title from your transcoded frame screenshots</p>
             </div>
           </div>
@@ -239,7 +239,7 @@ export function MovieTriviaModal({ open, onClose }: MovieTriviaModalProps) {
             <button
               type="button"
               onClick={onClose}
-              aria-label="Close Movie Trivia"
+              aria-label="Close Frame Trivia"
               className="rounded-lg p-1.5 text-neutral-400 hover:bg-neutral-900 hover:text-white"
             >
               <X className="h-4 w-4" />
