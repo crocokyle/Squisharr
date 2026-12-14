@@ -375,6 +375,8 @@ export const api = {
     req<{
       configured: boolean;
       reachable: boolean;
+      node_vsr_ready?: boolean;
+      node_vsr_enabled?: boolean;
       url?: string;
       status?: number;
       error?: string;

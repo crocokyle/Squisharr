@@ -19,6 +19,8 @@ export function SubtitleRemovalView() {
   const [health, setHealth] = useState<{
     configured: boolean;
     reachable: boolean;
+    node_vsr_ready?: boolean;
+    node_vsr_enabled?: boolean;
     url?: string;
     error?: string;
     details?: { model?: string; detector?: string; device?: string; vsr_ready?: boolean };
@@ -103,28 +105,46 @@ export function SubtitleRemovalView() {
           <div>
             <h2 className="flex items-center gap-2 text-base font-semibold text-white">
               <Eraser className="h-4 w-4 text-purple-400" />
-              Burned-In Subtitle Removal (VSR Sidecar)
+              Burned-In Subtitle Removal (VSR)
             </h2>
             <p className="mt-1 text-xs text-neutral-400">
               Uses <span className="text-neutral-200">YaoFANGUK/video-subtitle-remover</span> (Apache 2.0) with{' '}
               <span className="text-neutral-200">PaddleOCR</span> detection + <span className="text-neutral-200">STTN</span> (MIT) inpainting.
-              Jobs verify burned-in subtitles exist first and fail early if none are detected.
+              Jobs verify burned-in subtitles exist first, fail early if none are detected, and are automatically bumped to the top of the queue.
+            </p>
+            <p className="mt-1.5 text-xs text-sky-300/90">
+              Tip: You can install VSR directly on your remote nodes from{' '}
+              <span className="font-medium text-sky-200">Settings → Nodes → Node Settings</span> (recommended for GPU nodes) instead of running a separate sidecar container.
             </p>
           </div>
           {health && (
             <span
               className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium ${
-                health.reachable
+                health.reachable || health.node_vsr_ready
                   ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
-                  : 'border-neutral-700 bg-neutral-900 text-neutral-400'
+                  : health.node_vsr_enabled
+                    ? 'border-sky-500/30 bg-sky-500/10 text-sky-300'
+                    : 'border-neutral-700 bg-neutral-900 text-neutral-400'
               }`}
             >
-              <span className={`h-2 w-2 rounded-full ${health.reachable ? 'bg-emerald-400' : 'bg-neutral-500'}`} />
+              <span
+                className={`h-2 w-2 rounded-full ${
+                  health.reachable || health.node_vsr_ready
+                    ? 'bg-emerald-400'
+                    : health.node_vsr_enabled
+                      ? 'bg-sky-400'
+                      : 'bg-neutral-500'
+                }`}
+              />
               {health.reachable
                 ? `Connected (${health.details?.model?.toUpperCase() || 'STTN'} · ${health.details?.device || 'cpu'})`
-                : health.configured
-                  ? 'Sidecar Unreachable'
-                  : 'Not Configured'}
+                : health.node_vsr_ready
+                  ? 'Remote Node VSR Ready'
+                  : health.node_vsr_enabled
+                    ? 'Remote Node VSR Installing...'
+                    : health.configured
+                      ? 'Sidecar Unreachable'
+                      : 'Not Configured'}
             </span>
           )}
         </div>

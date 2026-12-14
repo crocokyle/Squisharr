@@ -335,6 +335,18 @@ func (h *Hub) HasOnlineVSRNode() bool {
 	return false
 }
 
+// HasAnyVSRNode returns true if any non-local node has VSR enabled or installed.
+func (h *Hub) HasAnyVSRNode() bool {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	for _, n := range h.nodes {
+		if !n.IsLocal && (n.VSREnabled || n.VSRStatus == "installed" || n.VSRStatus == "installing") {
+			return true
+		}
+	}
+	return false
+}
+
 // SetNodeLaunchSettings updates and persists a remote node's startup, service, and tray/windowed preferences.
 func (h *Hub) SetNodeLaunchSettings(nodeID string, runOnStartup, runAsService bool, runMode string) error {
 	if runAsService {

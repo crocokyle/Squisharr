@@ -57,13 +57,17 @@ func (s *Server) handleSearchLibraryFiles(w http.ResponseWriter, r *http.Request
 }
 
 func (s *Server) handleVSRHealth(w http.ResponseWriter, r *http.Request) {
+	nodeVSRReady := s.hub != nil && s.hub.HasOnlineVSRNode()
+	nodeVSREnabled := s.hub != nil && s.hub.HasAnyVSRNode()
 	vsrURL, _ := s.store.GetAppSetting("vsr_sidecar_url")
 	vsrURL = strings.TrimRight(strings.TrimSpace(vsrURL), "/")
 	if vsrURL == "" {
 		writeJSON(w, http.StatusOK, map[string]any{
-			"configured": false,
-			"reachable":  false,
-			"url":        "",
+			"configured":       false,
+			"reachable":        false,
+			"node_vsr_ready":   nodeVSRReady,
+			"node_vsr_enabled": nodeVSREnabled,
+			"url":              "",
 		})
 		return
 	}
@@ -71,10 +75,12 @@ func (s *Server) handleVSRHealth(w http.ResponseWriter, r *http.Request) {
 	resp, err := client.Get(vsrURL + "/health")
 	if err != nil {
 		writeJSON(w, http.StatusOK, map[string]any{
-			"configured": true,
-			"reachable":  false,
-			"url":        vsrURL,
-			"error":      err.Error(),
+			"configured":       true,
+			"reachable":        false,
+			"node_vsr_ready":   nodeVSRReady,
+			"node_vsr_enabled": nodeVSREnabled,
+			"url":              vsrURL,
+			"error":            err.Error(),
 		})
 		return
 	}
@@ -82,11 +88,13 @@ func (s *Server) handleVSRHealth(w http.ResponseWriter, r *http.Request) {
 	var payload map[string]any
 	_ = json.NewDecoder(resp.Body).Decode(&payload)
 	writeJSON(w, http.StatusOK, map[string]any{
-		"configured": true,
-		"reachable":  resp.StatusCode >= 200 && resp.StatusCode < 300,
-		"url":        vsrURL,
-		"status":     resp.StatusCode,
-		"details":    payload,
+		"configured":       true,
+		"reachable":        resp.StatusCode >= 200 && resp.StatusCode < 300,
+		"node_vsr_ready":   nodeVSRReady,
+		"node_vsr_enabled": nodeVSREnabled,
+		"url":              vsrURL,
+		"status":           resp.StatusCode,
+		"details":          payload,
 	})
 }
 
@@ -99,8 +107,9 @@ func (s *Server) handleVSREnqueue(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	vsrURL, _ := s.store.GetAppSetting("vsr_sidecar_url")
-	if strings.TrimSpace(vsrURL) == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "configure a VSR sidecar URL before queuing subtitle removal"})
+	hasNodeVSR := s.hub != nil && s.hub.HasAnyVSRNode()
+	if strings.TrimSpace(vsrURL) == "" && !hasNodeVSR {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "configure a VSR sidecar URL or install VSR on a remote node before queuing subtitle removal"})
 		return
 	}
 	if r.Host != "" {
@@ -145,6 +154,7 @@ func (s *Server) handleVSREnqueue(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
 	}
+	_ = s.store.BumpJobsPriority([]string{job.ID})
 	_ = s.store.UpdateMediaFileStatus(mf.ID, db.FileStatusQueued, "")
 	writeJSON(w, http.StatusOK, map[string]any{
 		"job_id":   job.ID,
