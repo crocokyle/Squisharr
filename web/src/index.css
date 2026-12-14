@@ -230,7 +230,8 @@ html[data-theme="canary"] .rounded-xl {
   border-radius: 0.5rem;
 }
 
-html[data-theme="canary"] .sq-kpi-icon {
+html[data-theme="canary"] .sq-kpi-icon,
+html[data-theme="canary"] .sq-node-online {
   display: none;
 }
 

@@ -267,7 +267,7 @@ export function Dashboard({
             {nodes.map((node) => (
               <div key={node.node_id} className="flex flex-wrap items-center justify-between gap-4 px-5 py-3.5">
                 <div className="flex items-center gap-3 min-w-[220px]">
-                  <span className={`h-2 w-2 rounded-full ${node.online ? 'bg-emerald-400' : 'bg-rose-400'}`} />
+                  <span className={`sq-node-status-dot h-2 w-2 rounded-full ${node.online ? 'sq-node-online bg-emerald-400' : 'bg-rose-400'}`} />
                   <div>
                     <div className="flex items-center gap-2">
                       <span className="text-sm font-semibold text-white">{node.hostname || node.node_id}</span>
