@@ -92,12 +92,18 @@ export function Dashboard({
   }, [granularity, mode, refreshKey]);
 
   const adjustNodeWorker = async (node: RemoteNode, key: 'gpu' | 'cpu' | 'io', delta: number) => {
+    const base = intelligentQueuing ? (node.max_workers ?? node.workers) : node.workers;
     const next: WorkerCounts = {
-      ...node.workers,
-      [key]: Math.max(0, (node.workers?.[key] ?? 0) + delta),
+      ...base,
+      [key]: Math.max(0, (base?.[key] ?? 0) + delta),
     };
-    await api.setNodeWorkers(node.node_id, next);
-    setNodes((prev) => prev.map((n) => (n.node_id === node.node_id ? { ...n, workers: next } : n)));
+    if (intelligentQueuing) {
+      await api.setNodeMaxWorkers(node.node_id, next);
+      setNodes((prev) => prev.map((n) => (n.node_id === node.node_id ? { ...n, max_workers: next } : n)));
+    } else {
+      await api.setNodeWorkers(node.node_id, next);
+      setNodes((prev) => prev.map((n) => (n.node_id === node.node_id ? { ...n, workers: next } : n)));
+    }
   };
 
   const setNodePaused = async (node: RemoteNode, nextPaused: boolean) => {
@@ -328,8 +334,9 @@ export function Dashboard({
                         const hasGPU = node.capabilities ? node.capabilities.includes('gpu') : node.has_nvenc;
                         const disabled = key === 'gpu' && !hasGPU;
                         const isAuto = intelligentQueuing;
+                        const displayedWorkers = isAuto ? (node.max_workers ?? node.workers) : node.workers;
                         const effVal = node.effective_workers?.[key];
-                        const maxVal = disabled ? 0 : (node.workers?.[key] ?? 0);
+                        const maxVal = disabled ? 0 : (displayedWorkers?.[key] ?? 0);
                         const stepperTitle = disabled
                           ? 'No compatible GPU detected on this node'
                           : isAuto
@@ -355,7 +362,7 @@ export function Dashboard({
                               <Minus className="h-3 w-3" />
                             </button>
                             <span className="w-5 text-center font-mono text-xs font-semibold text-white">
-                              {disabled ? 0 : (node.workers?.[key] ?? 0)}
+                              {disabled ? 0 : (displayedWorkers?.[key] ?? 0)}
                             </span>
                             <button
                               type="button"

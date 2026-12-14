@@ -48,6 +48,7 @@ type Scheduler struct {
 
 	mu                    sync.RWMutex
 	counts                WorkerCounts
+	maxCounts             WorkerCounts
 	paused                bool
 	localAutoWorkers      bool
 	localCacheDir         string
@@ -122,12 +123,17 @@ func New(store *db.DB, logStore *logs.Store, cfg config.Config, encoder compiler
 		encoder = compiler.CPUProvider{}
 	}
 	counts := WorkerCounts{GPU: 1, CPU: 1, IO: 1}
+	maxCounts := counts
 	paused := true
 	localAutoWorkers := true
 	maxLogsPerFile := 3
 	if store != nil {
 		if g, c, i, err := store.GetWorkerSettings(false); err == nil {
 			counts = WorkerCounts{GPU: g, CPU: c, IO: i}
+			maxCounts = counts
+		}
+		if g, c, i, err := store.GetMaxWorkerSettings(); err == nil {
+			maxCounts = WorkerCounts{GPU: g, CPU: c, IO: i}
 		}
 		if v, err := store.GetAppSetting("local_paused"); err == nil && v == "false" {
 			paused = false
@@ -150,6 +156,7 @@ func New(store *db.DB, logStore *logs.Store, cfg config.Config, encoder compiler
 		ffmpegPath:         ffmpegPath,
 		ffprobePath:        ffprobePath,
 		counts:             counts,
+		maxCounts:          maxCounts,
 		paused:             paused,
 		localAutoWorkers:   localAutoWorkers,
 		maxLogsPerFile:     maxLogsPerFile,
@@ -221,6 +228,32 @@ func (s *Scheduler) GetWorkerCounts() WorkerCounts {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return s.counts
+}
+
+// SetMaxWorkerCounts updates intelligent-queuing max worker caps and persists them separately in SQLite.
+func (s *Scheduler) SetMaxWorkerCounts(c WorkerCounts) {
+	s.mu.Lock()
+	if c.GPU < 0 {
+		c.GPU = 0
+	}
+	if c.CPU < 0 {
+		c.CPU = 0
+	}
+	if c.IO < 0 {
+		c.IO = 0
+	}
+	s.maxCounts = c
+	s.mu.Unlock()
+	if s.store != nil {
+		_ = s.store.SaveMaxWorkerSettings(c.GPU, c.CPU, c.IO)
+	}
+}
+
+// GetMaxWorkerCounts returns current intelligent-queuing max worker caps.
+func (s *Scheduler) GetMaxWorkerCounts() WorkerCounts {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.maxCounts
 }
 
 // SetPaused pauses or resumes dispatching queued jobs and persists the state across restarts.
@@ -1219,6 +1252,9 @@ func (s *Scheduler) Start(ctx context.Context) {
 			}
 			s.dispatchSubtitleRemovalIfIdle(ctx, queued)
 			baseCaps := s.GetWorkerCounts()
+			if smart {
+				baseCaps = s.GetMaxWorkerCounts()
+			}
 			schedDec := s.GetNodeScheduleDecision("local", baseCaps, time.Now())
 			baseCaps = schedDec.Caps
 			limits := baseCaps

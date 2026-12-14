@@ -39,6 +39,7 @@ export function NodeSettingsModal({
   const [updatePendingLocal, setUpdatePendingLocal] = useState(false);
   const [vsrEnabledLocal, setVsrEnabledLocal] = useState(false);
   const [togglingVSR, setTogglingVSR] = useState(false);
+  const [showServiceUACNote, setShowServiceUACNote] = useState(false);
 
   useEffect(() => {
     if (!node) return;
@@ -59,6 +60,7 @@ export function NodeSettingsModal({
     setUpdatePendingLocal(Boolean(node.update_pending));
     setVsrEnabledLocal(Boolean(node.vsr_enabled));
     setTogglingVSR(false);
+    setShowServiceUACNote(false);
   }, [node]);
 
   if (!node) return null;
@@ -345,7 +347,10 @@ export function NodeSettingsModal({
                   onClick={() => {
                     setRunAsServiceDraft((v) => {
                       const next = !v;
-                      if (next) setRunOnStartupDraft(false);
+                      if (next) {
+                        setRunOnStartupDraft(false);
+                        setShowServiceUACNote(true);
+                      }
                       return next;
                     });
                   }}
@@ -566,6 +571,40 @@ export function NodeSettingsModal({
         onSelect={(chosen) => setCacheDraft(chosen)}
         onClose={() => setBrowsingCache(false)}
       />
+      {showServiceUACNote && (
+        <div
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setShowServiceUACNote(false);
+          }}
+          className="fixed inset-0 z-[60] flex items-center justify-center bg-black/75 p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Accept UAC Prompt"
+        >
+          <div className="w-full max-w-md rounded-2xl border border-amber-500/40 bg-neutral-950 p-5 shadow-2xl">
+            <div className="flex items-start gap-3">
+              <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-amber-400" />
+              <div className="space-y-2">
+                <h3 className="text-sm font-semibold text-white">Accept UAC Prompt on Host</h3>
+                <p className="text-xs leading-relaxed text-neutral-300">
+                  When you click <span className="font-semibold text-white">Save</span>, Windows will show a User Account Control (UAC) prompt on{' '}
+                  <span className="font-mono text-amber-200">{node.hostname || node.node_id}</span> to install and start the{' '}
+                  <span className="font-mono text-white">SquisharrNode</span> SYSTEM service. Please accept that UAC prompt on the machine so the service can be installed.
+                </p>
+              </div>
+            </div>
+            <div className="mt-4 flex justify-end">
+              <button
+                type="button"
+                onClick={() => setShowServiceUACNote(false)}
+                className="rounded-lg bg-amber-500 px-3.5 py-1.5 text-xs font-semibold text-black hover:bg-amber-400"
+              >
+                Got it
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </>
   );
 }

@@ -73,6 +73,7 @@ type RemoteNode struct {
 	Online                bool        `json:"online"`
 	Paused                bool        `json:"paused"`
 	Workers               NodeWorkers `json:"workers"`
+	MaxWorkers            NodeWorkers `json:"max_workers"`
 	LastHeartbeat         time.Time   `json:"last_heartbeat"`
 	NetworkMBps           float64     `json:"network_mbps"`
 }
@@ -112,8 +113,9 @@ type Hub struct {
 	onNodeTimeout func(nodeID string)
 	onClaimJob    func(ctx context.Context, req *ClaimJobRequest) (*ClaimJobResponse, error)
 	onCompleteJob func(ctx context.Context, req *CompleteJobRequest) (*CompleteJobResponse, error)
-	onProgress    func(ctx context.Context, req *JobProgressRequest) (*JobProgressResponse, error)
-	onHeartbeat   func(nodeID string, activeJobIDs []string)
+	onProgress        func(ctx context.Context, req *JobProgressRequest) (*JobProgressResponse, error)
+	onHeartbeat       func(nodeID string, activeJobIDs []string)
+	isSmartQueuingFn  func() bool
 }
 
 type streamTokenEntry struct {
@@ -164,6 +166,7 @@ func (h *Hub) SetStore(store *db.DB) {
 				Online:         false,
 				Paused:         r.Paused,
 				Workers:        NodeWorkers{GPU: r.GPUWorkers, CPU: r.CPUWorkers, IO: r.IOWorkers},
+				MaxWorkers:     NodeWorkers{GPU: r.MaxGPUWorkers, CPU: r.MaxCPUWorkers, IO: r.MaxIOWorkers},
 				LastHeartbeat:  r.LastHeartbeat,
 			}
 		}
@@ -259,6 +262,46 @@ func (h *Hub) SetNodeAutoUpdate(nodeID string, autoUpdate bool) error {
 	h.mu.Unlock()
 	if store != nil {
 		_ = store.UpdateRemoteNodeAutoUpdate(nodeID, autoUpdate)
+	}
+	return nil
+}
+
+// SetSmartQueuingFn registers a callback returning whether intelligent hardware queuing is enabled.
+func (h *Hub) SetSmartQueuingFn(fn func() bool) {
+	h.mu.Lock()
+	h.isSmartQueuingFn = fn
+	h.mu.Unlock()
+}
+
+func (h *Hub) isSmartQueuingLocked() bool {
+	return h.isSmartQueuingFn != nil && h.isSmartQueuingFn()
+}
+
+// SetNodeMaxWorkers updates and persists a remote node's intelligent-queuing max worker caps.
+func (h *Hub) SetNodeMaxWorkers(nodeID string, w NodeWorkers) error {
+	h.mu.Lock()
+	n, ok := h.nodes[nodeID]
+	if !ok {
+		h.mu.Unlock()
+		return fmt.Errorf("node %q not found", nodeID)
+	}
+	if w.GPU < 0 {
+		w.GPU = 0
+	}
+	if w.CPU < 0 {
+		w.CPU = 0
+	}
+	if w.IO < 0 {
+		w.IO = 0
+	}
+	if !n.HasNVENC {
+		w.GPU = 0
+	}
+	n.MaxWorkers = w
+	store := h.store
+	h.mu.Unlock()
+	if store != nil {
+		_ = store.UpdateRemoteNodeMaxWorkers(nodeID, w.GPU, w.CPU, w.IO)
 	}
 	return nil
 }
@@ -566,6 +609,7 @@ func (h *Hub) RegisterNode(_ context.Context, req *RegisterRequest) (*RegisterRe
 	allowGPUForCPU := false
 	autoWorkers := true
 	workers := NodeWorkers{GPU: gpuDefault, CPU: 1, IO: 1}
+	maxWorkers := workers
 	cacheDir := req.CacheDir
 	hostname := req.Hostname
 	if existing != nil {
@@ -581,6 +625,7 @@ func (h *Hub) RegisterNode(_ context.Context, req *RegisterRequest) (*RegisterRe
 		allowGPUForCPU = existing.AllowGPUForCPU
 		autoWorkers = existing.AutoWorkers
 		workers = existing.Workers
+		maxWorkers = existing.MaxWorkers
 		if existing.Hostname != "" {
 			hostname = existing.Hostname
 		}
@@ -626,6 +671,7 @@ func (h *Hub) RegisterNode(_ context.Context, req *RegisterRequest) (*RegisterRe
 		Online:                true,
 		Paused:                paused,
 		Workers:               workers,
+		MaxWorkers:            maxWorkers,
 		LastHeartbeat:         time.Now(),
 	}
 	h.nodes[req.NodeID] = node
@@ -643,6 +689,9 @@ func (h *Hub) RegisterNode(_ context.Context, req *RegisterRequest) (*RegisterRe
 			GPUWorkers:    node.Workers.GPU,
 			CPUWorkers:    node.Workers.CPU,
 			IOWorkers:     node.Workers.IO,
+			MaxGPUWorkers: node.MaxWorkers.GPU,
+			MaxCPUWorkers: node.MaxWorkers.CPU,
+			MaxIOWorkers:  node.MaxWorkers.IO,
 			AutoUpdate:    node.AutoUpdate,
 			RunOnStartup:   node.RunOnStartup,
 			RunAsService:   node.RunAsService,
@@ -655,6 +704,9 @@ func (h *Hub) RegisterNode(_ context.Context, req *RegisterRequest) (*RegisterRe
 		})
 	}
 	wCopy := node.Workers
+	if h.isSmartQueuingFn != nil && h.isSmartQueuingFn() {
+		wCopy = node.MaxWorkers
+	}
 	startupCopy := node.RunOnStartup
 	serviceCopy := node.RunAsService
 	vsrCopy := node.VSREnabled
@@ -854,6 +906,9 @@ func (h *Hub) Heartbeat(_ context.Context, req *HeartbeatRequest) (*HeartbeatRes
 		}
 		cacheDir = n.CacheDir
 		wCopy = n.Workers
+		if h.isSmartQueuingLocked() {
+			wCopy = n.MaxWorkers
+		}
 		runOnStartup = n.RunOnStartup
 		runAsService = n.RunAsService
 		vsrEnabled = n.VSREnabled
@@ -922,6 +977,9 @@ func (h *Hub) ClaimJob(ctx context.Context, req *ClaimJobRequest) (*ClaimJobResp
 	var cpuPct, gpuPct, encPct, decPct, ioWaitPct float64
 	if registered {
 		wCopy = n.Workers
+		if h.isSmartQueuingLocked() {
+			wCopy = n.MaxWorkers
+		}
 		allowCPUForGPU = n.AllowCPUForGPU
 		allowGPUForCPU = n.AllowGPUForCPU
 		autoWorkers = n.AutoWorkers

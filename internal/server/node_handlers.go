@@ -34,18 +34,25 @@ func (s *Server) localNodeDisplayName() string {
 
 func (s *Server) handleListNodes(w http.ResponseWriter, r *http.Request) {
 	counts := s.sched.GetWorkerCounts()
+	maxCounts := s.sched.GetMaxWorkerCounts()
 	allowCPU, allowGPU := s.sched.GetLocalOverflow()
 	hasNVENC := s.encoder != nil && s.encoder.Name() == "nvenc"
 	smart := s.sched.GetIntelligentQueuing()
 	localAuto := s.sched.GetLocalAutoWorkers()
 	gpuWorkers := counts.GPU
+	maxGPUWorkers := maxCounts.GPU
 	if !hasNVENC {
 		gpuWorkers = 0
+		maxGPUWorkers = 0
 		allowGPU = false
 	}
 	now := time.Now()
 	localSched, _ := s.store.GetNodeSchedule("local")
-	localSchedDec := s.sched.GetNodeScheduleDecision("local", counts, now)
+	localBase := counts
+	if smart {
+		localBase = maxCounts
+	}
+	localSchedDec := s.sched.GetNodeScheduleDecision("local", localBase, now)
 	effLocal := s.sched.GetEffectiveNodeWorkers("local", localSchedDec.Caps, localAuto, hasNVENC)
 	localNode := nodegrpc.RemoteNode{
 		NodeID:               "local",
@@ -79,6 +86,11 @@ func (s *Server) handleListNodes(w http.ResponseWriter, r *http.Request) {
 			CPU: counts.CPU,
 			IO:  counts.IO,
 		},
+		MaxWorkers: nodegrpc.NodeWorkers{
+			GPU: maxGPUWorkers,
+			CPU: maxCounts.CPU,
+			IO:  maxCounts.IO,
+		},
 		LastHeartbeat: time.Now().UTC(),
 	}
 	nodes := []nodegrpc.RemoteNode{localNode}
@@ -88,6 +100,13 @@ func (s *Server) handleListNodes(w http.ResponseWriter, r *http.Request) {
 				GPU: rn.Workers.GPU,
 				CPU: rn.Workers.CPU,
 				IO:  rn.Workers.IO,
+			}
+			if smart {
+				rBase = scheduler.WorkerCounts{
+					GPU: rn.MaxWorkers.GPU,
+					CPU: rn.MaxWorkers.CPU,
+					IO:  rn.MaxWorkers.IO,
+				}
 			}
 			rSched, _ := s.store.GetNodeSchedule(rn.NodeID)
 			rSchedDec := s.sched.GetNodeScheduleDecision(rn.NodeID, rBase, now)
@@ -128,6 +147,32 @@ func (s *Server) handleSetNodeWorkers(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.hub.SetNodeWorkers(id, req); err != nil {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, req)
+}
+
+func (s *Server) handleSetNodeMaxWorkers(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	var req nodegrpc.NodeWorkers
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json"})
+		return
+	}
+	if id == "local" {
+		if s.encoder == nil || s.encoder.Name() != "nvenc" {
+			req.GPU = 0
+		}
+		s.sched.SetMaxWorkerCounts(scheduler.WorkerCounts{GPU: req.GPU, CPU: req.CPU, IO: req.IO})
+		writeJSON(w, http.StatusOK, s.sched.GetMaxWorkerCounts())
+		return
+	}
+	if s.hub == nil {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "node hub unavailable"})
+		return
+	}
+	if err := s.hub.SetNodeMaxWorkers(id, req); err != nil {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": err.Error()})
 		return
 	}

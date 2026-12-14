@@ -193,6 +193,9 @@ CREATE TABLE IF NOT EXISTS remote_nodes (
 	gpu_workers INTEGER NOT NULL DEFAULT 1,
 	cpu_workers INTEGER NOT NULL DEFAULT 1,
 	io_workers INTEGER NOT NULL DEFAULT 1,
+	max_gpu_workers INTEGER NOT NULL DEFAULT -1,
+	max_cpu_workers INTEGER NOT NULL DEFAULT -1,
+	max_io_workers INTEGER NOT NULL DEFAULT -1,
 	auto_update INTEGER NOT NULL DEFAULT 1,
 	run_on_startup INTEGER NOT NULL DEFAULT 0,
 	run_as_service INTEGER NOT NULL DEFAULT 0,
@@ -217,6 +220,9 @@ CREATE TABLE IF NOT EXISTS remote_nodes (
 	_, _ = d.sql.Exec(`ALTER TABLE remote_nodes ADD COLUMN run_on_startup INTEGER NOT NULL DEFAULT 0;`)
 	_, _ = d.sql.Exec(`ALTER TABLE remote_nodes ADD COLUMN run_as_service INTEGER NOT NULL DEFAULT 0;`)
 	_, _ = d.sql.Exec(`ALTER TABLE remote_nodes ADD COLUMN vsr_enabled INTEGER NOT NULL DEFAULT 0;`)
+	_, _ = d.sql.Exec(`ALTER TABLE remote_nodes ADD COLUMN max_gpu_workers INTEGER NOT NULL DEFAULT -1;`)
+	_, _ = d.sql.Exec(`ALTER TABLE remote_nodes ADD COLUMN max_cpu_workers INTEGER NOT NULL DEFAULT -1;`)
+	_, _ = d.sql.Exec(`ALTER TABLE remote_nodes ADD COLUMN max_io_workers INTEGER NOT NULL DEFAULT -1;`)
 	_, _ = d.sql.Exec(`ALTER TABLE remote_nodes ADD COLUMN run_mode TEXT NOT NULL DEFAULT 'windowed';`)
 	_, _ = d.sql.Exec(`ALTER TABLE remote_nodes ADD COLUMN allow_cpu_for_gpu INTEGER NOT NULL DEFAULT 0;`)
 	_, _ = d.sql.Exec(`ALTER TABLE remote_nodes ADD COLUMN allow_gpu_for_cpu INTEGER NOT NULL DEFAULT 0;`)
@@ -1928,6 +1934,50 @@ func (d *DB) SaveWorkerSettings(isTest bool, gpu, cpu, io int) error {
 		`INSERT INTO app_settings (key, value) VALUES (?, ?)
 		 ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
 		key, string(payload),
+	)
+	return err
+}
+
+// GetMaxWorkerSettings loads persisted intelligent-queuing max worker caps for live mode,
+// falling back to GetWorkerSettings(false) if not yet saved separately.
+func (d *DB) GetMaxWorkerSettings() (gpu, cpu, io int, err error) {
+	var raw string
+	qErr := d.sql.QueryRow(`SELECT value FROM app_settings WHERE key = 'max_workers_live'`).Scan(&raw)
+	if qErr == sql.ErrNoRows {
+		return d.GetWorkerSettings(false)
+	}
+	if qErr != nil {
+		return 1, 1, 1, qErr
+	}
+	var parsed struct {
+		GPU int `json:"gpu"`
+		CPU int `json:"cpu"`
+		IO  int `json:"io"`
+	}
+	if uErr := json.Unmarshal([]byte(raw), &parsed); uErr != nil {
+		return 1, 1, 1, uErr
+	}
+	return max(0, parsed.GPU), max(0, parsed.CPU), max(0, parsed.IO), nil
+}
+
+// SaveMaxWorkerSettings persists intelligent-queuing max worker caps for live mode in SQLite.
+func (d *DB) SaveMaxWorkerSettings(gpu, cpu, io int) error {
+	payload, err := json.Marshal(struct {
+		GPU int `json:"gpu"`
+		CPU int `json:"cpu"`
+		IO  int `json:"io"`
+	}{
+		GPU: max(0, gpu),
+		CPU: max(0, cpu),
+		IO:  max(0, io),
+	})
+	if err != nil {
+		return err
+	}
+	_, err = d.sql.Exec(
+		`INSERT INTO app_settings (key, value) VALUES ('max_workers_live', ?)
+		 ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+		string(payload),
 	)
 	return err
 }

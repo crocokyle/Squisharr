@@ -296,6 +296,11 @@ export const api = {
     }),
   deleteNode: (id: string) =>
     req<{ status: string }>(`/api/nodes/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  setNodeMaxWorkers: (id: string, workers: WorkerCounts) =>
+    req<WorkerCounts>(`/api/nodes/${encodeURIComponent(id)}/max-workers`, {
+      method: 'PUT',
+      body: JSON.stringify(workers),
+    }),
   nodesUtilization: () => req<NodeUtilizationResponse>('/api/nodes/utilization'),
   setNodeAutoUpdate: (id: string, auto_update: boolean) =>
     req<{ node_id: string; auto_update: boolean }>(`/api/nodes/${encodeURIComponent(id)}/auto-update`, {
@@ -457,6 +462,7 @@ export interface RemoteNode {
   online: boolean;
   paused: boolean;
   workers: WorkerCounts;
+  max_workers?: WorkerCounts;
   last_heartbeat: string;
   network_mbps: number;
 }

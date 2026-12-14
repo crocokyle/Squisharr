@@ -79,6 +79,9 @@ type RemoteNodeRecord struct {
 	GPUWorkers     int
 	CPUWorkers     int
 	IOWorkers      int
+	MaxGPUWorkers  int
+	MaxCPUWorkers  int
+	MaxIOWorkers   int
 	AutoUpdate     bool
 	RunOnStartup   bool
 	RunAsService   bool
@@ -125,9 +128,13 @@ func (d *DB) UpsertRemoteNode(n RemoteNodeRecord) error {
 	if runMode != "tray" {
 		runMode = "windowed"
 	}
+	maxGPU, maxCPU, maxIO := n.MaxGPUWorkers, n.MaxCPUWorkers, n.MaxIOWorkers
+	if maxGPU == 0 && maxCPU == 0 && maxIO == 0 {
+		maxGPU, maxCPU, maxIO = -1, -1, -1
+	}
 	_, err := d.sql.Exec(
-		`INSERT INTO remote_nodes (node_id, hostname, cpu_cores, has_nvenc, nvenc_codecs_json, cache_dir, paused, gpu_workers, cpu_workers, io_workers, auto_update, run_on_startup, run_as_service, vsr_enabled, run_mode, allow_cpu_for_gpu, allow_gpu_for_cpu, auto_workers, last_heartbeat)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		`INSERT INTO remote_nodes (node_id, hostname, cpu_cores, has_nvenc, nvenc_codecs_json, cache_dir, paused, gpu_workers, cpu_workers, io_workers, max_gpu_workers, max_cpu_workers, max_io_workers, auto_update, run_on_startup, run_as_service, vsr_enabled, run_mode, allow_cpu_for_gpu, allow_gpu_for_cpu, auto_workers, last_heartbeat)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		 ON CONFLICT(node_id) DO UPDATE SET
 		   hostname=CASE WHEN remote_nodes.hostname != '' THEN remote_nodes.hostname ELSE excluded.hostname END,
 		   cpu_cores=excluded.cpu_cores,
@@ -136,7 +143,7 @@ func (d *DB) UpsertRemoteNode(n RemoteNodeRecord) error {
 		   cache_dir=CASE WHEN remote_nodes.cache_dir != '' THEN remote_nodes.cache_dir ELSE excluded.cache_dir END,
 		   last_heartbeat=excluded.last_heartbeat`,
 		n.NodeID, n.Hostname, n.CPUCores, boolToInt(n.HasNVENC), string(codecsJSON),
-		n.CacheDir, boolToInt(n.Paused), n.GPUWorkers, n.CPUWorkers, n.IOWorkers, boolToInt(n.AutoUpdate), boolToInt(n.RunOnStartup), boolToInt(n.RunAsService), boolToInt(n.VSREnabled), runMode, boolToInt(n.AllowCPUForGPU), boolToInt(n.AllowGPUForCPU), boolToInt(n.AutoWorkers), n.LastHeartbeat.UTC(),
+		n.CacheDir, boolToInt(n.Paused), n.GPUWorkers, n.CPUWorkers, n.IOWorkers, maxGPU, maxCPU, maxIO, boolToInt(n.AutoUpdate), boolToInt(n.RunOnStartup), boolToInt(n.RunAsService), boolToInt(n.VSREnabled), runMode, boolToInt(n.AllowCPUForGPU), boolToInt(n.AllowGPUForCPU), boolToInt(n.AutoWorkers), n.LastHeartbeat.UTC(),
 	)
 	return err
 }
@@ -185,6 +192,15 @@ func (d *DB) UpdateRemoteNodeSettings(nodeID string, paused bool, gpu, cpu, io i
 	_, err := d.sql.Exec(
 		`UPDATE remote_nodes SET paused = ?, gpu_workers = ?, cpu_workers = ?, io_workers = ?, cache_dir = ? WHERE node_id = ?`,
 		boolToInt(paused), gpu, cpu, io, cacheDir, nodeID,
+	)
+	return err
+}
+
+// UpdateRemoteNodeMaxWorkers persists a remote node's separate intelligent-queuing max worker caps.
+func (d *DB) UpdateRemoteNodeMaxWorkers(nodeID string, gpu, cpu, io int) error {
+	_, err := d.sql.Exec(
+		`UPDATE remote_nodes SET max_gpu_workers = ?, max_cpu_workers = ?, max_io_workers = ? WHERE node_id = ?`,
+		max(0, gpu), max(0, cpu), max(0, io), nodeID,
 	)
 	return err
 }
@@ -261,7 +277,7 @@ func (d *DB) SetNodeSchedule(nodeID string, sched NodeSchedule) error {
 // ListRemoteNodes returns all persisted remote nodes.
 func (d *DB) ListRemoteNodes() ([]RemoteNodeRecord, error) {
 	rows, err := d.sql.Query(
-		`SELECT node_id, hostname, cpu_cores, has_nvenc, nvenc_codecs_json, cache_dir, paused, gpu_workers, cpu_workers, io_workers, auto_update, run_on_startup, run_as_service, vsr_enabled, run_mode, allow_cpu_for_gpu, allow_gpu_for_cpu, auto_workers, schedule_json, last_heartbeat
+		`SELECT node_id, hostname, cpu_cores, has_nvenc, nvenc_codecs_json, cache_dir, paused, gpu_workers, cpu_workers, io_workers, max_gpu_workers, max_cpu_workers, max_io_workers, auto_update, run_on_startup, run_as_service, vsr_enabled, run_mode, allow_cpu_for_gpu, allow_gpu_for_cpu, auto_workers, schedule_json, last_heartbeat
 		 FROM remote_nodes ORDER BY node_id ASC`,
 	)
 	if err != nil {
@@ -275,9 +291,18 @@ func (d *DB) ListRemoteNodes() ([]RemoteNodeRecord, error) {
 		var codecsJSON string
 		if err := rows.Scan(
 			&r.NodeID, &r.Hostname, &r.CPUCores, &hasNV, &codecsJSON, &r.CacheDir,
-			&paused, &r.GPUWorkers, &r.CPUWorkers, &r.IOWorkers, &autoUpd, &runStartup, &runService, &vsrEnabled, &r.RunMode, &allowCPU, &allowGPU, &autoWorkers, &r.ScheduleJSON, &r.LastHeartbeat,
+			&paused, &r.GPUWorkers, &r.CPUWorkers, &r.IOWorkers, &r.MaxGPUWorkers, &r.MaxCPUWorkers, &r.MaxIOWorkers, &autoUpd, &runStartup, &runService, &vsrEnabled, &r.RunMode, &allowCPU, &allowGPU, &autoWorkers, &r.ScheduleJSON, &r.LastHeartbeat,
 		); err != nil {
 			return nil, err
+		}
+		if r.MaxGPUWorkers < 0 {
+			r.MaxGPUWorkers = r.GPUWorkers
+		}
+		if r.MaxCPUWorkers < 0 {
+			r.MaxCPUWorkers = r.CPUWorkers
+		}
+		if r.MaxIOWorkers < 0 {
+			r.MaxIOWorkers = r.IOWorkers
 		}
 		r.HasNVENC = hasNV != 0
 		r.Paused = paused != 0

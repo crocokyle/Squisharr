@@ -112,6 +112,7 @@ func New(cfg config.Config, store *db.DB, logStore *logs.Store, sched *scheduler
 			allowGPU, _ := store.GetAppSetting("local_allow_gpu_for_cpu")
 			sched.SetLocalOverflow(allowCPU == "true", allowGPU == "true")
 			if h != nil {
+				h.SetSmartQueuingFn(sched.GetIntelligentQueuing)
 				sched.SetHasOnlineVSRNode(h.HasOnlineVSRNode)
 				sched.SetVSRStreamURLResolver(func(jobID, filePath string) string {
 					baseURL, _ := store.GetAppSetting("server_public_url")
@@ -240,6 +241,7 @@ func (s *Server) Handler() http.Handler {
 	api.HandleFunc("GET /api/nodes", s.handleListNodes)
 	api.HandleFunc("GET /api/nodes/utilization", s.handleNodesUtilization)
 	api.HandleFunc("PUT /api/nodes/{id}/workers", s.handleSetNodeWorkers)
+	api.HandleFunc("PUT /api/nodes/{id}/max-workers", s.handleSetNodeMaxWorkers)
 	api.HandleFunc("POST /api/nodes/{id}/paused", s.handleSetNodePaused)
 	api.HandleFunc("PUT /api/nodes/{id}/cache-dir", s.handleSetNodeCacheDir)
 	api.HandleFunc("PUT /api/nodes/{id}/cache-input", s.handleSetNodeCacheInput)
