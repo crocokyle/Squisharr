@@ -426,3 +426,12 @@ func TestOpenCLProbeDiagnostic(t *testing.T) {
 	ok, reason := ProbeOpenCLTonemapWithReason(t.Context(), "ffmpeg")
 	t.Logf("ProbeOpenCLTonemapWithReason: ok=%v reason=%q", ok, reason)
 }
+
+func TestIsNVENCConcurrencyLimitError(t *testing.T) {
+	if !IsNVENCConcurrencyLimitError("[hevc_nvenc @ 0000023d] OpenEncodeSessionEx failed: incompatible client key (21): (no details)") {
+		t.Fatal("expected incompatible client key (21) to be detected as NVENC concurrency limit error")
+	}
+	if IsNVENCConcurrencyLimitError("Error reinitializing filters! Invalid argument") {
+		t.Fatal("did not expect generic filter error to be treated as NVENC concurrency limit error")
+	}
+}

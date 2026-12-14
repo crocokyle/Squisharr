@@ -17,6 +17,7 @@ const (
 	probeMaxWait         = 35 * time.Second
 	probeFailCooldown    = 12 * time.Second
 	probeExploreInterval = 2 * time.Minute
+	nvencCapTTL          = 15 * time.Minute
 	minAdmissionGain     = 0.05
 )
 
@@ -51,6 +52,8 @@ type BurnMeter struct {
 	cooldownUntil   map[string]time.Time
 	lastExplore     map[string]time.Time
 	scaleBackTarget map[string]int
+	nvencSessionCap map[string]int
+	nvencCapUntil   map[string]time.Time
 }
 
 func NewBurnMeter(model *WorkModel) *BurnMeter {
@@ -64,6 +67,8 @@ func NewBurnMeter(model *WorkModel) *BurnMeter {
 		cooldownUntil:   make(map[string]time.Time),
 		lastExplore:     make(map[string]time.Time),
 		scaleBackTarget: make(map[string]int),
+		nvencSessionCap: make(map[string]int),
+		nvencCapUntil:   make(map[string]time.Time),
 	}
 }
 
@@ -180,6 +185,43 @@ func (bm *BurnMeter) CanAdmitAdditional(nodeID string, now time.Time) bool {
 		return false
 	}
 	return true
+}
+
+// RecordNVENCSessionLimit records that nodeID hit the GPU driver's concurrent NVENC session cap
+// so the scheduler stops pushing additional GPU encodes past that limit.
+func (bm *BurnMeter) RecordNVENCSessionLimit(nodeID string, otherActiveGPU int, now time.Time) {
+	bm.mu.Lock()
+	defer bm.mu.Unlock()
+	cap := otherActiveGPU
+	if cap < 1 {
+		cap = 1
+	}
+	if prev, has := bm.nvencSessionCap[nodeID]; has && now.Before(bm.nvencCapUntil[nodeID]) && prev < cap {
+		cap = prev
+	}
+	bm.nvencSessionCap[nodeID] = cap
+	bm.nvencCapUntil[nodeID] = now.Add(nvencCapTTL)
+	bm.cooldownUntil[nodeID] = now.Add(probeFailCooldown)
+	bm.lastExplore[nodeID] = now
+	bm.scaleBackTarget[nodeID] = cap
+}
+
+// AtNVENCSessionCap reports whether nodeID is currently at or above a recently observed
+// hardware NVENC session limit.
+func (bm *BurnMeter) AtNVENCSessionCap(nodeID string, now time.Time) bool {
+	bm.mu.Lock()
+	defer bm.mu.Unlock()
+	cap, has := bm.nvencSessionCap[nodeID]
+	if !has || !now.Before(bm.nvencCapUntil[nodeID]) {
+		return false
+	}
+	activeNVENC := 0
+	for _, st := range bm.active {
+		if st.NodeID == nodeID && st.Features.HasVideoTranscode > 0 && !st.Features.OnCPUOverflow {
+			activeNVENC++
+		}
+	}
+	return activeNVENC >= cap
 }
 
 // ShouldExplore reports whether enough time has elapsed to empirically re-probe +1 concurrency
@@ -638,10 +680,15 @@ func (s *Scheduler) NodeStatusReason(nodeID string, isRemote, paused bool, sched
 	inCooldown := hasCooldown && now.Before(until)
 	target, hasScaleBack := s.burnMeter.scaleBackTarget[nodeID]
 	scalingBack := hasScaleBack && mix.TotalJobs > target
+	nvencCap, hasNVENCCap := s.burnMeter.nvencSessionCap[nodeID]
+	atNVENCCap := hasNVENCCap && now.Before(s.burnMeter.nvencCapUntil[nodeID]) && active.GPU >= nvencCap
 	s.burnMeter.mu.Unlock()
 
 	if hasProbe {
 		return "Testing +1 job to see if burn rate climbs"
+	}
+	if atNVENCCap {
+		return fmt.Sprintf("Hit GPU NVENC session limit. Holding at %d GPU jobs", nvencCap)
 	}
 	if inCooldown {
 		return "Burn rate stalled on +1. Cooling down & scaling back"

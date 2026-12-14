@@ -248,6 +248,9 @@ func (s *Scheduler) ClaimRemoteJob(ctx context.Context, req *nodegrpc.ClaimJobRe
 		if slot == db.WorkerGPU && !req.HasNVENC {
 			return false
 		}
+		if slot == db.WorkerGPU && s.burnMeter != nil && s.burnMeter.AtNVENCSessionCap(req.NodeID, time.Now()) {
+			return false
+		}
 		// Backpressure: allow 1 local delivery in flight, pause at 2+ pending node deliveries.
 		// On the server delivery queue, scale backpressure dynamically with the adaptive delivery concurrency
 		// (hard pause at max(4, 2*delivTarget), soft ramp at max(2, delivTarget)).
@@ -504,6 +507,16 @@ func (s *Scheduler) CompleteRemoteJob(ctx context.Context, req *nodegrpc.Complet
 		_ = os.Remove(remoteOut)
 		if s.Tracker != nil {
 			s.Tracker.Delete(job.ID)
+		}
+		if compiler.IsNVENCConcurrencyLimitError(req.LogText) && job.WorkerType == db.WorkerGPU {
+			if s.burnMeter != nil {
+				otherGPU := s.countRunningJobsForNode(req.NodeID).GPU - 1
+				s.burnMeter.RecordNVENCSessionLimit(req.NodeID, otherGPU, time.Now())
+			}
+			if rqErr := s.store.RequeueStuckNodeJob(job.ID); rqErr == nil {
+				log.Printf("Remote node %q hit NVENC session limit on job %s; requeued automatically", req.NodeID, job.ID)
+				return &nodegrpc.CompleteJobResponse{OK: true}, nil
+			}
 		}
 		job.Status = db.JobStatusFailed
 		job.ErrorSummary = req.ErrorSummary

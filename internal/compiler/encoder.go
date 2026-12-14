@@ -266,3 +266,13 @@ func StripCUDAOutputFormatFallback(args []string, stderrText string) ([]string, 
 	}
 	return out, true
 }
+
+// IsNVENCConcurrencyLimitError reports whether FFmpeg stderr indicates the NVIDIA driver's
+// concurrent NVENC encode session limit was reached (e.g. consumer GeForce "incompatible client key (21)").
+func IsNVENCConcurrencyLimitError(stderrText string) bool {
+	low := strings.ToLower(stderrText)
+	if strings.Contains(low, "incompatible client key") {
+		return true
+	}
+	return strings.Contains(low, "openencodesessionex failed") && strings.Contains(low, "too many")
+}

@@ -829,12 +829,14 @@ func (s *Scheduler) executeJob(ctx context.Context, job *db.Job, mf db.MediaFile
 			fmt.Fprintf(&logBuf, "[orchestration] fallback_command=%s %s\n", s.ffmpegPath, strings.Join(fallbackArgs, " "))
 			s.setLiveLog(job.ID, logBuf.String())
 			cmd, runErr = runAttempt(fallbackArgs)
-		} else if fallbackArgs, ok := compiler.StripOpenCLToCPUTonemap(compiled.Args); ok {
-			_ = os.Remove(compiled.Args[len(compiled.Args)-1])
-			fmt.Fprintf(&logBuf, "\n--- FFMPEG OPENCL TONEMAP FAILURE (RETRYING ON CPU ZSCALE+TONEMAP) ---\n%s\n", stderrBuf.String())
-			fmt.Fprintf(&logBuf, "[orchestration] fallback_command=%s %s\n", s.ffmpegPath, strings.Join(fallbackArgs, " "))
-			s.setLiveLog(job.ID, logBuf.String())
-			cmd, runErr = runAttempt(fallbackArgs)
+		} else if !compiler.IsNVENCConcurrencyLimitError(stderrBuf.String()) {
+			if fallbackArgs, ok := compiler.StripOpenCLToCPUTonemap(compiled.Args); ok {
+				_ = os.Remove(compiled.Args[len(compiled.Args)-1])
+				fmt.Fprintf(&logBuf, "\n--- FFMPEG OPENCL TONEMAP FAILURE (RETRYING ON CPU ZSCALE+TONEMAP) ---\n%s\n", stderrBuf.String())
+				fmt.Fprintf(&logBuf, "[orchestration] fallback_command=%s %s\n", s.ffmpegPath, strings.Join(fallbackArgs, " "))
+				s.setLiveLog(job.ID, logBuf.String())
+				cmd, runErr = runAttempt(fallbackArgs)
+			}
 		}
 	}
 	if s.Tracker != nil {
@@ -864,6 +866,16 @@ func (s *Scheduler) executeJob(ctx context.Context, job *db.Job, mf db.MediaFile
 		_ = s.store.UpdateMediaFileStatus(mf.ID, db.FileStatusFailed, "")
 	} else if runErr != nil {
 		_ = os.Remove(tempOutPath)
+		if compiler.IsNVENCConcurrencyLimitError(stderrBuf.String()) && job.WorkerType == db.WorkerGPU {
+			if s.burnMeter != nil {
+				otherGPU := s.countRunningJobsForNode("local").GPU - 1
+				s.burnMeter.RecordNVENCSessionLimit("local", otherGPU, time.Now())
+			}
+			if rqErr := s.store.RequeueStuckNodeJob(job.ID); rqErr == nil {
+				log.Printf("Local node hit NVENC session limit on job %s; requeued automatically", job.ID)
+				return nil
+			}
+		}
 		job.Status = db.JobStatusFailed
 		job.ErrorSummary = fmt.Sprintf("ffmpeg exited with code %d: %v", exitCode, runErr)
 		_ = s.store.UpdateMediaFileStatus(mf.ID, db.FileStatusFailed, "")
@@ -1235,6 +1247,9 @@ func (s *Scheduler) Start(ctx context.Context) {
 			}
 
 			tryDispatch := func(j db.Job, slotType db.WorkerType, forceCPU bool) bool {
+				if slotType == db.WorkerGPU && s.burnMeter != nil && s.burnMeter.AtNVENCSessionCap("local", time.Now()) {
+					return false
+				}
 				if !pool.tryAcquire(j.ID, slotType, limits) {
 					return false
 				}

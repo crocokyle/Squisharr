@@ -684,11 +684,13 @@ func runRemoteJob(jobCtx, rootCtx context.Context, jobCancel context.CancelFunc,
 			fmt.Fprintf(&logBuf, "\n--- FFMPEG FILTER REINIT FAILURE (RETRYING WITHOUT -hwaccel_output_format cuda) ---\n%s\n", stderr.String())
 			fmt.Fprintf(&logBuf, "[orchestration] fallback_command=%s %s\n", ffmpegPath, strings.Join(fallbackArgs, " "))
 			cmd, err = runAttempt(fallbackArgs)
-		} else if fallbackArgs, ok := compiler.StripOpenCLToCPUTonemap(args); ok {
-			_ = os.Remove(tempOut)
-			fmt.Fprintf(&logBuf, "\n--- FFMPEG OPENCL TONEMAP FAILURE (RETRYING ON CPU ZSCALE+TONEMAP) ---\n%s\n", stderr.String())
-			fmt.Fprintf(&logBuf, "[orchestration] fallback_command=%s %s\n", ffmpegPath, strings.Join(fallbackArgs, " "))
-			cmd, err = runAttempt(fallbackArgs)
+		} else if !compiler.IsNVENCConcurrencyLimitError(stderr.String()) {
+			if fallbackArgs, ok := compiler.StripOpenCLToCPUTonemap(args); ok {
+				_ = os.Remove(tempOut)
+				fmt.Fprintf(&logBuf, "\n--- FFMPEG OPENCL TONEMAP FAILURE (RETRYING ON CPU ZSCALE+TONEMAP) ---\n%s\n", stderr.String())
+				fmt.Fprintf(&logBuf, "[orchestration] fallback_command=%s %s\n", ffmpegPath, strings.Join(fallbackArgs, " "))
+				cmd, err = runAttempt(fallbackArgs)
+			}
 		}
 	}
 	fmt.Fprintf(&logBuf, "--- FFMPEG STDOUT ---\n%s\n--- FFMPEG STDERR ---\n%s\n", stdout.String(), stderr.String())

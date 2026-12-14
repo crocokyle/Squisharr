@@ -530,3 +530,26 @@ func TestCancelAndPruneInactiveClearsGhostBurnMeterJobs(t *testing.T) {
 		t.Fatalf("expected quiet cluster status after PruneInactive, got %q", got)
 	}
 }
+
+func TestNVENCSessionCapBlocksGPUAndReportsStatus(t *testing.T) {
+	sched := New(nil, nil, config.Config{}, compiler.NVENCProvider{}, "nonexistent-ffmpeg", "ffprobe")
+	sched.SetIntelligentQueuing(true)
+	now := time.Now()
+	feat := JobFeatures{HasVideoTranscode: 1, Megapixels: 2.07, DurationSec: 1800, WorkloadClass: ClassVideoGPU}
+
+	sched.burnMeter.RegisterDispatch("g1", "kyles-pc", feat, 200, true, now)
+	sched.burnMeter.RegisterDispatch("g2", "kyles-pc", feat, 200, true, now)
+
+	sched.burnMeter.RecordNVENCSessionLimit("kyles-pc", 2, now)
+	if !sched.burnMeter.AtNVENCSessionCap("kyles-pc", now.Add(time.Second)) {
+		t.Fatal("expected AtNVENCSessionCap=true when 2 GPU jobs are active and cap=2")
+	}
+
+	sched.burnMeter.UnregisterJob("g2", false, 1)
+	if sched.burnMeter.AtNVENCSessionCap("kyles-pc", now.Add(2*time.Second)) {
+		t.Fatal("expected AtNVENCSessionCap=false after dropping to 1 active GPU job (< cap 2)")
+	}
+	if sched.burnMeter.AtNVENCSessionCap("kyles-pc", now.Add(nvencCapTTL+time.Second)) {
+		t.Fatal("expected AtNVENCSessionCap=false after nvencCapTTL expires")
+	}
+}
