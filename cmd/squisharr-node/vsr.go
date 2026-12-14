@@ -526,13 +526,15 @@ def detect_subtitles(video_path: str, sample_count: int = 20, min_hits: int = 2)
         total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
         fps = float(cap.get(cv2.CAP_PROP_FPS) or 0.0)
         if total <= 0:
-            return False, 0, 0, 0.0
+            return False, 0, 0, 0.0, None
         start_f = int(total * 0.10)
         end_f = max(start_f + 1, int(total * 0.90))
         step = max(1, (end_f - start_f) // max(1, sample_count))
         hits = 0
         sampled = 0
         hit_times = []
+        frame_h, frame_w = 0, 0
+        box_ymin, box_ymax, box_xmin, box_xmax = None, None, None, None
         for f_idx in range(start_f, end_f, step):
             if sampled >= sample_count:
                 break
@@ -542,20 +544,29 @@ def detect_subtitles(video_path: str, sample_count: int = 20, min_hits: int = 2)
                 continue
             sampled += 1
             h, w = frame.shape[:2]
-            band = frame[int(h * 0.72) : h, 0:w]
-            has_text = False
+            frame_h, frame_w = h, w
+            band_top = int(h * 0.70)
+            band = frame[band_top:h, 0:w]
+            polys_found = []
             if mode == "v3":
                 for item in det.predict(band) or []:
                     polys = item.get("dt_polys") if hasattr(item, "get") else getattr(item, "dt_polys", None)
                     if polys is not None and len(polys) > 0:
-                        has_text = True
-                        break
+                        polys_found.extend(polys)
             else:
                 res = det.ocr(band, rec=False, cls=False)
                 boxes = res[0] if res and isinstance(res[0], list) else []
-                has_text = len(boxes) > 0
+                polys_found.extend(boxes)
+            has_text = len(polys_found) > 0
             if has_text:
                 hits += 1
+                for poly in polys_found:
+                    for pt in poly:
+                        px, py = int(pt[0]), int(pt[1]) + band_top
+                        box_xmin = px if box_xmin is None else min(box_xmin, px)
+                        box_xmax = px if box_xmax is None else max(box_xmax, px)
+                        box_ymin = py if box_ymin is None else min(box_ymin, py)
+                        box_ymax = py if box_ymax is None else max(box_ymax, py)
                 ts_sec = float(cap.get(cv2.CAP_PROP_POS_MSEC) or 0.0) / 1000.0
                 if ts_sec <= 0 and fps > 0:
                     ts_sec = float(f_idx) / fps
@@ -565,7 +576,20 @@ def detect_subtitles(video_path: str, sample_count: int = 20, min_hits: int = 2)
             print(f"[vsr-prog] {pct:.2f}", flush=True)
             print(f"[vsr] Detecting subtitles: sampled {sampled}/{sample_count} (hits={hits})", flush=True)
         mid_ts = hit_times[len(hit_times) // 2] if hit_times else 0.0
-        return hits >= min_hits, hits, sampled, mid_ts
+        sub_area = None
+        if frame_h > 0 and frame_w > 0:
+            if box_ymin is not None and box_ymax is not None and box_xmin is not None and box_xmax is not None:
+                pad_y = max(16, int(frame_h * 0.03))
+                pad_x = max(24, int(frame_w * 0.04))
+                sub_area = (
+                    max(0, box_ymin - pad_y),
+                    min(frame_h, box_ymax + pad_y),
+                    max(0, box_xmin - pad_x),
+                    min(frame_w, box_xmax + pad_x),
+                )
+            else:
+                sub_area = (int(frame_h * 0.70), frame_h, 0, frame_w)
+        return hits >= min_hits, hits, sampled, mid_ts, sub_area
     finally:
         cap.release()
 
@@ -577,7 +601,7 @@ def main():
     input_path, output_path, ffmpeg_bin = sys.argv[1], sys.argv[2], sys.argv[3]
 
     print("[vsr-stage] Detecting subtitles (PaddleOCR)", flush=True)
-    detected, hits, sampled, hit_ts = detect_subtitles(input_path)
+    detected, hits, sampled, hit_ts, sub_area = detect_subtitles(input_path)
     if not detected:
         print(f"[vsr] no burned-in subtitles detected ({hits}/{sampled} sampled frames)", flush=True)
         sys.exit(3)
@@ -590,11 +614,18 @@ def main():
     from backend.main import SubtitleRemover
     import backend.config as cfg
 
-    cfg.MODE = getattr(cfg.InpaintMode, "STTN_DET", getattr(cfg.InpaintMode, "STTN_AUTO", list(cfg.InpaintMode)[0]))
+    sttn_det = getattr(cfg.InpaintMode, "STTN_DET", getattr(cfg.InpaintMode, "STTN_AUTO", list(cfg.InpaintMode)[0]))
+    if hasattr(cfg, "config") and hasattr(cfg.config, "inpaintMode"):
+        cfg.config.inpaintMode.value = sttn_det
+    cfg.MODE = sttn_det
 
     with tempfile.TemporaryDirectory(prefix="vsr_work_") as tmp:
         raw_out = str(Path(tmp) / "inpainted.mp4")
         sr = SubtitleRemover(input_path, gui_mode=False)
+        if sub_area is not None:
+            sr.sub_areas = [sub_area]
+        else:
+            sr.sub_areas = [(int(sr.frame_height * 0.70), sr.frame_height, 0, sr.frame_width)]
         sr.video_out_path = raw_out
         stop_ev = threading.Event()
 
