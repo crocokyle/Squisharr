@@ -697,21 +697,27 @@ func runRemoteJob(jobCtx, rootCtx context.Context, jobCancel context.CancelFunc,
 		}
 		var logMu sync.Mutex
 		stageStart := time.Now()
-		lastStage := ""
+		lastStage := "Detecting subtitles (PaddleOCR)"
+		var lastPct, lastETA float64
 		vsrErr := vsrMgr.runJob(ctx, ffmpegPath, inputPath, tempOut,
 			func(line string) {
 				logMu.Lock()
 				fmt.Fprintln(&logBuf, line)
 				logText := logBuf.String()
+				st, pct, eta := lastStage, lastPct, lastETA
 				logMu.Unlock()
 				var r nodegrpc.JobProgressResponse
 				_ = conn.Invoke(ctx, "/"+nodegrpc.ServiceName+"/ReportJobProgress", &nodegrpc.JobProgressRequest{
 					JobID:   job.JobID,
 					NodeID:  nodeID,
+					Percent: pct,
+					ETASec:  eta,
+					Stage:   st,
 					LogText: logText,
 				}, &r)
 			},
 			func(stage string, pct float64) {
+				logMu.Lock()
 				if stage != lastStage {
 					lastStage = stage
 					stageStart = time.Now()
@@ -721,7 +727,8 @@ func runRemoteJob(jobCtx, rootCtx context.Context, jobCancel context.CancelFunc,
 					elapsed := time.Since(stageStart).Seconds()
 					eta = elapsed * (100.0 - pct) / pct
 				}
-				logMu.Lock()
+				lastPct = pct
+				lastETA = eta
 				logText := logBuf.String()
 				logMu.Unlock()
 				var r nodegrpc.JobProgressResponse

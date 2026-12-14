@@ -25,7 +25,7 @@ func (s *Scheduler) ReportRemoteProgress(_ context.Context, req *nodegrpc.JobPro
 			return &nodegrpc.JobProgressResponse{OK: false, Cancelled: true}, nil
 		}
 	}
-	if s.Tracker != nil {
+	if s.Tracker != nil && (req.Stage != "" || req.Percent > 0 || req.ETASec > 0 || req.FPS > 0 || req.CurrentSizeBytes > 0) {
 		bottleneck := ""
 		if req.Stage == "Transcoding" {
 			bottleneck = req.Bottleneck
