@@ -5,7 +5,8 @@
 }
 
 /* Non-OLED dark theme variants (OLED default remains untouched) */
-html[data-theme="midnight"] {
+html[data-theme="midnight"],
+html[data-theme="canary"] {
   --sq-bg: #0a0f1a;
   --sq-inset: #070b14;
   --sq-card: #111827;
@@ -70,6 +71,7 @@ html[data-theme="forest"] {
 }
 
 html[data-theme="midnight"] body,
+html[data-theme="canary"] body,
 html[data-theme="nord"] body,
 html[data-theme="cinema"] body,
 html[data-theme="forest"] body {
@@ -78,6 +80,7 @@ html[data-theme="forest"] body {
 }
 
 html[data-theme="midnight"] .bg-black,
+html[data-theme="canary"] .bg-black,
 html[data-theme="nord"] .bg-black,
 html[data-theme="cinema"] .bg-black,
 html[data-theme="forest"] .bg-black {
@@ -85,6 +88,7 @@ html[data-theme="forest"] .bg-black {
 }
 
 html[data-theme="midnight"] .bg-black\/60,
+html[data-theme="canary"] .bg-black\/60,
 html[data-theme="nord"] .bg-black\/60,
 html[data-theme="cinema"] .bg-black\/60,
 html[data-theme="forest"] .bg-black\/60 {
@@ -92,10 +96,12 @@ html[data-theme="forest"] .bg-black\/60 {
 }
 
 html[data-theme="midnight"] .bg-black\/80,
+html[data-theme="canary"] .bg-black\/80,
 html[data-theme="nord"] .bg-black\/80,
 html[data-theme="cinema"] .bg-black\/80,
 html[data-theme="forest"] .bg-black\/80,
 html[data-theme="midnight"] .bg-black\/90,
+html[data-theme="canary"] .bg-black\/90,
 html[data-theme="nord"] .bg-black\/90,
 html[data-theme="cinema"] .bg-black\/90,
 html[data-theme="forest"] .bg-black\/90 {
@@ -103,10 +109,12 @@ html[data-theme="forest"] .bg-black\/90 {
 }
 
 html[data-theme="midnight"] .bg-neutral-950,
+html[data-theme="canary"] .bg-neutral-950,
 html[data-theme="nord"] .bg-neutral-950,
 html[data-theme="cinema"] .bg-neutral-950,
 html[data-theme="forest"] .bg-neutral-950,
 html[data-theme="midnight"] .bg-neutral-950\/95,
+html[data-theme="canary"] .bg-neutral-950\/95,
 html[data-theme="nord"] .bg-neutral-950\/95,
 html[data-theme="cinema"] .bg-neutral-950\/95,
 html[data-theme="forest"] .bg-neutral-950\/95 {
@@ -114,18 +122,22 @@ html[data-theme="forest"] .bg-neutral-950\/95 {
 }
 
 html[data-theme="midnight"] .bg-neutral-900,
+html[data-theme="canary"] .bg-neutral-900,
 html[data-theme="nord"] .bg-neutral-900,
 html[data-theme="cinema"] .bg-neutral-900,
 html[data-theme="forest"] .bg-neutral-900,
 html[data-theme="midnight"] .bg-neutral-900\/70,
+html[data-theme="canary"] .bg-neutral-900\/70,
 html[data-theme="nord"] .bg-neutral-900\/70,
 html[data-theme="cinema"] .bg-neutral-900\/70,
 html[data-theme="forest"] .bg-neutral-900\/70,
 html[data-theme="midnight"] .bg-neutral-900\/50,
+html[data-theme="canary"] .bg-neutral-900\/50,
 html[data-theme="nord"] .bg-neutral-900\/50,
 html[data-theme="cinema"] .bg-neutral-900\/50,
 html[data-theme="forest"] .bg-neutral-900\/50,
 html[data-theme="midnight"] .bg-neutral-800,
+html[data-theme="canary"] .bg-neutral-800,
 html[data-theme="nord"] .bg-neutral-800,
 html[data-theme="cinema"] .bg-neutral-800,
 html[data-theme="forest"] .bg-neutral-800 {
@@ -133,10 +145,12 @@ html[data-theme="forest"] .bg-neutral-800 {
 }
 
 html[data-theme="midnight"] .hover\:bg-neutral-900:hover,
+html[data-theme="canary"] .hover\:bg-neutral-900:hover,
 html[data-theme="nord"] .hover\:bg-neutral-900:hover,
 html[data-theme="cinema"] .hover\:bg-neutral-900:hover,
 html[data-theme="forest"] .hover\:bg-neutral-900:hover,
 html[data-theme="midnight"] .hover\:bg-neutral-800:hover,
+html[data-theme="canary"] .hover\:bg-neutral-800:hover,
 html[data-theme="nord"] .hover\:bg-neutral-800:hover,
 html[data-theme="cinema"] .hover\:bg-neutral-800:hover,
 html[data-theme="forest"] .hover\:bg-neutral-800:hover {
@@ -144,10 +158,12 @@ html[data-theme="forest"] .hover\:bg-neutral-800:hover {
 }
 
 html[data-theme="midnight"] .border-neutral-900,
+html[data-theme="canary"] .border-neutral-900,
 html[data-theme="nord"] .border-neutral-900,
 html[data-theme="cinema"] .border-neutral-900,
 html[data-theme="forest"] .border-neutral-900,
 html[data-theme="midnight"] .border-neutral-800,
+html[data-theme="canary"] .border-neutral-800,
 html[data-theme="nord"] .border-neutral-800,
 html[data-theme="cinema"] .border-neutral-800,
 html[data-theme="forest"] .border-neutral-800 {
@@ -155,6 +171,7 @@ html[data-theme="forest"] .border-neutral-800 {
 }
 
 html[data-theme="midnight"] .border-neutral-800\/80,
+html[data-theme="canary"] .border-neutral-800\/80,
 html[data-theme="nord"] .border-neutral-800\/80,
 html[data-theme="cinema"] .border-neutral-800\/80,
 html[data-theme="forest"] .border-neutral-800\/80 {
@@ -162,6 +179,7 @@ html[data-theme="forest"] .border-neutral-800\/80 {
 }
 
 html[data-theme="midnight"] .border-neutral-700,
+html[data-theme="canary"] .border-neutral-700,
 html[data-theme="nord"] .border-neutral-700,
 html[data-theme="cinema"] .border-neutral-700,
 html[data-theme="forest"] .border-neutral-700 {
@@ -169,6 +187,7 @@ html[data-theme="forest"] .border-neutral-700 {
 }
 
 html[data-theme="midnight"] .text-neutral-200,
+html[data-theme="canary"] .text-neutral-200,
 html[data-theme="nord"] .text-neutral-200,
 html[data-theme="cinema"] .text-neutral-200,
 html[data-theme="forest"] .text-neutral-200 {
@@ -176,6 +195,7 @@ html[data-theme="forest"] .text-neutral-200 {
 }
 
 html[data-theme="midnight"] .text-neutral-300,
+html[data-theme="canary"] .text-neutral-300,
 html[data-theme="nord"] .text-neutral-300,
 html[data-theme="cinema"] .text-neutral-300,
 html[data-theme="forest"] .text-neutral-300 {
@@ -183,18 +203,57 @@ html[data-theme="forest"] .text-neutral-300 {
 }
 
 html[data-theme="midnight"] .text-neutral-400,
+html[data-theme="canary"] .text-neutral-400,
 html[data-theme="nord"] .text-neutral-400,
 html[data-theme="cinema"] .text-neutral-400,
 html[data-theme="forest"] .text-neutral-400,
 html[data-theme="midnight"] .text-neutral-500,
+html[data-theme="canary"] .text-neutral-500,
 html[data-theme="nord"] .text-neutral-500,
 html[data-theme="cinema"] .text-neutral-500,
 html[data-theme="forest"] .text-neutral-500,
 html[data-theme="midnight"] .text-slate-400,
+html[data-theme="canary"] .text-slate-400,
 html[data-theme="nord"] .text-slate-400,
 html[data-theme="cinema"] .text-slate-400,
 html[data-theme="forest"] .text-slate-400 {
   color: var(--sq-text-4) !important;
+}
+
+/* Canary: de-vibecoded dashboard console refinements (based on Slate Blue) */
+html[data-theme="canary"] header {
+  background-color: var(--sq-bg) !important;
+  backdrop-filter: none !important;
+}
+
+html[data-theme="canary"] .rounded-xl {
+  border-radius: 0.5rem;
+}
+
+html[data-theme="canary"] .sq-kpi-icon {
+  display: none;
+}
+
+html[data-theme="canary"] .text-2xl,
+html[data-theme="canary"] table,
+html[data-theme="canary"] .font-mono {
+  font-variant-numeric: tabular-nums;
+}
+
+html[data-theme="canary"] .recharts-cartesian-grid line {
+  stroke: var(--sq-border-soft) !important;
+}
+
+html[data-theme="canary"] .recharts-cartesian-axis-tick-value {
+  fill: var(--sq-text-4) !important;
+}
+
+html[data-theme="canary"] button:focus-visible,
+html[data-theme="canary"] a:focus-visible,
+html[data-theme="canary"] input:focus-visible,
+html[data-theme="canary"] select:focus-visible {
+  outline: 2px solid #38bdf8;
+  outline-offset: 2px;
 }
 
 /* Light theme variants */

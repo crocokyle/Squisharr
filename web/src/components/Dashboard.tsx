@@ -125,7 +125,7 @@ export function Dashboard({
   const kpiEtaCard = (
     <div className="h-full rounded-xl border border-neutral-800/80 bg-neutral-950 p-4">
       <div className="flex items-center gap-2 text-xs font-medium uppercase text-neutral-400">
-        <Clock className="h-4 w-4 text-sky-400" /> Global Queue ETA
+        <Clock className="sq-kpi-icon h-4 w-4 text-sky-400" /> Global Queue ETA
       </div>
       <div className="mt-2 text-2xl font-bold text-white">
         {stats ? formatDurationSec(stats.estimated_eta_sec) : '—'}
@@ -144,7 +144,7 @@ export function Dashboard({
   const kpiSavedCard = (
     <div className="h-full rounded-xl border border-neutral-800/80 bg-neutral-950 p-4">
       <div className="flex items-center gap-2 text-xs font-medium uppercase text-neutral-400">
-        <Database className="h-4 w-4 text-emerald-400" /> Total Space Saved
+        <Database className="sq-kpi-icon h-4 w-4 text-emerald-400" /> Total Space Saved
       </div>
       <div className={`mt-2 text-2xl font-bold ${
         stats && stats.total_saved_bytes < 0 ? 'text-amber-400' : 'text-emerald-400'
@@ -164,7 +164,7 @@ export function Dashboard({
     return (
       <div className="h-full rounded-xl border border-neutral-800/80 bg-neutral-950 p-4">
         <div className="flex items-center gap-2 text-xs font-medium uppercase text-neutral-400">
-          <CheckCircle2 className="h-4 w-4 text-sky-400" /> Media Conversion Progress
+          <CheckCircle2 className="sq-kpi-icon h-4 w-4 text-sky-400" /> Media Conversion Progress
         </div>
         <div className="mt-2 flex items-baseline justify-between gap-2">
           <span className="text-2xl font-bold text-white">
@@ -189,7 +189,7 @@ export function Dashboard({
     return (
       <div className="h-full rounded-xl border border-neutral-800/80 bg-neutral-950 p-4">
         <div className="flex items-center gap-2 text-xs font-medium uppercase text-neutral-400">
-          <HardDrive className="h-4 w-4 text-sky-400" /> Library Drive Space
+          <HardDrive className="sq-kpi-icon h-4 w-4 text-sky-400" /> Library Drive Space
         </div>
         {!stats ? (
           <div className="mt-2 text-2xl font-bold text-white">—</div>

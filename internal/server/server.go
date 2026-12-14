@@ -375,7 +375,7 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 		_ = s.store.SetAppSetting("vsr_sidecar_url", strings.TrimRight(strings.TrimSpace(*req.VSRSidecarURL), "/"))
 	}
 	switch req.UITheme {
-	case "oled", "midnight", "nord", "cinema", "forest", "paper", "daylight":
+	case "oled", "midnight", "nord", "cinema", "forest", "paper", "daylight", "canary":
 		_ = s.store.SetAppSetting("ui_theme", req.UITheme)
 	}
 
