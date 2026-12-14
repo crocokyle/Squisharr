@@ -637,3 +637,44 @@ func TestSelectBestQueuedJobRespectsManualPriority(t *testing.T) {
 		t.Fatalf("expected bumped-top (Priority=20) to win over normal-old, got ok=%v id=%s", ok, best.ID)
 	}
 }
+
+func TestBurnMeterSymmetricExitProbeLearnsContention(t *testing.T) {
+	bm := NewBurnMeter(nil)
+	now := time.Now()
+	feat := JobFeatures{HasVideoTranscode: 1, WorkloadClass: ClassVideoGPU}
+
+	bm.RegisterDispatch("j1", "node-a", feat, 200, true, now)
+	bm.RegisterDispatch("j2", "node-a", feat, 200, true, now.Add(time.Second))
+
+	// Resolve admission probe positively first, then fast-forward past probeExploreInterval.
+	bm.mu.Lock()
+	bm.active["j1"].BurnEMA = 0.6
+	bm.active["j2"].BurnEMA = 0.6
+	bm.active["j2"].Samples = 5
+	bm.mu.Unlock()
+	bm.SampleAndEvaluateProbes(nil, now.Add(probeSettleDuration+2*time.Second))
+
+	exitAt := now.Add(probeExploreInterval + 10*time.Second)
+	bm.mu.Lock()
+	bm.active["j1"].BurnEMA = 0.45
+	bm.active["j2"].BurnEMA = 0.45
+	bm.active["j2"].LastSampleAt = exitAt
+	bm.mu.Unlock()
+
+	// j2 finishes naturally (N=2 -> N=1). Should trigger a 10s -1 exit probe.
+	bm.UnregisterJob("j2", true, 120)
+	if bm.CanAdmitAdditional("node-a", exitAt.Add(time.Second)) {
+		t.Fatal("expected CanAdmitAdditional=false while -1 exit probe is settling")
+	}
+
+	// After j2 exits, j1 alone speeds up to 1.0 (faster than 0.45+0.45=0.90 combined!).
+	bm.mu.Lock()
+	bm.active["j1"].BurnEMA = 1.0
+	bm.mu.Unlock()
+	bm.SampleAndEvaluateProbes(nil, exitAt.Add(probeSettleDuration+time.Second))
+
+	// Observed gain of having j2 was 0.90 - 1.00 = -0.10 <= minAdmissionGain -> cooldown engaged.
+	if bm.CanAdmitAdditional("node-a", exitAt.Add(probeSettleDuration+2*time.Second)) {
+		t.Fatal("expected cooldown after -1 exit probe showed N-1 burned faster than N")
+	}
+}

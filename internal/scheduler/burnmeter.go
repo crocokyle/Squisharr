@@ -43,15 +43,24 @@ type admissionProbe struct {
 	DispatchedAt time.Time
 }
 
+type exitProbe struct {
+	NodeID       string
+	FeatureVec   [featureVecLen]float64
+	BaselineBurn float64
+	ExitedAt     time.Time
+}
+
 // BurnMeter tracks cluster-wide queue work burn rate (B_cluster) and runs 10-second
-// empirical before/after probes whenever concurrency increases on a node.
+// empirical before/after probes symmetrically when concurrency increases (+1) or decreases (-1).
 type BurnMeter struct {
 	mu              sync.Mutex
 	model           *WorkModel
 	active          map[string]*activeBurnJob
 	probes          map[string]*admissionProbe
+	exitProbes      map[string]*exitProbe
 	cooldownUntil   map[string]time.Time
 	lastExplore     map[string]time.Time
+	lastDownExplore map[string]time.Time
 	scaleBackTarget map[string]int
 	nvencSessionCap map[string]int
 	nvencCapUntil   map[string]time.Time
@@ -65,8 +74,10 @@ func NewBurnMeter(model *WorkModel) *BurnMeter {
 		model:           model,
 		active:          make(map[string]*activeBurnJob),
 		probes:          make(map[string]*admissionProbe),
+		exitProbes:      make(map[string]*exitProbe),
 		cooldownUntil:   make(map[string]time.Time),
 		lastExplore:     make(map[string]time.Time),
+		lastDownExplore: make(map[string]time.Time),
 		scaleBackTarget: make(map[string]int),
 		nvencSessionCap: make(map[string]int),
 		nvencCapUntil:   make(map[string]time.Time),
@@ -84,7 +95,10 @@ func (bm *BurnMeter) RegisterDispatch(jobID, nodeID string, f JobFeatures, workS
 
 	if mix.TotalJobs == 0 {
 		bm.lastExplore[nodeID] = now
+		bm.lastDownExplore[nodeID] = now
+		delete(bm.exitProbes, nodeID)
 	} else {
+		delete(bm.exitProbes, nodeID)
 		fv := BuildFeatureVector(f, mix, isRemote, clusterIO)
 		bm.probes[jobID] = &admissionProbe{
 			JobID:        jobID,
@@ -105,10 +119,15 @@ func (bm *BurnMeter) RegisterDispatch(jobID, nodeID string, f JobFeatures, workS
 	}
 }
 
-// UnregisterJob removes a finished/cancelled job and calibrates the solo work model on success.
+// UnregisterJob removes a finished/cancelled job, calibrates the solo work model, and
+// starts a symmetric -1 empirical exit probe when concurrency drops from N to N-1.
 func (bm *BurnMeter) UnregisterJob(jobID string, completed bool, actualDurSec float64) {
 	bm.mu.Lock()
 	st, ok := bm.active[jobID]
+	var baselineBurn float64
+	if ok {
+		baselineBurn = bm.nodeBurnLocked(st.NodeID)
+	}
 	delete(bm.active, jobID)
 	delete(bm.probes, jobID)
 	if ok {
@@ -121,6 +140,35 @@ func (bm *BurnMeter) UnregisterJob(jobID string, completed bool, actualDurSec fl
 			}
 			if rem <= target {
 				delete(bm.scaleBackTarget, st.NodeID)
+			}
+		}
+		if completed && st.BurnEMA > 0 && bm.exitProbes[st.NodeID] == nil {
+			hasAdmissionProbe := false
+			for _, p := range bm.probes {
+				if p.NodeID == st.NodeID {
+					hasAdmissionProbe = true
+					break
+				}
+			}
+			if !hasAdmissionProbe {
+				now := st.LastSampleAt
+				if now.IsZero() {
+					now = time.Now()
+				}
+				lastDown, hasLastDown := bm.lastDownExplore[st.NodeID]
+				if !hasLastDown || now.Sub(lastDown) >= probeExploreInterval {
+					remMix, remClusterIO := bm.nodeMixLocked(st.NodeID)
+					if remMix.TotalJobs >= 1 {
+						fv := BuildFeatureVector(st.Features, remMix, st.IsRemote, remClusterIO)
+						bm.exitProbes[st.NodeID] = &exitProbe{
+							NodeID:       st.NodeID,
+							FeatureVec:   fv,
+							BaselineBurn: baselineBurn,
+							ExitedAt:     now,
+						}
+						bm.lastDownExplore[st.NodeID] = now
+					}
+				}
 			}
 		}
 	}
@@ -177,6 +225,9 @@ func (bm *BurnMeter) CanAdmitAdditional(nodeID string, now time.Time) bool {
 	if target, has := bm.scaleBackTarget[nodeID]; has && activeCount > target {
 		return false
 	}
+	if bm.exitProbes[nodeID] != nil {
+		return false
+	}
 	for _, p := range bm.probes {
 		if p.NodeID == nodeID {
 			return false
@@ -230,6 +281,9 @@ func (bm *BurnMeter) AtNVENCSessionCap(nodeID string, now time.Time) bool {
 func (bm *BurnMeter) ShouldExplore(nodeID string, now time.Time) bool {
 	bm.mu.Lock()
 	defer bm.mu.Unlock()
+	if bm.exitProbes[nodeID] != nil {
+		return false
+	}
 	if target, has := bm.scaleBackTarget[nodeID]; has {
 		activeOnNode := 0
 		for _, a := range bm.active {
@@ -365,6 +419,36 @@ func (bm *BurnMeter) SampleAndEvaluateProbes(tracker *progress.Tracker, now time
 			delete(bm.scaleBackTarget, p.NodeID)
 		}
 		delete(bm.probes, jobID)
+	}
+
+	for nodeID, ep := range bm.exitProbes {
+		remCount := 0
+		for _, a := range bm.active {
+			if a.NodeID == nodeID {
+				remCount++
+			}
+		}
+		if remCount == 0 {
+			delete(bm.exitProbes, nodeID)
+			continue
+		}
+		elapsed := now.Sub(ep.ExitedAt)
+		if elapsed < probeSettleDuration {
+			continue
+		}
+		afterBurn := bm.nodeBurnLocked(ep.NodeID)
+		delta := ep.BaselineBurn - afterBurn
+		toUpdate = append(toUpdate, resolved{
+			nodeID: ep.NodeID,
+			fv:     ep.FeatureVec,
+			delta:  delta,
+		})
+		if delta <= minAdmissionGain {
+			bm.cooldownUntil[ep.NodeID] = now.Add(probeFailCooldown)
+		} else {
+			delete(bm.cooldownUntil, ep.NodeID)
+		}
+		delete(bm.exitProbes, nodeID)
 	}
 	bm.mu.Unlock()
 
