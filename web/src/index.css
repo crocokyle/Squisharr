@@ -53,7 +53,9 @@ html[data-theme="cinema"] {
   --sq-text-4: #9f94ad;
 }
 
-html[data-theme="forest"] {
+html[data-theme="forest"] ,
+html[data-theme="ember"] ,
+html[data-theme="lofi"]  {
   --sq-bg: #0a120f;
   --sq-inset: #070d0b;
   --sq-card: #101c17;
@@ -69,10 +71,135 @@ html[data-theme="forest"] {
   --sq-text-4: #8aa899;
 }
 
+html[data-theme="ember"] {
+  --sq-bg: #110d0b;
+  --sq-inset: #0b0807;
+  --sq-card: #1a1411;
+  --sq-card-alpha: rgba(26, 20, 17, 0.94);
+  --sq-sub: #241b17;
+  --sq-hover: #2e221d;
+  --sq-border: #3a2b24;
+  --sq-border-soft: rgba(58, 43, 36, 0.85);
+  --sq-border-strong: #4d3930;
+  --sq-text-1: #faf6f3;
+  --sq-text-2: #ede4dd;
+  --sq-text-3: #d6c8be;
+  --sq-text-4: #a69589;
+}
+
+html[data-theme="lofi"] {
+  --sq-bg: #181422;
+  --sq-inset: #120f1a;
+  --sq-card: #211c2e;
+  --sq-card-alpha: rgba(33, 28, 46, 0.94);
+  --sq-sub: #2a243b;
+  --sq-hover: #342d49;
+  --sq-border: #3e3656;
+  --sq-border-soft: rgba(62, 54, 86, 0.85);
+  --sq-border-strong: #514770;
+  --sq-text-1: #f7f4fb;
+  --sq-text-2: #e9e2f3;
+  --sq-text-3: #cfc4e0;
+  --sq-text-4: #a697bd;
+}
+
+/* Ember orange accent overrides */
+html[data-theme="ember"] .text-sky-300,
+html[data-theme="ember"] .text-sky-400 {
+  color: #fb923c !important;
+}
+html[data-theme="ember"] .text-sky-200 {
+  color: #fdba74 !important;
+}
+html[data-theme="ember"] .bg-sky-500 {
+  background-color: #f97316 !important;
+}
+html[data-theme="ember"] .bg-sky-600 {
+  background-color: #ea580c !important;
+}
+html[data-theme="ember"] .hover\:bg-sky-500:hover {
+  background-color: #fb923c !important;
+}
+html[data-theme="ember"] .bg-sky-500\/10 {
+  background-color: rgba(249, 115, 22, 0.12) !important;
+}
+html[data-theme="ember"] .bg-sky-500\/15 {
+  background-color: rgba(249, 115, 22, 0.16) !important;
+}
+html[data-theme="ember"] .bg-sky-500\/20 {
+  background-color: rgba(249, 115, 22, 0.2) !important;
+}
+html[data-theme="ember"] .border-sky-500,
+html[data-theme="ember"] .border-sky-500\/60 {
+  border-color: #f97316 !important;
+}
+html[data-theme="ember"] :is(button, a, input, select):focus-visible {
+  outline-color: #f97316;
+}
+
+/* Lofi pastel accent overrides */
+html[data-theme="lofi"] .text-sky-300,
+html[data-theme="lofi"] .text-sky-400 {
+  color: #d8b4fe !important;
+}
+html[data-theme="lofi"] .text-sky-200 {
+  color: #e9d5ff !important;
+}
+html[data-theme="lofi"] .bg-sky-500 {
+  background-color: #d8b4fe !important;
+  color: #181422 !important;
+}
+html[data-theme="lofi"] .bg-sky-600 {
+  background-color: #c4b5fd !important;
+  color: #181422 !important;
+}
+html[data-theme="lofi"] .hover\:bg-sky-500:hover {
+  background-color: #e9d5ff !important;
+}
+html[data-theme="lofi"] .bg-sky-500\/10 {
+  background-color: rgba(216, 180, 254, 0.12) !important;
+}
+html[data-theme="lofi"] .bg-sky-500\/15 {
+  background-color: rgba(216, 180, 254, 0.16) !important;
+}
+html[data-theme="lofi"] .bg-sky-500\/20 {
+  background-color: rgba(216, 180, 254, 0.2) !important;
+}
+html[data-theme="lofi"] .border-sky-500,
+html[data-theme="lofi"] .border-sky-500\/60 {
+  border-color: #d8b4fe !important;
+}
+html[data-theme="lofi"] .text-emerald-300,
+html[data-theme="lofi"] .text-emerald-400 {
+  color: #a7f3d0 !important;
+}
+html[data-theme="lofi"] .bg-emerald-500 {
+  background-color: #a7f3d0 !important;
+}
+html[data-theme="lofi"] .text-amber-300,
+html[data-theme="lofi"] .text-amber-400 {
+  color: #fed7aa !important;
+}
+html[data-theme="lofi"] .bg-amber-500 {
+  background-color: #fed7aa !important;
+}
+html[data-theme="lofi"] .text-rose-300,
+html[data-theme="lofi"] .text-rose-400 {
+  color: #fecdd3 !important;
+}
+html[data-theme="lofi"] .bg-rose-500 {
+  background-color: #fecdd3 !important;
+}
+html[data-theme="lofi"] :is(button, a, input, select):focus-visible {
+  outline-color: #d8b4fe;
+}
+
 html[data-theme="midnight"] body,
 html[data-theme="nord"] body,
 html[data-theme="cinema"] body,
-html[data-theme="forest"] body {
+html[data-theme="forest"] body,
+html[data-theme="ember"] body,
+html[data-theme="lofi"] body {
   background-color: var(--sq-bg);
   color: var(--sq-text-1);
 }
@@ -80,14 +207,18 @@ html[data-theme="forest"] body {
 html[data-theme="midnight"] .bg-black,
 html[data-theme="nord"] .bg-black,
 html[data-theme="cinema"] .bg-black,
-html[data-theme="forest"] .bg-black {
+html[data-theme="forest"] .bg-black,
+html[data-theme="ember"] .bg-black,
+html[data-theme="lofi"] .bg-black {
   background-color: var(--sq-bg) !important;
 }
 
 html[data-theme="midnight"] .bg-black\/60,
 html[data-theme="nord"] .bg-black\/60,
 html[data-theme="cinema"] .bg-black\/60,
-html[data-theme="forest"] .bg-black\/60 {
+html[data-theme="forest"] .bg-black\/60,
+html[data-theme="ember"] .bg-black\/60,
+html[data-theme="lofi"] .bg-black\/60 {
   background-color: var(--sq-inset) !important;
 }
 
@@ -95,10 +226,14 @@ html[data-theme="midnight"] .bg-black\/80,
 html[data-theme="nord"] .bg-black\/80,
 html[data-theme="cinema"] .bg-black\/80,
 html[data-theme="forest"] .bg-black\/80,
+html[data-theme="ember"] .bg-black\/80,
+html[data-theme="lofi"] .bg-black\/80,
 html[data-theme="midnight"] .bg-black\/90,
 html[data-theme="nord"] .bg-black\/90,
 html[data-theme="cinema"] .bg-black\/90,
-html[data-theme="forest"] .bg-black\/90 {
+html[data-theme="forest"] .bg-black\/90,
+html[data-theme="ember"] .bg-black\/90,
+html[data-theme="lofi"] .bg-black\/90 {
   background-color: var(--sq-card-alpha) !important;
 }
 
@@ -106,10 +241,14 @@ html[data-theme="midnight"] .bg-neutral-950,
 html[data-theme="nord"] .bg-neutral-950,
 html[data-theme="cinema"] .bg-neutral-950,
 html[data-theme="forest"] .bg-neutral-950,
+html[data-theme="ember"] .bg-neutral-950,
+html[data-theme="lofi"] .bg-neutral-950,
 html[data-theme="midnight"] .bg-neutral-950\/95,
 html[data-theme="nord"] .bg-neutral-950\/95,
 html[data-theme="cinema"] .bg-neutral-950\/95,
-html[data-theme="forest"] .bg-neutral-950\/95 {
+html[data-theme="forest"] .bg-neutral-950\/95,
+html[data-theme="ember"] .bg-neutral-950\/95,
+html[data-theme="lofi"] .bg-neutral-950\/95 {
   background-color: var(--sq-card) !important;
 }
 
@@ -117,18 +256,26 @@ html[data-theme="midnight"] .bg-neutral-900,
 html[data-theme="nord"] .bg-neutral-900,
 html[data-theme="cinema"] .bg-neutral-900,
 html[data-theme="forest"] .bg-neutral-900,
+html[data-theme="ember"] .bg-neutral-900,
+html[data-theme="lofi"] .bg-neutral-900,
 html[data-theme="midnight"] .bg-neutral-900\/70,
 html[data-theme="nord"] .bg-neutral-900\/70,
 html[data-theme="cinema"] .bg-neutral-900\/70,
 html[data-theme="forest"] .bg-neutral-900\/70,
+html[data-theme="ember"] .bg-neutral-900\/70,
+html[data-theme="lofi"] .bg-neutral-900\/70,
 html[data-theme="midnight"] .bg-neutral-900\/50,
 html[data-theme="nord"] .bg-neutral-900\/50,
 html[data-theme="cinema"] .bg-neutral-900\/50,
 html[data-theme="forest"] .bg-neutral-900\/50,
+html[data-theme="ember"] .bg-neutral-900\/50,
+html[data-theme="lofi"] .bg-neutral-900\/50,
 html[data-theme="midnight"] .bg-neutral-800,
 html[data-theme="nord"] .bg-neutral-800,
 html[data-theme="cinema"] .bg-neutral-800,
-html[data-theme="forest"] .bg-neutral-800 {
+html[data-theme="forest"] .bg-neutral-800,
+html[data-theme="ember"] .bg-neutral-800,
+html[data-theme="lofi"] .bg-neutral-800 {
   background-color: var(--sq-sub) !important;
 }
 
@@ -136,10 +283,14 @@ html[data-theme="midnight"] .hover\:bg-neutral-900:hover,
 html[data-theme="nord"] .hover\:bg-neutral-900:hover,
 html[data-theme="cinema"] .hover\:bg-neutral-900:hover,
 html[data-theme="forest"] .hover\:bg-neutral-900:hover,
+html[data-theme="ember"] .hover\:bg-neutral-900:hover,
+html[data-theme="lofi"] .hover\:bg-neutral-900:hover,
 html[data-theme="midnight"] .hover\:bg-neutral-800:hover,
 html[data-theme="nord"] .hover\:bg-neutral-800:hover,
 html[data-theme="cinema"] .hover\:bg-neutral-800:hover,
-html[data-theme="forest"] .hover\:bg-neutral-800:hover {
+html[data-theme="forest"] .hover\:bg-neutral-800:hover,
+html[data-theme="ember"] .hover\:bg-neutral-800:hover,
+html[data-theme="lofi"] .hover\:bg-neutral-800:hover {
   background-color: var(--sq-hover) !important;
 }
 
@@ -147,38 +298,50 @@ html[data-theme="midnight"] .border-neutral-900,
 html[data-theme="nord"] .border-neutral-900,
 html[data-theme="cinema"] .border-neutral-900,
 html[data-theme="forest"] .border-neutral-900,
+html[data-theme="ember"] .border-neutral-900,
+html[data-theme="lofi"] .border-neutral-900,
 html[data-theme="midnight"] .border-neutral-800,
 html[data-theme="nord"] .border-neutral-800,
 html[data-theme="cinema"] .border-neutral-800,
-html[data-theme="forest"] .border-neutral-800 {
+html[data-theme="forest"] .border-neutral-800,
+html[data-theme="ember"] .border-neutral-800,
+html[data-theme="lofi"] .border-neutral-800 {
   border-color: var(--sq-border) !important;
 }
 
 html[data-theme="midnight"] .border-neutral-800\/80,
 html[data-theme="nord"] .border-neutral-800\/80,
 html[data-theme="cinema"] .border-neutral-800\/80,
-html[data-theme="forest"] .border-neutral-800\/80 {
+html[data-theme="forest"] .border-neutral-800\/80,
+html[data-theme="ember"] .border-neutral-800\/80,
+html[data-theme="lofi"] .border-neutral-800\/80 {
   border-color: var(--sq-border-soft) !important;
 }
 
 html[data-theme="midnight"] .border-neutral-700,
 html[data-theme="nord"] .border-neutral-700,
 html[data-theme="cinema"] .border-neutral-700,
-html[data-theme="forest"] .border-neutral-700 {
+html[data-theme="forest"] .border-neutral-700,
+html[data-theme="ember"] .border-neutral-700,
+html[data-theme="lofi"] .border-neutral-700 {
   border-color: var(--sq-border-strong) !important;
 }
 
 html[data-theme="midnight"] .text-neutral-200,
 html[data-theme="nord"] .text-neutral-200,
 html[data-theme="cinema"] .text-neutral-200,
-html[data-theme="forest"] .text-neutral-200 {
+html[data-theme="forest"] .text-neutral-200,
+html[data-theme="ember"] .text-neutral-200,
+html[data-theme="lofi"] .text-neutral-200 {
   color: var(--sq-text-2) !important;
 }
 
 html[data-theme="midnight"] .text-neutral-300,
 html[data-theme="nord"] .text-neutral-300,
 html[data-theme="cinema"] .text-neutral-300,
-html[data-theme="forest"] .text-neutral-300 {
+html[data-theme="forest"] .text-neutral-300,
+html[data-theme="ember"] .text-neutral-300,
+html[data-theme="lofi"] .text-neutral-300 {
   color: var(--sq-text-3) !important;
 }
 
@@ -186,14 +349,20 @@ html[data-theme="midnight"] .text-neutral-400,
 html[data-theme="nord"] .text-neutral-400,
 html[data-theme="cinema"] .text-neutral-400,
 html[data-theme="forest"] .text-neutral-400,
+html[data-theme="ember"] .text-neutral-400,
+html[data-theme="lofi"] .text-neutral-400,
 html[data-theme="midnight"] .text-neutral-500,
 html[data-theme="nord"] .text-neutral-500,
 html[data-theme="cinema"] .text-neutral-500,
 html[data-theme="forest"] .text-neutral-500,
+html[data-theme="ember"] .text-neutral-500,
+html[data-theme="lofi"] .text-neutral-500,
 html[data-theme="midnight"] .text-slate-400,
 html[data-theme="nord"] .text-slate-400,
 html[data-theme="cinema"] .text-slate-400,
-html[data-theme="forest"] .text-slate-400 {
+html[data-theme="forest"] .text-slate-400,
+html[data-theme="ember"] .text-slate-400,
+html[data-theme="lofi"] .text-slate-400 {
   color: var(--sq-text-4) !important;
 }
 

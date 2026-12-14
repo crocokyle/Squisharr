@@ -1,4 +1,4 @@
-export type ThemeId = 'oled' | 'midnight' | 'nord' | 'cinema' | 'forest' | 'paper' | 'daylight';
+export type ThemeId = 'oled' | 'midnight' | 'nord' | 'cinema' | 'forest' | 'ember' | 'lofi' | 'paper' | 'daylight';
 
 export interface ThemeDef {
   id: ThemeId;
@@ -49,6 +49,20 @@ export const THEMES: ThemeDef[] = [
     mode: 'dark',
     description: 'Deep evergreen-tinted charcoal with restrained borders',
     swatches: { bg: '#0a120f', card: '#101c17', border: '#253e33', text: '#f3faf6', accent: '#34d399' },
+  },
+  {
+    id: 'ember',
+    name: 'Ember',
+    mode: 'dark',
+    description: 'Warm graphite surfaces with crisp orange accents',
+    swatches: { bg: '#110d0b', card: '#1a1411', border: '#3a2b24', text: '#faf6f3', accent: '#f97316' },
+  },
+  {
+    id: 'lofi',
+    name: 'Lofi',
+    mode: 'dark',
+    description: 'Dusk plum-indigo surfaces with soft pastel lavender and mint accents',
+    swatches: { bg: '#181422', card: '#211c2e', border: '#3e3656', text: '#f7f4fb', accent: '#d8b4fe' },
   },
   {
     id: 'paper',
