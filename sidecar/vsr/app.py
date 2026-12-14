@@ -1,4 +1,6 @@
 import os
+os.environ.setdefault("PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK", "True")
+
 import shutil
 import subprocess
 import sys
@@ -26,16 +28,41 @@ def get_detector():
     """Lazily initialize PaddleOCR DBNet text detector (Apache 2.0, script-agnostic)."""
     global _ocr_detector
     if _ocr_detector is None:
-        from paddleocr import PaddleOCR
+        import paddleocr
 
-        _ocr_detector = PaddleOCR(
-            use_angle_cls=False,
-            det=True,
-            rec=False,
-            show_log=False,
-            use_gpu=torch.cuda.is_available(),
-        )
+        if hasattr(paddleocr, "TextDetection"):
+            _ocr_detector = ("v3", paddleocr.TextDetection())
+        else:
+            _ocr_detector = (
+                "v2",
+                paddleocr.PaddleOCR(
+                    use_angle_cls=False,
+                    det=True,
+                    rec=False,
+                    show_log=False,
+                    use_gpu=torch.cuda.is_available(),
+                ),
+            )
     return _ocr_detector
+
+
+def _has_text_boxes(mode: str, detector, band) -> bool:
+    if mode == "v3":
+        results = detector.predict(band)
+        for item in results or []:
+            polys = None
+            if isinstance(item, dict):
+                polys = item.get("dt_polys")
+            elif hasattr(item, "get"):
+                polys = item.get("dt_polys")
+            elif hasattr(item, "dt_polys"):
+                polys = getattr(item, "dt_polys")
+            if polys is not None and len(polys) > 0:
+                return True
+        return False
+    result = detector.ocr(band, rec=False, cls=False)
+    boxes = result[0] if result and isinstance(result[0], list) else []
+    return len(boxes) > 0
 
 
 def detect_burned_in_subtitles(video_path: str, sample_count: int = 20, min_hits: int = 2) -> tuple[bool, int, int]:
@@ -55,7 +82,7 @@ def detect_burned_in_subtitles(video_path: str, sample_count: int = 20, min_hits
         end_f = max(start_f + 1, int(total_frames * 0.90))
         step = max(1, (end_f - start_f) // max(1, sample_count))
 
-        detector = get_detector()
+        mode, detector = get_detector()
         hits = 0
         sampled = 0
         for f_idx in range(start_f, end_f, step):
@@ -68,9 +95,7 @@ def detect_burned_in_subtitles(video_path: str, sample_count: int = 20, min_hits
             sampled += 1
             h, w = frame.shape[:2]
             band = frame[int(h * 0.72) : h, 0:w]
-            result = detector.ocr(band, rec=False, cls=False)
-            boxes = result[0] if result and isinstance(result[0], list) else []
-            if boxes:
+            if _has_text_boxes(mode, detector, band):
                 hits += 1
         return hits >= min_hits, hits, sampled
     finally:
