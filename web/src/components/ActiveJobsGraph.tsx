@@ -653,7 +653,6 @@ export function ActiveJobsGraph({
             style={{ width: `${pct}%` }}
           />
           <span className="relative z-10 flex min-w-0 flex-1 items-center gap-1.5">
-            <span className={`h-2 w-2 shrink-0 rounded-full ${workerDotClass(job)}`} />
             <span className="truncate font-medium text-neutral-100">{baseName(job.file_path)}</span>
           </span>
           <span className="relative z-10 flex shrink-0 items-center gap-2 font-mono text-[10px]">
