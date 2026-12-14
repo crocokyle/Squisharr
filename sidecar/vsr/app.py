@@ -149,22 +149,26 @@ def run_vsr_sttn(
         env["VSR_MODE"] = "STTN"
         env["QT_QPA_PLATFORM"] = "offscreen"
         env["PYTHONUNBUFFERED"] = "1"
-        runner = (
-            "import sys, threading, time; "
-            f"sys.path.insert(0, {VSR_DIR!r}); "
-            "from backend.main import SubtitleRemover; "
-            "import backend.config as cfg; "
-            "cfg.MODE = getattr(cfg.InpaintMode, 'STTN_DET', getattr(cfg.InpaintMode, 'STTN_AUTO', list(cfg.InpaintMode)[0])); "
-            f"sr = SubtitleRemover({input_path!r}, gui_mode=False); "
-            f"sr.video_out_path = {raw_out!r}; "
-            "stop_ev = threading.Event(); "
-            "def _watch():\n"
-            "  while not stop_ev.wait(1.0):\n"
-            "    p = getattr(sr, 'progress_total', None)\n"
-            "    if p is not None:\n"
-            "      print(f'[vsr-prog] {float(p):.2f}', flush=True)\n"
-            "t = threading.Thread(target=_watch, daemon=True); t.start(); "
-            "sr.run(); stop_ev.set()"
+        runner = "\n".join(
+            [
+                "import sys, threading, time",
+                f"sys.path.insert(0, {VSR_DIR!r})",
+                "from backend.main import SubtitleRemover",
+                "import backend.config as cfg",
+                "cfg.MODE = getattr(cfg.InpaintMode, 'STTN_DET', getattr(cfg.InpaintMode, 'STTN_AUTO', list(cfg.InpaintMode)[0]))",
+                f"sr = SubtitleRemover({input_path!r}, gui_mode=False)",
+                f"sr.video_out_path = {raw_out!r}",
+                "stop_ev = threading.Event()",
+                "def _watch():",
+                "    while not stop_ev.wait(1.0):",
+                "        p = getattr(sr, 'progress_total', None)",
+                "        if p is not None:",
+                "            print(f'[vsr-prog] {float(p):.2f}', flush=True)",
+                "t = threading.Thread(target=_watch, daemon=True)",
+                "t.start()",
+                "sr.run()",
+                "stop_ev.set()",
+            ]
         )
         proc = subprocess.Popen(
             [sys.executable, "-c", runner],
