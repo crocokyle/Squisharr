@@ -51,6 +51,7 @@ var (
 	user32                 = syscall.NewLazyDLL("user32.dll")
 	shell32                = syscall.NewLazyDLL("shell32.dll")
 	procGetConsoleWindow   = kernel32.NewProc("GetConsoleWindow")
+	procGetModuleHandleW   = kernel32.NewProc("GetModuleHandleW")
 	procShowWindow         = user32.NewProc("ShowWindow")
 	procRegisterClassExW   = user32.NewProc("RegisterClassExW")
 	procCreateWindowExW    = user32.NewProc("CreateWindowExW")
@@ -358,7 +359,7 @@ func startTrayIcon(nodeID string, onQuit func()) {
 		trayHWND = hwnd
 		trayMu.Unlock()
 
-		icon, _, _ := procLoadIconW.Call(0, uintptr(idiApplication))
+		icon := loadNodeAppIcon()
 		var nid notifyIconDataW
 		nid.cbSize = uint32(unsafe.Sizeof(nid))
 		nid.hWnd = hwnd
@@ -385,6 +386,17 @@ func startTrayIcon(nodeID string, onQuit func()) {
 		trayActive = false
 		trayMu.Unlock()
 	}()
+}
+
+func loadNodeAppIcon() uintptr {
+	hMod, _, _ := procGetModuleHandleW.Call(0)
+	if hMod != 0 {
+		if icon, _, _ := procLoadIconW.Call(hMod, 1); icon != 0 {
+			return icon
+		}
+	}
+	icon, _, _ := procLoadIconW.Call(0, uintptr(idiApplication))
+	return icon
 }
 
 func removeNotifyIcon(hwnd uintptr) {
