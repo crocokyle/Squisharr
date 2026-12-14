@@ -20,6 +20,12 @@ func (s *Scheduler) dispatchSubtitleRemovalIfIdle(ctx context.Context, queued []
 	if s.vsrActive.Load() {
 		return
 	}
+	s.mu.RLock()
+	hasRemoteVSR := s.hasOnlineVSRNodeFn
+	s.mu.RUnlock()
+	if hasRemoteVSR != nil && hasRemoteVSR() {
+		return
+	}
 	for _, j := range queued {
 		if !profile.IsSubtitleRemovalTaskJSON(j.TaskDiffJSON) {
 			continue

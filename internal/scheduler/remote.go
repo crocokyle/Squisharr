@@ -310,7 +310,52 @@ func (s *Scheduler) ClaimRemoteJob(ctx context.Context, req *nodegrpc.ClaimJobRe
 		return false
 	}
 
+	if req.VSRInstalled {
+		for i := range queued {
+			j := &queued[i]
+			if !profile.IsSubtitleRemovalTaskJSON(j.TaskDiffJSON) {
+				continue
+			}
+			slot := db.WorkerCPU
+			if req.HasNVENC && slotAvailable(db.WorkerGPU) {
+				slot = db.WorkerGPU
+			} else if !slotAvailable(db.WorkerCPU) {
+				if slotAvailable(db.WorkerGPU) {
+					slot = db.WorkerGPU
+				} else {
+					break
+				}
+			}
+			lib, mf, _, probe, _, err := s.resolveJobContext(j)
+			if err != nil || !lib.Enabled {
+				continue
+			}
+			if ctx.Err() != nil {
+				break
+			}
+			if err := s.store.MarkJobStartedForNode(j.ID, req.NodeID, time.Now().UTC(), slot); err != nil {
+				continue
+			}
+			if s.Tracker != nil {
+				s.Tracker.SetStage(j.ID, "Starting VSR on node")
+			}
+			return &nodegrpc.ClaimJobResponse{
+				HasJob:         true,
+				JobKind:        "subtitle_removal",
+				JobID:          j.ID,
+				WorkerType:     string(slot),
+				InputPath:      mf.Path,
+				InputSizeBytes: mf.SizeBytes,
+				DurationSec:    probe.DurationSeconds(),
+				OutputExt:      "mkv",
+			}, nil
+		}
+	}
+
 	claimWithSlot := func(job *db.Job, slot db.WorkerType, forceCPU bool) (*nodegrpc.ClaimJobResponse, bool) {
+		if profile.IsSubtitleRemovalTaskJSON(job.TaskDiffJSON) {
+			return nil, false
+		}
 		if !slotAvailable(slot) {
 			return nil, false
 		}

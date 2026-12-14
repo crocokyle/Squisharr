@@ -140,19 +140,24 @@ func runNodeLoop(ctx context.Context, nodeLogBuf *logs.RingBuffer, hostname, ser
 	}
 	defer conn.Close()
 
+	vsrMgr := newVSRManager(nodeInstallDir())
+
 	register := func() (nodegrpc.RegisterResponse, error) {
+		vsrStatus, vsrErr := vsrMgr.getState()
 		var resp nodegrpc.RegisterResponse
 		rerr := conn.Invoke(ctx, "/"+nodegrpc.ServiceName+"/RegisterNode", &nodegrpc.RegisterRequest{
-			NodeID:      nodeID,
-			Hostname:    hostname,
-			Version:     version.Version,
-			OS:          runtime.GOOS,
-			Arch:        runtime.GOARCH,
-			CPUCores:    runtime.NumCPU(),
+			NodeID:           nodeID,
+			Hostname:         hostname,
+			Version:          version.Version,
+			OS:               runtime.GOOS,
+			Arch:             runtime.GOARCH,
+			CPUCores:         runtime.NumCPU(),
 			HasNVENC:         hasNVENC,
 			NVENCCodecs:      nvCaps.Codecs,
 			HasOpenCLTonemap: hasOpenCL,
 			CacheDir:         cacheDir,
+			VSRStatus:        vsrStatus,
+			VSRError:         vsrErr,
 		}, &resp)
 		return resp, rerr
 	}
@@ -181,8 +186,9 @@ func runNodeLoop(ctx context.Context, nodeLogBuf *logs.RingBuffer, hostname, ser
 	updating := false
 	var appliedStartup *bool
 	var appliedService *bool
+	var appliedVSR *bool
 	appliedRunMode := ""
-	applyLaunch := func(startup, asService *bool, runMode string) {
+	applyLaunch := func(startup, asService, vsrEnabled *bool, runMode string) {
 		effectiveStartup := startup
 		if asService != nil && *asService {
 			disabled := false
@@ -206,6 +212,11 @@ func runNodeLoop(ctx context.Context, nodeLogBuf *logs.RingBuffer, hostname, ser
 				log.Printf("Node system service set to %v", v)
 			}
 		}
+		if vsrEnabled != nil && (appliedVSR == nil || *appliedVSR != *vsrEnabled) {
+			v := *vsrEnabled
+			appliedVSR = &v
+			vsrMgr.syncDesired(ctx, v, hasNVENC)
+		}
 		if runMode != "" && runMode != appliedRunMode {
 			appliedRunMode = runMode
 			if !isRunningAsService() {
@@ -214,7 +225,7 @@ func runNodeLoop(ctx context.Context, nodeLogBuf *logs.RingBuffer, hostname, ser
 			log.Printf("Node run mode set to %s", runMode)
 		}
 	}
-	applyLaunch(regResp.RunOnStartup, regResp.RunAsService, regResp.RunMode)
+	applyLaunch(regResp.RunOnStartup, regResp.RunAsService, regResp.VSREnabled, regResp.RunMode)
 	workers := nodegrpc.NodeWorkers{CPU: 1, IO: 1}
 	if hasNVENC {
 		workers.GPU = 1
@@ -250,6 +261,7 @@ func runNodeLoop(ctx context.Context, nodeLogBuf *logs.RingBuffer, hostname, ser
 				activeMu.Unlock()
 				cpuPct, ioWaitPct := cpuSampler.SampleBreakdown()
 				gpu := metrics.SampleGPU()
+				vsrStatus, vsrErr := vsrMgr.getState()
 				var hbResp nodegrpc.HeartbeatResponse
 				hbCtx, hbCancel := context.WithTimeout(ctx, 10*time.Second)
 				hbErr := conn.Invoke(hbCtx, "/"+nodegrpc.ServiceName+"/Heartbeat", &nodegrpc.HeartbeatRequest{
@@ -263,6 +275,8 @@ func runNodeLoop(ctx context.Context, nodeLogBuf *logs.RingBuffer, hostname, ser
 					EncoderPercent: gpu.Encoder,
 					DecoderPercent: gpu.Decoder,
 					IOWaitPercent:  ioWaitPct,
+					VSRStatus:      vsrStatus,
+					VSRError:       vsrErr,
 				}, &hbResp)
 				hbCancel()
 				if err := hbErr; err != nil {
@@ -290,7 +304,7 @@ func runNodeLoop(ctx context.Context, nodeLogBuf *logs.RingBuffer, hostname, ser
 					workers = *hbResp.Workers
 					activeMu.Unlock()
 				}
-				applyLaunch(hbResp.RunOnStartup, hbResp.RunAsService, hbResp.RunMode)
+				applyLaunch(hbResp.RunOnStartup, hbResp.RunAsService, hbResp.VSREnabled, hbResp.RunMode)
 				if len(hbResp.CancelledJobIDs) > 0 {
 					activeMu.Lock()
 					for _, cid := range hbResp.CancelledJobIDs {
@@ -348,6 +362,7 @@ func runNodeLoop(ctx context.Context, nodeLogBuf *logs.RingBuffer, hostname, ser
 					NodeID:            nodeID,
 					HasNVENC:          hasNVENC,
 					HasOpenCLTonemap:  hasOpenCL,
+					VSRInstalled:      vsrMgr.isInstalled(),
 					ActiveWorkers:     nodegrpc.NodeWorkers{GPU: aGPU, CPU: aCPU, IO: aIO},
 					PendingDeliveries: pendingDel,
 				}, &claimResp)
@@ -438,7 +453,7 @@ func runNodeLoop(ctx context.Context, nodeLogBuf *logs.RingBuffer, hostname, ser
 							return
 						}
 					}
-					runRemoteJob(jCtx, ctx, jCancel, conn, serverAddr, nodeID, cacheDir, ffmpegPath, job, onTranscodeDone)
+					runRemoteJob(jCtx, ctx, jCancel, conn, serverAddr, nodeID, cacheDir, ffmpegPath, vsrMgr, job, onTranscodeDone)
 				}(claimResp, wt, jobCtx, jobCancel)
 			}
 		}
@@ -601,7 +616,7 @@ func applySelfUpdateAndRestart(ctx context.Context, updateURL string) error {
 	return nil
 }
 
-func runRemoteJob(jobCtx, rootCtx context.Context, jobCancel context.CancelFunc, conn *grpc.ClientConn, serverAddr, nodeID, cacheDir, ffmpegPath string, job nodegrpc.ClaimJobResponse, onTranscodeDone func()) {
+func runRemoteJob(jobCtx, rootCtx context.Context, jobCancel context.CancelFunc, conn *grpc.ClientConn, serverAddr, nodeID, cacheDir, ffmpegPath string, vsrMgr *vsrManager, job nodegrpc.ClaimJobResponse, onTranscodeDone func()) {
 	ctx := jobCtx
 	log.Printf("Claimed job %s (%s): %s", job.JobID, job.WorkerType, job.InputPath)
 	start := time.Now()
@@ -612,7 +627,7 @@ func runRemoteJob(jobCtx, rootCtx context.Context, jobCancel context.CancelFunc,
 	stagedInput := ""
 	var netRate float64
 	if !nodegrpc.DirectMountAccessible(job.InputPath, job.InputSizeBytes) {
-		if job.StreamPath != "" && job.HTTPPort > 0 {
+		if job.JobKind != "subtitle_removal" && job.StreamPath != "" && job.HTTPPort > 0 {
 			inputPath = buildHTTPStreamURL(serverAddr, job.StreamPath, job.HTTPPort)
 			fmt.Fprintf(&logBuf, "[orchestration] streaming source via HTTP Range: %s\n", inputPath)
 		} else {
@@ -662,6 +677,101 @@ func runRemoteJob(jobCtx, rootCtx context.Context, jobCancel context.CancelFunc,
 	}
 	tempOut := filepath.Join(cacheDir, fmt.Sprintf("%s.out.%s", job.JobID, outExt))
 	defer os.Remove(tempOut)
+
+	if job.JobKind == "subtitle_removal" {
+		if vsrMgr == nil || !vsrMgr.isInstalled() {
+			reportCompletion(ctx, conn, nodeID, job.JobID, -1, "VSR runtime not installed on node", logBuf.String(), time.Since(start), nil)
+			return
+		}
+		var logMu sync.Mutex
+		stageStart := time.Now()
+		lastStage := ""
+		vsrErr := vsrMgr.runJob(ctx, ffmpegPath, inputPath, tempOut,
+			func(line string) {
+				logMu.Lock()
+				fmt.Fprintln(&logBuf, line)
+				logText := logBuf.String()
+				logMu.Unlock()
+				var r nodegrpc.JobProgressResponse
+				_ = conn.Invoke(ctx, "/"+nodegrpc.ServiceName+"/ReportJobProgress", &nodegrpc.JobProgressRequest{
+					JobID:   job.JobID,
+					NodeID:  nodeID,
+					LogText: logText,
+				}, &r)
+			},
+			func(stage string, pct float64) {
+				if stage != lastStage {
+					lastStage = stage
+					stageStart = time.Now()
+				}
+				var eta float64
+				if pct > 0.5 && pct < 100 {
+					elapsed := time.Since(stageStart).Seconds()
+					eta = elapsed * (100.0 - pct) / pct
+				}
+				logMu.Lock()
+				logText := logBuf.String()
+				logMu.Unlock()
+				var r nodegrpc.JobProgressResponse
+				_ = conn.Invoke(ctx, "/"+nodegrpc.ServiceName+"/ReportJobProgress", &nodegrpc.JobProgressRequest{
+					JobID:   job.JobID,
+					NodeID:  nodeID,
+					Percent: pct,
+					ETASec:  eta,
+					Stage:   stage,
+					LogText: logText,
+				}, &r)
+			},
+		)
+		if jobCtx.Err() != nil && rootCtx.Err() == nil {
+			reportCompletion(rootCtx, conn, nodeID, job.JobID, -1, "cancelled by user", logBuf.String(), time.Since(start), nil)
+			return
+		}
+		if vsrErr != nil {
+			reportCompletion(ctx, conn, nodeID, job.JobID, 1, fmt.Sprintf("VSR failed: %v", vsrErr), logBuf.String(), time.Since(start), nil)
+			return
+		}
+		onTranscodeDone()
+		var prodErr error
+		if _, err := os.Stat(tempOut); err == nil {
+			if outInfo, serr := os.Stat(tempOut); serr == nil && outInfo.Size() > 0 {
+				var r nodegrpc.JobProgressResponse
+				_ = conn.Invoke(ctx, "/"+nodegrpc.ServiceName+"/ReportJobProgress", &nodegrpc.JobProgressRequest{
+					JobID:   job.JobID,
+					NodeID:  nodeID,
+					Stage:   "Sending to server",
+					LogText: logBuf.String(),
+				}, &r)
+				if err := sendFileToServer(ctx, conn, job.JobID, tempOut, func(copied, total int64, rate float64) {
+					if total <= 0 {
+						return
+					}
+					pct := float64(copied) / float64(total) * 100
+					var eta float64
+					if rate > 0 {
+						eta = float64(total-copied) / rate
+					}
+					var r nodegrpc.JobProgressResponse
+					_ = conn.Invoke(ctx, "/"+nodegrpc.ServiceName+"/ReportJobProgress", &nodegrpc.JobProgressRequest{
+						JobID:   job.JobID,
+						NodeID:  nodeID,
+						Percent: pct,
+						ETASec:  eta,
+						Stage:   "Sending to server",
+						LogText: logBuf.String(),
+					}, &r)
+				}); err != nil {
+					prodErr = err
+				}
+			}
+		}
+		if prodErr != nil {
+			reportCompletion(ctx, conn, nodeID, job.JobID, 1, fmt.Sprintf("upload failed: %v", prodErr), logBuf.String(), time.Since(start), nil)
+			return
+		}
+		reportCompletion(ctx, conn, nodeID, job.JobID, 0, "", logBuf.String(), time.Since(start), nil)
+		return
+	}
 
 	isHTTPInput := strings.HasPrefix(inputPath, "http://") || strings.HasPrefix(inputPath, "https://")
 	args := make([]string, 0, len(job.FFmpegArgs)+6)

@@ -73,6 +73,7 @@ type Scheduler struct {
 	deliveryPool          *deliveryLimiter
 	remoteDeliveryPending atomic.Int32
 	serverIOWaitBits      atomic.Uint64
+	hasOnlineVSRNodeFn    func() bool
 	vsrActive             atomic.Bool
 	vsrStreamURLFn        func(jobID, filePath string) string
 	serverIOCapMu         sync.Mutex
@@ -171,6 +172,13 @@ func New(store *db.DB, logStore *logs.Store, cfg config.Config, encoder compiler
 func (s *Scheduler) SetVSRStreamURLResolver(fn func(jobID, filePath string) string) {
 	s.mu.Lock()
 	s.vsrStreamURLFn = fn
+	s.mu.Unlock()
+}
+
+// SetHasOnlineVSRNode registers a callback reporting whether any online remote node has VSR installed.
+func (s *Scheduler) SetHasOnlineVSRNode(fn func() bool) {
+	s.mu.Lock()
+	s.hasOnlineVSRNodeFn = fn
 	s.mu.Unlock()
 }
 

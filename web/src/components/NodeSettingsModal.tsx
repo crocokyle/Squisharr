@@ -37,6 +37,8 @@ export function NodeSettingsModal({
   const [pushingUpdate, setPushingUpdate] = useState(false);
   const [updateStatus, setUpdateStatus] = useState('');
   const [updatePendingLocal, setUpdatePendingLocal] = useState(false);
+  const [vsrEnabledLocal, setVsrEnabledLocal] = useState(false);
+  const [togglingVSR, setTogglingVSR] = useState(false);
 
   useEffect(() => {
     if (!node) return;
@@ -55,6 +57,8 @@ export function NodeSettingsModal({
     setSettingsErr('');
     setUpdateStatus('');
     setUpdatePendingLocal(Boolean(node.update_pending));
+    setVsrEnabledLocal(Boolean(node.vsr_enabled));
+    setTogglingVSR(false);
   }, [node]);
 
   if (!node) return null;
@@ -388,6 +392,84 @@ export function NodeSettingsModal({
                     </button>
                   ))}
                 </div>
+              </div>
+              <div className="flex items-center justify-between gap-3 rounded-lg border border-neutral-800/80 bg-black/60 px-3 py-2.5 text-xs">
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2">
+                    <span className="font-medium text-neutral-200">Subtitle Removal (VSR)</span>
+                    <span
+                      className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${
+                        node.vsr_status === 'installed'
+                          ? 'bg-emerald-500/15 text-emerald-300'
+                          : node.vsr_status === 'installing' || node.vsr_status === 'uninstalling'
+                          ? 'bg-sky-500/15 text-sky-300'
+                          : node.vsr_status === 'error'
+                          ? 'bg-rose-500/15 text-rose-300'
+                          : 'bg-neutral-800 text-neutral-400'
+                      }`}
+                    >
+                      {node.vsr_status === 'installed'
+                        ? 'Installed'
+                        : node.vsr_status === 'installing'
+                        ? 'Installing...'
+                        : node.vsr_status === 'uninstalling'
+                        ? 'Uninstalling...'
+                        : node.vsr_status === 'error'
+                        ? 'Error'
+                        : vsrEnabledLocal
+                        ? 'Pending...'
+                        : 'Not Installed'}
+                    </span>
+                  </div>
+                  <div className="text-[11px] text-neutral-500">
+                    Install Python + PyTorch + PaddleOCR/STTN (~3-5 GB) so this node can run burned-in subtitle removal jobs
+                  </div>
+                  {node.vsr_status === 'error' && node.vsr_error && (
+                    <div className="mt-1 truncate text-[11px] text-rose-400" title={node.vsr_error}>
+                      {node.vsr_error}
+                    </div>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  disabled={
+                    togglingVSR ||
+                    !node.online ||
+                    node.vsr_status === 'installing' ||
+                    node.vsr_status === 'uninstalling'
+                  }
+                  onClick={async () => {
+                    const next = !(node.vsr_status === 'installed' || vsrEnabledLocal);
+                    setTogglingVSR(true);
+                    setSettingsErr('');
+                    try {
+                      await api.setNodeVSR(node.node_id, next);
+                      setVsrEnabledLocal(next);
+                      onSaved({
+                        ...node,
+                        vsr_enabled: next,
+                        vsr_status: next ? 'installing' : 'uninstalling',
+                      });
+                    } catch (err) {
+                      setSettingsErr(err instanceof Error ? err.message : 'Failed to update VSR setting');
+                    } finally {
+                      setTogglingVSR(false);
+                    }
+                  }}
+                  className={`shrink-0 rounded-lg border px-2.5 py-1.5 text-[11px] font-medium transition-colors disabled:opacity-50 ${
+                    node.vsr_status === 'installed' || vsrEnabledLocal
+                      ? 'border-rose-500/40 bg-rose-500/10 text-rose-300 hover:bg-rose-500/20'
+                      : 'border-violet-500/40 bg-violet-500/15 text-violet-200 hover:bg-violet-500/25'
+                  }`}
+                >
+                  {node.vsr_status === 'installing'
+                    ? 'Installing...'
+                    : node.vsr_status === 'uninstalling'
+                    ? 'Uninstalling...'
+                    : node.vsr_status === 'installed' || vsrEnabledLocal
+                    ? 'Uninstall VSR'
+                    : 'Install VSR'}
+                </button>
               </div>
             </>
           )}

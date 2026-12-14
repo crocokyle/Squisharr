@@ -196,6 +196,7 @@ CREATE TABLE IF NOT EXISTS remote_nodes (
 	auto_update INTEGER NOT NULL DEFAULT 1,
 	run_on_startup INTEGER NOT NULL DEFAULT 0,
 	run_as_service INTEGER NOT NULL DEFAULT 0,
+	vsr_enabled INTEGER NOT NULL DEFAULT 0,
 	run_mode TEXT NOT NULL DEFAULT 'windowed',
 	allow_cpu_for_gpu INTEGER NOT NULL DEFAULT 0,
 	allow_gpu_for_cpu INTEGER NOT NULL DEFAULT 0,
@@ -215,6 +216,7 @@ CREATE TABLE IF NOT EXISTS remote_nodes (
 	_, _ = d.sql.Exec(`ALTER TABLE remote_nodes ADD COLUMN auto_update INTEGER NOT NULL DEFAULT 1;`)
 	_, _ = d.sql.Exec(`ALTER TABLE remote_nodes ADD COLUMN run_on_startup INTEGER NOT NULL DEFAULT 0;`)
 	_, _ = d.sql.Exec(`ALTER TABLE remote_nodes ADD COLUMN run_as_service INTEGER NOT NULL DEFAULT 0;`)
+	_, _ = d.sql.Exec(`ALTER TABLE remote_nodes ADD COLUMN vsr_enabled INTEGER NOT NULL DEFAULT 0;`)
 	_, _ = d.sql.Exec(`ALTER TABLE remote_nodes ADD COLUMN run_mode TEXT NOT NULL DEFAULT 'windowed';`)
 	_, _ = d.sql.Exec(`ALTER TABLE remote_nodes ADD COLUMN allow_cpu_for_gpu INTEGER NOT NULL DEFAULT 0;`)
 	_, _ = d.sql.Exec(`ALTER TABLE remote_nodes ADD COLUMN allow_gpu_for_cpu INTEGER NOT NULL DEFAULT 0;`)

@@ -42,6 +42,9 @@ type RemoteNode struct {
 	AutoUpdate            bool        `json:"auto_update"`
 	RunOnStartup          bool        `json:"run_on_startup"`
 	RunAsService          bool        `json:"run_as_service"`
+	VSREnabled            bool        `json:"vsr_enabled"`
+	VSRStatus             string      `json:"vsr_status,omitempty"`
+	VSRError              string      `json:"vsr_error,omitempty"`
 	RunMode               string      `json:"run_mode"`
 	AllowCPUForGPU        bool         `json:"allow_cpu_for_gpu"`
 	AllowGPUForCPU        bool         `json:"allow_gpu_for_cpu"`
@@ -153,6 +156,7 @@ func (h *Hub) SetStore(store *db.DB) {
 				AutoUpdate:    r.AutoUpdate,
 				RunOnStartup:   r.RunOnStartup,
 				RunAsService:   r.RunAsService,
+				VSREnabled:     r.VSREnabled,
 				RunMode:        r.RunMode,
 				AllowCPUForGPU: r.AllowCPUForGPU,
 				AllowGPUForCPU: r.AllowGPUForCPU,
@@ -257,6 +261,35 @@ func (h *Hub) SetNodeAutoUpdate(nodeID string, autoUpdate bool) error {
 		_ = store.UpdateRemoteNodeAutoUpdate(nodeID, autoUpdate)
 	}
 	return nil
+}
+
+// SetNodeVSR updates and persists whether VSR subtitle removal is enabled on a remote node.
+func (h *Hub) SetNodeVSR(nodeID string, enabled bool) error {
+	h.mu.Lock()
+	n, ok := h.nodes[nodeID]
+	if !ok {
+		h.mu.Unlock()
+		return fmt.Errorf("node %q not found", nodeID)
+	}
+	n.VSREnabled = enabled
+	store := h.store
+	h.mu.Unlock()
+	if store != nil {
+		_ = store.UpdateRemoteNodeVSR(nodeID, enabled)
+	}
+	return nil
+}
+
+// HasOnlineVSRNode returns true if any online non-local node has VSR installed.
+func (h *Hub) HasOnlineVSRNode() bool {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	for _, n := range h.nodes {
+		if !n.IsLocal && n.Online && n.VSRStatus == "installed" {
+			return true
+		}
+	}
+	return false
 }
 
 // SetNodeLaunchSettings updates and persists a remote node's startup, service, and tray/windowed preferences.
@@ -527,6 +560,7 @@ func (h *Hub) RegisterNode(_ context.Context, req *RegisterRequest) (*RegisterRe
 	autoUpdate := true
 	runOnStartup := false
 	runAsService := false
+	vsrEnabled := false
 	runMode := "windowed"
 	allowCPUForGPU := false
 	allowGPUForCPU := false
@@ -539,6 +573,7 @@ func (h *Hub) RegisterNode(_ context.Context, req *RegisterRequest) (*RegisterRe
 		autoUpdate = existing.AutoUpdate
 		runOnStartup = existing.RunOnStartup
 		runAsService = existing.RunAsService
+		vsrEnabled = existing.VSREnabled
 		if existing.RunMode == "tray" {
 			runMode = "tray"
 		}
@@ -572,6 +607,9 @@ func (h *Hub) RegisterNode(_ context.Context, req *RegisterRequest) (*RegisterRe
 		AutoUpdate:            autoUpdate,
 		RunOnStartup:          runOnStartup,
 		RunAsService:          runAsService,
+		VSREnabled:            vsrEnabled,
+		VSRStatus:             req.VSRStatus,
+		VSRError:              req.VSRError,
 		RunMode:               runMode,
 		AllowCPUForGPU:        allowCPUForGPU,
 		AllowGPUForCPU:        allowGPUForCPU,
@@ -608,6 +646,7 @@ func (h *Hub) RegisterNode(_ context.Context, req *RegisterRequest) (*RegisterRe
 			AutoUpdate:    node.AutoUpdate,
 			RunOnStartup:   node.RunOnStartup,
 			RunAsService:   node.RunAsService,
+			VSREnabled:     node.VSREnabled,
 			RunMode:        node.RunMode,
 			AllowCPUForGPU: node.AllowCPUForGPU,
 			AllowGPUForCPU: node.AllowGPUForCPU,
@@ -618,6 +657,7 @@ func (h *Hub) RegisterNode(_ context.Context, req *RegisterRequest) (*RegisterRe
 	wCopy := node.Workers
 	startupCopy := node.RunOnStartup
 	serviceCopy := node.RunAsService
+	vsrCopy := node.VSREnabled
 	log.Printf("Remote node registered: id=%q hostname=%q v%s os=%s/%s cpu=%d nvenc=%v compatible=%v",
 		node.NodeID, node.Hostname, req.Version, req.OS, req.Arch, node.CPUCores, node.HasNVENC, compatible)
 	return &RegisterResponse{
@@ -628,6 +668,7 @@ func (h *Hub) RegisterNode(_ context.Context, req *RegisterRequest) (*RegisterRe
 		Workers:              &wCopy,
 		RunOnStartup:         &startupCopy,
 		RunAsService:         &serviceCopy,
+		VSREnabled:           &vsrCopy,
 		RunMode:              node.RunMode,
 	}, nil
 }
@@ -778,6 +819,7 @@ func (h *Hub) Heartbeat(_ context.Context, req *HeartbeatRequest) (*HeartbeatRes
 	var httpPort int
 	var runOnStartup bool
 	var runAsService bool
+	var vsrEnabled bool
 	var runMode string
 	var onHeartbeat func(nodeID string, activeJobIDs []string)
 	store := h.store
@@ -806,10 +848,15 @@ func (h *Hub) Heartbeat(_ context.Context, req *HeartbeatRequest) (*HeartbeatRes
 		n.EncoderPercent = req.EncoderPercent
 		n.DecoderPercent = req.DecoderPercent
 		n.IOWaitPercent = req.IOWaitPercent
+		if req.VSRStatus != "" {
+			n.VSRStatus = req.VSRStatus
+			n.VSRError = req.VSRError
+		}
 		cacheDir = n.CacheDir
 		wCopy = n.Workers
 		runOnStartup = n.RunOnStartup
 		runAsService = n.RunAsService
+		vsrEnabled = n.VSREnabled
 		runMode = n.RunMode
 		if runMode != "tray" {
 			runMode = "windowed"
@@ -851,6 +898,7 @@ func (h *Hub) Heartbeat(_ context.Context, req *HeartbeatRequest) (*HeartbeatRes
 		CancelledJobIDs: cancelledIDs,
 		RunOnStartup:    &runOnStartup,
 		RunAsService:    &runAsService,
+		VSREnabled:      &vsrEnabled,
 		RunMode:         runMode,
 	}
 	if updateFilename != "" {

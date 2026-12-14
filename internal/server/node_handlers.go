@@ -431,6 +431,33 @@ func (s *Server) handleSetNodeLaunchSettings(w http.ResponseWriter, r *http.Requ
 	})
 }
 
+func (s *Server) handleSetNodeVSR(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if id == "" || id == "local" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "cannot configure VSR on local node"})
+		return
+	}
+	var req struct {
+		VSREnabled bool `json:"vsr_enabled"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json"})
+		return
+	}
+	if s.hub == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "node hub unavailable"})
+		return
+	}
+	if err := s.hub.SetNodeVSR(id, req.VSREnabled); err != nil {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"node_id":     id,
+		"vsr_enabled": req.VSREnabled,
+	})
+}
+
 func (s *Server) handleSetNodeOverflow(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	var req struct {

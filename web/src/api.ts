@@ -318,6 +318,14 @@ export const api = {
         body: JSON.stringify(payload),
       },
     ),
+  setNodeVSR: (id: string, vsr_enabled: boolean) =>
+    req<{ node_id: string; vsr_enabled: boolean }>(
+      `/api/nodes/${encodeURIComponent(id)}/vsr`,
+      {
+        method: 'PUT',
+        body: JSON.stringify({ vsr_enabled }),
+      },
+    ),
   setNodeOverflow: (id: string, payload: { allow_cpu_for_gpu: boolean; allow_gpu_for_cpu: boolean }) =>
     req<{ node_id: string; allow_cpu_for_gpu: boolean; allow_gpu_for_cpu: boolean }>(
       `/api/nodes/${encodeURIComponent(id)}/overflow`,
@@ -425,6 +433,9 @@ export interface RemoteNode {
   auto_update?: boolean;
   run_on_startup?: boolean;
   run_as_service?: boolean;
+  vsr_enabled?: boolean;
+  vsr_status?: 'not_installed' | 'installing' | 'installed' | 'uninstalling' | 'error' | string;
+  vsr_error?: string;
   run_mode?: 'windowed' | 'tray';
   allow_cpu_for_gpu?: boolean;
   allow_gpu_for_cpu?: boolean;

@@ -40,6 +40,8 @@ type RegisterRequest struct {
 	HasOpenCLTonemap bool     `json:"has_opencl_tonemap,omitempty"`
 	CacheDir         string   `json:"cache_dir,omitempty"`
 	CacheFreeBytes   int64    `json:"cache_free_bytes"`
+	VSRStatus        string   `json:"vsr_status,omitempty"`
+	VSRError         string   `json:"vsr_error,omitempty"`
 }
 
 // RegisterResponse acknowledges node registration.
@@ -52,6 +54,7 @@ type RegisterResponse struct {
 	Workers              *NodeWorkers `json:"workers,omitempty"`
 	RunOnStartup         *bool        `json:"run_on_startup,omitempty"`
 	RunAsService         *bool        `json:"run_as_service,omitempty"`
+	VSREnabled           *bool        `json:"vsr_enabled,omitempty"`
 	RunMode              string       `json:"run_mode,omitempty"`
 }
 
@@ -68,6 +71,8 @@ type HeartbeatRequest struct {
 	EncoderPercent float64  `json:"encoder_percent"`
 	DecoderPercent float64  `json:"decoder_percent"`
 	IOWaitPercent  float64  `json:"iowait_percent"`
+	VSRStatus      string   `json:"vsr_status,omitempty"`
+	VSRError       string   `json:"vsr_error,omitempty"`
 }
 
 // HeartbeatResponse is returned by the central server.
@@ -83,6 +88,7 @@ type HeartbeatResponse struct {
 	HTTPPort        int          `json:"http_port,omitempty"`
 	RunOnStartup    *bool        `json:"run_on_startup,omitempty"`
 	RunAsService    *bool        `json:"run_as_service,omitempty"`
+	VSREnabled      *bool        `json:"vsr_enabled,omitempty"`
 	RunMode         string       `json:"run_mode,omitempty"`
 }
 
@@ -103,11 +109,13 @@ type ClaimJobRequest struct {
 	OtherNVENCOnline  bool         `json:"other_nvenc_online,omitempty"`
 	PendingDeliveries int          `json:"pending_deliveries,omitempty"`
 	HasOpenCLTonemap  bool         `json:"has_opencl_tonemap,omitempty"`
+	VSRInstalled      bool         `json:"vsr_installed,omitempty"`
 }
 
 // ClaimJobResponse returns a claimed job and FFmpeg arguments with {{INPUT}}/{{OUTPUT}} placeholders.
 type ClaimJobResponse struct {
 	HasJob         bool     `json:"has_job"`
+	JobKind        string   `json:"job_kind,omitempty"`
 	JobID          string   `json:"job_id,omitempty"`
 	WorkerType     string   `json:"worker_type,omitempty"`
 	InputPath      string   `json:"input_path,omitempty"`
