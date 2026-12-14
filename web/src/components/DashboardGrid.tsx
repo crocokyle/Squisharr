@@ -264,7 +264,7 @@ export function DashboardGrid({
                 </div>
               )}
 
-              <div className={item.height ? 'h-full [&>*]:h-full' : ''}>{def.node}</div>
+              <div className="h-full [&>*]:h-full">{def.node}</div>
 
               {editMode && (
                 <div
