@@ -205,25 +205,47 @@ func unregisterWindowsUninstallEntry(root registry.Key) {
 	_ = registry.DeleteKey(root, windowsUninstallSubKey)
 }
 
+func isPathWithinDir(path, dir string) bool {
+	cleanPath := strings.ToLower(filepath.Clean(path))
+	cleanDir := strings.ToLower(filepath.Clean(dir))
+	if cleanPath == cleanDir {
+		return true
+	}
+	return strings.HasPrefix(cleanPath, cleanDir+string(os.PathSeparator))
+}
+
+func stopOtherNodeProcesses() {
+	pid := os.Getpid()
+	cmd := exec.Command("taskkill", "/F", "/FI", fmt.Sprintf("PID ne %d", pid), "/IM", "squisharr-node.exe")
+	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+	_ = cmd.Run()
+}
+
 func scheduleDirCleanup(dir string) {
 	if strings.TrimSpace(dir) == "" {
 		return
 	}
-	cmd := exec.Command("cmd.exe", "/c", fmt.Sprintf(`timeout /t 2 /nobreak >nul & rmdir /s /q "%s"`, dir))
+	// Use ping instead of timeout (timeout fails when stdin is redirected in GUI/service launches)
+	// and run from TempDir so cmd.exe doesn't hold an open handle to dir.
+	cmd := exec.Command("cmd.exe", "/c", fmt.Sprintf(`ping -n 3 127.0.0.1 >nul & rmdir /s /q "%s"`, dir))
+	cmd.Dir = os.TempDir()
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
 	_ = cmd.Start()
 }
 
 func uninstallNodeApp() error {
-	_ = setStartupEnabled(false)
-	unregisterWindowsUninstallEntry(registry.CURRENT_USER)
-	unregisterWindowsUninstallEntry(registry.LOCAL_MACHINE)
-
-	if isServiceInstalled() {
+	// If a system service or HKLM entry is present and we lack elevation, re-launch elevated once
+	// so HKLM, the Windows service, and ProgramData can all be removed cleanly.
+	if isServiceInstalled() || hasWindowsUninstallEntry(registry.LOCAL_MACHINE) {
 		if err := uninstallSystemService(); err != nil {
 			return err
 		}
 	}
+
+	stopOtherNodeProcesses()
+	_ = setStartupEnabled(false)
+	unregisterWindowsUninstallEntry(registry.CURRENT_USER)
+	unregisterWindowsUninstallEntry(registry.LOCAL_MACHINE)
 
 	userDir := nodeInstallDir()
 	sysDir := systemNodeConfigDir()
@@ -231,16 +253,17 @@ func uninstallNodeApp() error {
 	if resolved, err := filepath.EvalSymlinks(exePath); err == nil {
 		exePath = resolved
 	}
-	exeDir := filepath.Dir(exePath)
 
 	for _, dir := range []string{userDir, sysDir} {
 		if strings.TrimSpace(dir) == "" {
 			continue
 		}
-		if strings.EqualFold(filepath.Clean(dir), filepath.Clean(exeDir)) {
+		if isPathWithinDir(exePath, dir) {
 			scheduleDirCleanup(dir)
-		} else {
-			_ = os.RemoveAll(dir)
+		} else if err := os.RemoveAll(dir); err != nil && os.IsPermission(err) {
+			// Best-effort retry via elevated cleanup if ProgramData is locked.
+			_ = runElevatedSelf("--uninstall")
+			return nil
 		}
 	}
 	log.Printf("Uninstalled Squisharr Remote Node")
