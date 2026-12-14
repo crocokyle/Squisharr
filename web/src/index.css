@@ -88,19 +88,19 @@ html[data-theme="ember"] {
 }
 
 html[data-theme="lofi"] {
-  --sq-bg: #181422;
-  --sq-inset: #120f1a;
-  --sq-card: #211c2e;
-  --sq-card-alpha: rgba(33, 28, 46, 0.94);
-  --sq-sub: #2a243b;
-  --sq-hover: #342d49;
-  --sq-border: #3e3656;
-  --sq-border-soft: rgba(62, 54, 86, 0.85);
-  --sq-border-strong: #514770;
-  --sq-text-1: #f7f4fb;
-  --sq-text-2: #e9e2f3;
-  --sq-text-3: #cfc4e0;
-  --sq-text-4: #a697bd;
+  --sq-bg: #130f26;
+  --sq-inset: #0d0a1b;
+  --sq-card: #21183b;
+  --sq-card-alpha: rgba(33, 24, 59, 0.96);
+  --sq-sub: #2d204f;
+  --sq-hover: #3a2966;
+  --sq-border: #553b82;
+  --sq-border-soft: rgba(114, 79, 173, 0.55);
+  --sq-border-strong: #8b5cf6;
+  --sq-text-1: #fdf4ff;
+  --sq-text-2: #f3e8ff;
+  --sq-text-3: #d8c4f0;
+  --sq-text-4: #a98fd1;
 }
 
 /* Ember orange accent overrides */
@@ -137,61 +137,98 @@ html[data-theme="ember"] :is(button, a, input, select):focus-visible {
   outline-color: #f97316;
 }
 
-/* Lofi pastel accent overrides */
+/* Lofi 8-bit twilight sunset & neon-indigo overrides */
+html[data-theme="lofi"] body {
+  background-color: #130f26;
+  background-image:
+    linear-gradient(180deg, rgba(19, 15, 38, 0.92) 0%, rgba(29, 20, 56, 0.9) 55%, rgba(58, 25, 68, 0.88) 100%),
+    repeating-linear-gradient(0deg, rgba(255, 255, 255, 0.015) 0px, rgba(255, 255, 255, 0.015) 1px, transparent 1px, transparent 3px);
+  background-attachment: fixed;
+}
+html[data-theme="lofi"] .rounded,
+html[data-theme="lofi"] .rounded-md,
+html[data-theme="lofi"] .rounded-lg,
+html[data-theme="lofi"] .rounded-xl,
+html[data-theme="lofi"] .rounded-2xl {
+  border-radius: 0px !important;
+}
+html[data-theme="lofi"] .rounded-xl,
+html[data-theme="lofi"] .rounded-2xl {
+  border-width: 2px !important;
+  box-shadow: 4px 4px 0px #080512 !important;
+}
+html[data-theme="lofi"] button,
+html[data-theme="lofi"] input,
+html[data-theme="lofi"] select {
+  border-radius: 0px !important;
+}
 html[data-theme="lofi"] .text-sky-300,
 html[data-theme="lofi"] .text-sky-400 {
-  color: #d8b4fe !important;
+  color: #f472b6 !important;
 }
 html[data-theme="lofi"] .text-sky-200 {
-  color: #e9d5ff !important;
+  color: #fbcfe8 !important;
 }
 html[data-theme="lofi"] .bg-sky-500 {
-  background-color: #d8b4fe !important;
-  color: #181422 !important;
+  background-color: #f472b6 !important;
+  color: #130f26 !important;
+  box-shadow: 2px 2px 0px #080512;
 }
 html[data-theme="lofi"] .bg-sky-600 {
-  background-color: #c4b5fd !important;
-  color: #181422 !important;
+  background-color: #ec4899 !important;
+  color: #fdf4ff !important;
+  box-shadow: 2px 2px 0px #080512;
 }
 html[data-theme="lofi"] .hover\:bg-sky-500:hover {
-  background-color: #e9d5ff !important;
+  background-color: #ff85c0 !important;
 }
 html[data-theme="lofi"] .bg-sky-500\/10 {
-  background-color: rgba(216, 180, 254, 0.12) !important;
+  background-color: rgba(244, 114, 182, 0.14) !important;
 }
 html[data-theme="lofi"] .bg-sky-500\/15 {
-  background-color: rgba(216, 180, 254, 0.16) !important;
+  background-color: rgba(244, 114, 182, 0.18) !important;
 }
 html[data-theme="lofi"] .bg-sky-500\/20 {
-  background-color: rgba(216, 180, 254, 0.2) !important;
+  background-color: rgba(244, 114, 182, 0.24) !important;
 }
 html[data-theme="lofi"] .border-sky-500,
 html[data-theme="lofi"] .border-sky-500\/60 {
-  border-color: #d8b4fe !important;
+  border-color: #f472b6 !important;
 }
 html[data-theme="lofi"] .text-emerald-300,
 html[data-theme="lofi"] .text-emerald-400 {
-  color: #a7f3d0 !important;
+  color: #5eead4 !important;
 }
 html[data-theme="lofi"] .bg-emerald-500 {
-  background-color: #a7f3d0 !important;
+  background-color: #4ade80 !important;
+}
+html[data-theme="lofi"] .bg-emerald-600 {
+  background-color: #2dd4bf !important;
+  color: #0d0a1b !important;
 }
 html[data-theme="lofi"] .text-amber-300,
 html[data-theme="lofi"] .text-amber-400 {
-  color: #fed7aa !important;
+  color: #ffb870 !important;
 }
 html[data-theme="lofi"] .bg-amber-500 {
-  background-color: #fed7aa !important;
+  background-color: #ff9e5e !important;
+}
+html[data-theme="lofi"] .text-violet-200,
+html[data-theme="lofi"] .text-violet-300,
+html[data-theme="lofi"] .text-purple-300,
+html[data-theme="lofi"] .text-purple-400 {
+  color: #c4b5fd !important;
 }
 html[data-theme="lofi"] .text-rose-300,
 html[data-theme="lofi"] .text-rose-400 {
-  color: #fecdd3 !important;
+  color: #fb7185 !important;
 }
 html[data-theme="lofi"] .bg-rose-500 {
-  background-color: #fecdd3 !important;
+  background-color: #fb7185 !important;
 }
 html[data-theme="lofi"] :is(button, a, input, select):focus-visible {
-  outline-color: #d8b4fe;
+  outline: 2px solid #ffb870;
+  outline-offset: 1px;
 }
 
 html[data-theme="midnight"] body,
