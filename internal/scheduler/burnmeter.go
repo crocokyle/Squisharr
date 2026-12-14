@@ -781,7 +781,7 @@ func (s *Scheduler) NodeStatusReason(nodeID string, isRemote, paused bool, sched
 		return "Headroom looks good. Ready to scale if queue allows"
 	}
 	if mix.ActiveAudio > 0 || active.CPU > 0 {
-		return "Light CPU audio load. Plenty of room to scale"
+		return "Light CPU load. Plenty of room to scale"
 	}
 	return "Light I/O remux. Plenty of room to scale"
 }
