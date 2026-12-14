@@ -91,7 +91,7 @@ html[data-theme="lofi"] {
   --sq-bg: #140f29;
   --sq-inset: #0e0a1e;
   --sq-card: #21173b;
-  --sq-card-alpha: rgba(33, 23, 59, 0.88);
+  --sq-card-alpha: rgba(29, 20, 52, 0.84);
   --sq-sub: #2d1f4d;
   --sq-hover: #3d2861;
   --sq-border: #633e8c;
@@ -141,13 +141,16 @@ html[data-theme="ember"] :is(button, a, input, select):focus-visible {
 html[data-theme="lofi"] body {
   background-color: #140f29;
   background-image:
-    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 320 120' preserveAspectRatio='none' shape-rendering='crispEdges'%3E%3Crect x='132' y='44' width='56' height='56' fill='%23ff9e5e' opacity='0.22'/%3E%3Crect x='140' y='52' width='40' height='40' fill='%23ff7b3b' opacity='0.28'/%3E%3Crect x='0' y='88' width='20' height='32' fill='%230d091c'/%3E%3Crect x='20' y='74' width='24' height='46' fill='%23110c24'/%3E%3Crect x='44' y='82' width='18' height='38' fill='%230b0818'/%3E%3Crect x='62' y='64' width='28' height='56' fill='%23130d28'/%3E%3Crect x='90' y='78' width='22' height='42' fill='%230d091c'/%3E%3Crect x='112' y='86' width='26' height='34' fill='%23110c24'/%3E%3Crect x='138' y='92' width='44' height='28' fill='%230b0818'/%3E%3Crect x='182' y='76' width='24' height='44' fill='%23130d28'/%3E%3Crect x='206' y='60' width='28' height='60' fill='%230d091c'/%3E%3Crect x='234' y='80' width='22' height='40' fill='%23110c24'/%3E%3Crect x='256' y='68' width='30' height='52' fill='%230b0818'/%3E%3Crect x='286' y='84' width='34' height='36' fill='%23130d28'/%3E%3Crect x='26' y='82' width='4' height='4' fill='%23ffb870' opacity='0.7'/%3E%3Crect x='34' y='90' width='4' height='4' fill='%23ffb870' opacity='0.5'/%3E%3Crect x='68' y='72' width='4' height='4' fill='%23ffb870' opacity='0.75'/%3E%3Crect x='78' y='84' width='4' height='4' fill='%23f472b6' opacity='0.6'/%3E%3Crect x='212' y='68' width='4' height='4' fill='%23ffb870' opacity='0.75'/%3E%3Crect x='222' y='78' width='4' height='4' fill='%23ffb870' opacity='0.5'/%3E%3Crect x='264' y='76' width='4' height='4' fill='%23ffb870' opacity='0.7'/%3E%3Crect x='274' y='88' width='4' height='4' fill='%235eead4' opacity='0.55'/%3E%3C/svg%3E"),
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 320 120' preserveAspectRatio='none' shape-rendering='crispEdges'%3E%3Crect x='124' y='34' width='72' height='72' fill='%23ff9e5e' opacity='0.28'/%3E%3Crect x='136' y='46' width='48' height='48' fill='%23ff7b3b' opacity='0.36'/%3E%3Crect x='0' y='88' width='20' height='32' fill='%230d091c'/%3E%3Crect x='20' y='74' width='24' height='46' fill='%23110c24'/%3E%3Crect x='44' y='82' width='18' height='38' fill='%230b0818'/%3E%3Crect x='62' y='64' width='28' height='56' fill='%23130d28'/%3E%3Crect x='90' y='78' width='22' height='42' fill='%230d091c'/%3E%3Crect x='112' y='86' width='26' height='34' fill='%23110c24'/%3E%3Crect x='138' y='92' width='44' height='28' fill='%230b0818'/%3E%3Crect x='182' y='76' width='24' height='44' fill='%23130d28'/%3E%3Crect x='206' y='60' width='28' height='60' fill='%230d091c'/%3E%3Crect x='234' y='80' width='22' height='40' fill='%23110c24'/%3E%3Crect x='256' y='68' width='30' height='52' fill='%230b0818'/%3E%3Crect x='286' y='84' width='34' height='36' fill='%23130d28'/%3E%3Crect x='26' y='82' width='4' height='4' fill='%23ffb870' opacity='0.75'/%3E%3Crect x='34' y='90' width='4' height='4' fill='%23ffb870' opacity='0.55'/%3E%3Crect x='68' y='72' width='4' height='4' fill='%23ffb870' opacity='0.8'/%3E%3Crect x='78' y='84' width='4' height='4' fill='%23f472b6' opacity='0.65'/%3E%3Crect x='212' y='68' width='4' height='4' fill='%23ffb870' opacity='0.8'/%3E%3Crect x='222' y='78' width='4' height='4' fill='%23ffb870' opacity='0.55'/%3E%3Crect x='264' y='76' width='4' height='4' fill='%23ffb870' opacity='0.75'/%3E%3Crect x='274' y='88' width='4' height='4' fill='%235eead4' opacity='0.6'/%3E%3C/svg%3E"),
     repeating-linear-gradient(0deg, rgba(255, 255, 255, 0.018) 0px, rgba(255, 255, 255, 0.018) 1px, transparent 1px, transparent 3px),
-    linear-gradient(180deg, #110d24 0%, #231542 38%, #571f54 70%, #9c3d38 88%, #c96432 100%);
+    linear-gradient(180deg, #110d24 0%, #241544 35%, #5c2156 66%, #a84237 86%, #d97032 100%);
   background-position: bottom center, top left, top left;
-  background-size: 100% 180px, auto, cover;
+  background-size: 100% 240px, auto, cover;
   background-repeat: no-repeat, repeat, no-repeat;
   background-attachment: fixed;
+}
+html[data-theme="lofi"] .min-h-screen.bg-black {
+  background-color: transparent !important;
 }
 html[data-theme="lofi"] .rounded,
 html[data-theme="lofi"] .rounded-md,
