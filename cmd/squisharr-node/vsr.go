@@ -534,7 +534,11 @@ def detect_subtitles(video_path: str, sample_count: int = 20, min_hits: int = 2)
         sampled = 0
         hit_times = []
         frame_h, frame_w = 0, 0
-        box_ymin, box_ymax, box_xmin, box_xmax = None, None, None, None
+        zones = {
+            "bottom": {"frames": 0, "ymin": None, "ymax": None},
+            "top": {"frames": 0, "ymin": None, "ymax": None},
+            "mid": {"frames": 0, "ymin": None, "ymax": None},
+        }
         for f_idx in range(start_f, end_f, step):
             if sampled >= sample_count:
                 break
@@ -545,28 +549,31 @@ def detect_subtitles(video_path: str, sample_count: int = 20, min_hits: int = 2)
             sampled += 1
             h, w = frame.shape[:2]
             frame_h, frame_w = h, w
-            band_top = int(h * 0.70)
-            band = frame[band_top:h, 0:w]
             polys_found = []
             if mode == "v3":
-                for item in det.predict(band) or []:
+                for item in det.predict(frame) or []:
                     polys = item.get("dt_polys") if hasattr(item, "get") else getattr(item, "dt_polys", None)
                     if polys is not None and len(polys) > 0:
                         polys_found.extend(polys)
             else:
-                res = det.ocr(band, rec=False, cls=False)
+                res = det.ocr(frame, rec=False, cls=False)
                 boxes = res[0] if res and isinstance(res[0], list) else []
                 polys_found.extend(boxes)
             has_text = len(polys_found) > 0
             if has_text:
                 hits += 1
+                seen_zones = set()
                 for poly in polys_found:
-                    for pt in poly:
-                        px, py = int(pt[0]), int(pt[1]) + band_top
-                        box_xmin = px if box_xmin is None else min(box_xmin, px)
-                        box_xmax = px if box_xmax is None else max(box_xmax, px)
-                        box_ymin = py if box_ymin is None else min(box_ymin, py)
-                        box_ymax = py if box_ymax is None else max(box_ymax, py)
+                    ys = [int(pt[1]) for pt in poly]
+                    py_min, py_max = min(ys), max(ys)
+                    cy = (py_min + py_max) / 2.0
+                    zname = "bottom" if cy >= h * 0.60 else ("top" if cy <= h * 0.35 else "mid")
+                    seen_zones.add(zname)
+                    z = zones[zname]
+                    z["ymin"] = py_min if z["ymin"] is None else min(z["ymin"], py_min)
+                    z["ymax"] = py_max if z["ymax"] is None else max(z["ymax"], py_max)
+                for zname in seen_zones:
+                    zones[zname]["frames"] += 1
                 ts_sec = float(cap.get(cv2.CAP_PROP_POS_MSEC) or 0.0) / 1000.0
                 if ts_sec <= 0 and fps > 0:
                     ts_sec = float(f_idx) / fps
@@ -576,19 +583,19 @@ def detect_subtitles(video_path: str, sample_count: int = 20, min_hits: int = 2)
             print(f"[vsr-prog] {pct:.2f}", flush=True)
             print(f"[vsr] Detecting subtitles: sampled {sampled}/{sample_count} (hits={hits})", flush=True)
         mid_ts = hit_times[len(hit_times) // 2] if hit_times else 0.0
-        sub_area = None
+        sub_areas = []
         if frame_h > 0 and frame_w > 0:
-            if box_ymin is not None and box_ymax is not None:
-                pad_y = max(24, int(frame_h * 0.04))
-                sub_area = (
-                    max(int(frame_h * 0.65), box_ymin - pad_y),
-                    min(frame_h, box_ymax + pad_y),
-                    0,
-                    frame_w,
-                )
-            else:
-                sub_area = (int(frame_h * 0.70), frame_h, 0, frame_w)
-        return hits >= min_hits, hits, sampled, mid_ts, sub_area
+            pad_y = max(24, int(frame_h * 0.04))
+            for zname in ("bottom", "top", "mid"):
+                z = zones[zname]
+                if z["frames"] >= min_hits and z["ymin"] is not None and z["ymax"] is not None:
+                    sub_areas.append((max(0, z["ymin"] - pad_y), min(frame_h, z["ymax"] + pad_y), 0, frame_w))
+            if not sub_areas and hits >= min_hits:
+                for zname in ("bottom", "top", "mid"):
+                    z = zones[zname]
+                    if z["frames"] > 0 and z["ymin"] is not None and z["ymax"] is not None:
+                        sub_areas.append((max(0, z["ymin"] - pad_y), min(frame_h, z["ymax"] + pad_y), 0, frame_w))
+        return hits >= min_hits, hits, sampled, mid_ts, sub_areas
     finally:
         cap.release()
 
@@ -600,12 +607,14 @@ def main():
     input_path, output_path, ffmpeg_bin = sys.argv[1], sys.argv[2], sys.argv[3]
 
     print("[vsr-stage] Detecting subtitles (PaddleOCR)", flush=True)
-    detected, hits, sampled, hit_ts, sub_area = detect_subtitles(input_path)
+    detected, hits, sampled, hit_ts, sub_areas = detect_subtitles(input_path)
     if not detected:
         print(f"[vsr] no burned-in subtitles detected ({hits}/{sampled} sampled frames)", flush=True)
         sys.exit(3)
     if hit_ts > 0:
         print(f"[vsr-hit-ts] {hit_ts:.3f}", flush=True)
+    if sub_areas:
+        print(f"[vsr] detected subtitle area(s): {sub_areas}", flush=True)
 
     print(f"[vsr-stage] Inpainting subtitles (STTN)", flush=True)
     print(f"[vsr-prog] 0.00", flush=True)
@@ -621,10 +630,8 @@ def main():
     with tempfile.TemporaryDirectory(prefix="vsr_work_") as tmp:
         raw_out = str(Path(tmp) / "inpainted.mp4")
         sr = SubtitleRemover(input_path, gui_mode=False)
-        if sub_area is not None:
-            sr.sub_areas = [sub_area]
-        else:
-            sr.sub_areas = [(int(sr.frame_height * 0.70), sr.frame_height, 0, sr.frame_width)]
+        if sub_areas:
+            sr.sub_areas = sub_areas
         sr.video_out_path = raw_out
         stop_ev = threading.Event()
 
