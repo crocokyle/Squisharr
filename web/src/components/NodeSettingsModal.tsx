@@ -39,7 +39,7 @@ export function NodeSettingsModal({
   const [updatePendingLocal, setUpdatePendingLocal] = useState(false);
   const [vsrEnabledLocal, setVsrEnabledLocal] = useState(false);
   const [togglingVSR, setTogglingVSR] = useState(false);
-  const [showServiceUACNote, setShowServiceUACNote] = useState(false);
+  const [uacPromptContext, setUacPromptContext] = useState<'service' | 'vsr' | null>(null);
 
   useEffect(() => {
     if (!node) return;
@@ -60,7 +60,7 @@ export function NodeSettingsModal({
     setUpdatePendingLocal(Boolean(node.update_pending));
     setVsrEnabledLocal(Boolean(node.vsr_enabled));
     setTogglingVSR(false);
-    setShowServiceUACNote(false);
+    setUacPromptContext(null);
   }, [node]);
 
   if (!node) return null;
@@ -349,7 +349,7 @@ export function NodeSettingsModal({
                       const next = !v;
                       if (next) {
                         setRunOnStartupDraft(false);
-                        setShowServiceUACNote(true);
+                        setUacPromptContext('service');
                       }
                       return next;
                     });
@@ -450,6 +450,9 @@ export function NodeSettingsModal({
                     try {
                       await api.setNodeVSR(node.node_id, next);
                       setVsrEnabledLocal(next);
+                      if (next) {
+                        setUacPromptContext('vsr');
+                      }
                       onSaved({
                         ...node,
                         vsr_enabled: next,
@@ -571,10 +574,10 @@ export function NodeSettingsModal({
         onSelect={(chosen) => setCacheDraft(chosen)}
         onClose={() => setBrowsingCache(false)}
       />
-      {showServiceUACNote && (
+      {uacPromptContext !== null && (
         <div
           onClick={(e) => {
-            if (e.target === e.currentTarget) setShowServiceUACNote(false);
+            if (e.target === e.currentTarget) setUacPromptContext(null);
           }}
           className="fixed inset-0 z-[60] flex items-center justify-center bg-black/75 p-4"
           role="dialog"
@@ -587,16 +590,25 @@ export function NodeSettingsModal({
               <div className="space-y-2">
                 <h3 className="text-sm font-semibold text-white">Accept UAC Prompt on Host</h3>
                 <p className="text-xs leading-relaxed text-neutral-300">
-                  When you click <span className="font-semibold text-white">Save</span>, Windows will show a User Account Control (UAC) prompt on{' '}
-                  <span className="font-mono text-amber-200">{node.hostname || node.node_id}</span> to install and start the{' '}
-                  <span className="font-mono text-white">SquisharrNode</span> SYSTEM service. Please accept that UAC prompt on the machine so the service can be installed.
+                  {uacPromptContext === 'service' ? (
+                    <>
+                      When you click <span className="font-semibold text-white">Save</span>, Windows will show a User Account Control (UAC) prompt on{' '}
+                      <span className="font-mono text-amber-200">{node.hostname || node.node_id}</span> to install and start the{' '}
+                      <span className="font-mono text-white">SquisharrNode</span> SYSTEM service. Please accept that UAC prompt on the machine so the service can be installed.
+                    </>
+                  ) : (
+                    <>
+                      Installing VSR on{' '}
+                      <span className="font-mono text-amber-200">{node.hostname || node.node_id}</span> may trigger a User Account Control (UAC) prompt on that machine. Please check the host and accept the UAC prompt if one appears so the VSR installation can finish.
+                    </>
+                  )}
                 </p>
               </div>
             </div>
             <div className="mt-4 flex justify-end">
               <button
                 type="button"
-                onClick={() => setShowServiceUACNote(false)}
+                onClick={() => setUacPromptContext(null)}
                 className="rounded-lg bg-amber-500 px-3.5 py-1.5 text-xs font-semibold text-black hover:bg-amber-400"
               >
                 Got it
