@@ -39,11 +39,22 @@ export function NodeSettingsModal({
   const [updatePendingLocal, setUpdatePendingLocal] = useState(false);
   const [vsrEnabledLocal, setVsrEnabledLocal] = useState(false);
   const [togglingVSR, setTogglingVSR] = useState(false);
+  const [liveVSR, setLiveVSR] = useState<{
+    status?: string;
+    error?: string;
+    stage?: string;
+    progress?: number;
+  } | null>(null);
   const [uacPromptContext, setUacPromptContext] = useState<'service' | 'vsr' | null>(null);
+
+  const curVSRStatus = liveVSR?.status ?? node?.vsr_status;
+  const curVSRError = liveVSR?.error ?? node?.vsr_error;
+  const curVSRStage = liveVSR?.stage ?? node?.vsr_stage;
+  const curVSRProgress = liveVSR?.progress ?? node?.vsr_progress;
 
   useEffect(() => {
     if (!node) return;
-    if (node.vsr_status !== 'installing' && node.vsr_status !== 'uninstalling') return;
+    if (curVSRStatus !== 'installing' && curVSRStatus !== 'uninstalling') return;
     let cancelled = false;
     const poll = async () => {
       try {
@@ -51,21 +62,30 @@ export function NodeSettingsModal({
         if (cancelled) return;
         const fresh = list.find((n) => n.node_id === node.node_id);
         if (fresh) {
+          setLiveVSR({
+            status: fresh.vsr_status,
+            error: fresh.vsr_error,
+            stage: fresh.vsr_stage,
+            progress: fresh.vsr_progress,
+          });
+          setVsrEnabledLocal(Boolean(fresh.vsr_enabled));
           onSaved(fresh);
         }
       } catch {
         // ignore transient poll errors
       }
     };
-    const timer = window.setInterval(poll, 1500);
+    void poll();
+    const timer = window.setInterval(poll, 1200);
     return () => {
       cancelled = true;
       window.clearInterval(timer);
     };
-  }, [node?.node_id, node?.vsr_status]);
+  }, [node?.node_id, curVSRStatus]);
 
   useEffect(() => {
     if (!node) return;
+    setLiveVSR(null);
     setNameDraft(node.hostname || node.node_id);
     setCacheDraft(node.cache_dir || '');
     setCacheInputDraft(Boolean(node.cache_input));
@@ -429,22 +449,22 @@ export function NodeSettingsModal({
                     <span className="font-medium text-neutral-200">Subtitle Removal (VSR)</span>
                     <span
                       className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${
-                        node.vsr_status === 'installed'
+                        curVSRStatus === 'installed'
                           ? 'bg-emerald-500/15 text-emerald-300'
-                          : node.vsr_status === 'installing' || node.vsr_status === 'uninstalling'
+                          : curVSRStatus === 'installing' || curVSRStatus === 'uninstalling'
                           ? 'bg-sky-500/15 text-sky-300'
-                          : node.vsr_status === 'error'
+                          : curVSRStatus === 'error'
                           ? 'bg-rose-500/15 text-rose-300'
                           : 'bg-neutral-800 text-neutral-400'
                       }`}
                     >
-                      {node.vsr_status === 'installed'
+                      {curVSRStatus === 'installed'
                         ? 'Installed'
-                        : node.vsr_status === 'installing'
+                        : curVSRStatus === 'installing'
                         ? 'Installing...'
-                        : node.vsr_status === 'uninstalling'
+                        : curVSRStatus === 'uninstalling'
                         ? 'Uninstalling...'
-                        : node.vsr_status === 'error'
+                        : curVSRStatus === 'error'
                         ? 'Error'
                         : vsrEnabledLocal
                         ? 'Pending...'
@@ -454,23 +474,23 @@ export function NodeSettingsModal({
                   <div className="text-[11px] text-neutral-500">
                     Install Python + PyTorch + PaddleOCR + RAFT + LaMa so this node can run burned-in subtitle removal jobs
                   </div>
-                  {node.vsr_status === 'installing' && (
+                  {curVSRStatus === 'installing' && (
                     <div className="mt-2 space-y-1">
                       <div className="flex items-center justify-between gap-2 text-[11px] text-sky-300">
-                        <span className="truncate">{node.vsr_stage || 'Installing VSR runtime...'}</span>
-                        <span className="shrink-0 tabular-nums">{Math.round(node.vsr_progress ?? 0)}%</span>
+                        <span className="truncate">{curVSRStage || 'Installing VSR runtime...'}</span>
+                        <span className="shrink-0 tabular-nums">{Math.round(curVSRProgress ?? 0)}%</span>
                       </div>
                       <div className="h-1.5 w-full overflow-hidden rounded-full bg-neutral-800">
                         <div
                           className="h-full rounded-full bg-sky-500 transition-all duration-300"
-                          style={{ width: `${Math.min(100, Math.max(4, node.vsr_progress ?? 0))}%` }}
+                          style={{ width: `${Math.min(100, Math.max(4, curVSRProgress ?? 0))}%` }}
                         />
                       </div>
                     </div>
                   )}
-                  {node.vsr_status === 'error' && node.vsr_error && (
-                    <div className="mt-1 truncate text-[11px] text-rose-400" title={node.vsr_error}>
-                      {node.vsr_error}
+                  {curVSRStatus === 'error' && curVSRError && (
+                    <div className="mt-1 truncate text-[11px] text-rose-400" title={curVSRError}>
+                      {curVSRError}
                     </div>
                   )}
                 </div>
@@ -479,16 +499,21 @@ export function NodeSettingsModal({
                   disabled={
                     togglingVSR ||
                     (!node.is_local && !node.online) ||
-                    node.vsr_status === 'installing' ||
-                    node.vsr_status === 'uninstalling'
+                    curVSRStatus === 'installing' ||
+                    curVSRStatus === 'uninstalling'
                   }
                   onClick={async () => {
-                    const next = !(node.vsr_status === 'installed' || vsrEnabledLocal);
+                    const next = !(curVSRStatus === 'installed' || vsrEnabledLocal);
                     setTogglingVSR(true);
                     setSettingsErr('');
                     try {
                       await api.setNodeVSR(node.node_id, next);
                       setVsrEnabledLocal(next);
+                      setLiveVSR({
+                        status: next ? 'installing' : 'uninstalling',
+                        stage: next ? 'Starting VSR install...' : 'Uninstalling VSR...',
+                        progress: 0,
+                      });
                       if (next && !node.is_local) {
                         setUacPromptContext('vsr');
                       }
@@ -504,16 +529,16 @@ export function NodeSettingsModal({
                     }
                   }}
                   className={`shrink-0 rounded-lg border px-2.5 py-1.5 text-[11px] font-medium transition-colors disabled:opacity-50 ${
-                    node.vsr_status === 'installed' || vsrEnabledLocal
+                    curVSRStatus === 'installed' || vsrEnabledLocal
                       ? 'border-rose-500/40 bg-rose-500/10 text-rose-300 hover:bg-rose-500/20'
                       : 'border-violet-500/40 bg-violet-500/15 text-violet-200 hover:bg-violet-500/25'
                   }`}
                 >
-                  {node.vsr_status === 'installing'
+                  {curVSRStatus === 'installing'
                     ? 'Installing...'
-                    : node.vsr_status === 'uninstalling'
+                    : curVSRStatus === 'uninstalling'
                     ? 'Uninstalling...'
-                    : node.vsr_status === 'installed' || vsrEnabledLocal
+                    : curVSRStatus === 'installed' || vsrEnabledLocal
                     ? 'Uninstall VSR'
                     : 'Install VSR'}
                 </button>
