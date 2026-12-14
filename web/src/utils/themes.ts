@@ -61,15 +61,15 @@ export const THEMES: ThemeDef[] = [
     id: 'paper',
     name: 'Warm Paper',
     mode: 'light',
-    description: 'Warm off-white canvas with ink-dark typography',
-    swatches: { bg: '#f3f0e8', card: '#ffffff', border: '#d6cfc0', text: '#1c1917', accent: '#0284c7' },
+    description: 'Warm stone canvas with white cards and ink-dark typography',
+    swatches: { bg: '#e7e1d4', card: '#ffffff', border: '#bfb6a3', text: '#171412', accent: '#0369a1' },
   },
   {
     id: 'daylight',
     name: 'Daylight',
     mode: 'light',
-    description: 'Neutral cool-white surfaces for bright rooms',
-    swatches: { bg: '#f1f5f9', card: '#ffffff', border: '#cbd5e1', text: '#0f172a', accent: '#0284c7' },
+    description: 'Cool slate-200 canvas with white cards and crisp borders',
+    swatches: { bg: '#e2e8f0', card: '#ffffff', border: '#b4c2d4', text: '#0f172a', accent: '#0369a1' },
   },
 ];
 
