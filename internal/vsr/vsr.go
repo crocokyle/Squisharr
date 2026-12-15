@@ -652,7 +652,7 @@ def scan_subtitle_boxes(video_path: str, sub_areas):
         fps = float(cap.get(cv2.CAP_PROP_FPS) or 24.0)
         w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH) or 0)
         h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT) or 0)
-        stride = max(2, min(8, int(round(fps / 4.0))))
+        stride = max(4, min(12, int(round(fps / 2.5))))
         sampled_boxes = {}
 
         idx = 0
@@ -671,9 +671,9 @@ def scan_subtitle_boxes(video_path: str, sub_areas):
                     ch, cw = crop.shape[:2]
                     scale = 1.0
                     ocr_in = crop
-                    if cw > 720:
-                        scale = 720.0 / float(cw)
-                        ocr_in = cv2.resize(crop, (720, max(16, int(round(ch * scale)))), interpolation=cv2.INTER_AREA)
+                    if cw > 512:
+                        scale = 512.0 / float(cw)
+                        ocr_in = cv2.resize(crop, (512, max(16, int(round(ch * scale)))), interpolation=cv2.INTER_AREA)
                     inv = 1.0 / scale
                     for poly in _ocr_polys(mode, det, ocr_in):
                         xs = [int(round(pt[0] * inv)) + x0 for pt in poly]
@@ -829,22 +829,21 @@ def _inpaint_chunk(frames_bgr, boxes_chunk, h, w, raft, lama, device):
             t_m = torch.zeros((1, 1, ch, cw), dtype=torch.float32)
         crop_masks.append(t_m)
 
+    cur_imgs = list(crop_imgs)
+    rem_masks = list(crop_masks)
+
     with torch.no_grad():
-        for i in range(t_len):
-            if masks_full[i] is None:
-                continue
-
-            cur_img = crop_imgs[i].to(device)
-            rem_mask = crop_masks[i].to(device)
-
-            # Stage A: RAFT optical-flow pixel propagation from neighboring frames that actually uncover masked pixels.
-            if device.type == "cuda" or t_len >= 3:
+        # Stage A: RAFT optical-flow pixel propagation from neighboring frames that actually uncover masked pixels.
+        if device.type == "cuda" or t_len >= 3:
+            r_scale = 0.5 if max(ch, cw) > 384 else 1.0
+            rh = max(128, ((int(round(ch * r_scale)) + 7) // 8) * 8)
+            rw = max(128, ((int(round(cw * r_scale)) + 7) // 8) * 8)
+            for i in range(t_len):
+                if masks_full[i] is None or rem_masks[i].sum() < 1.0:
+                    continue
+                cur_img = cur_imgs[i].to(device)
+                rem_mask = rem_masks[i].to(device)
                 try:
-                    # Downscale RAFT inputs if crop is large so the 4D correlation volume stays tiny in VRAM,
-                    # while keeping both dimensions >= 128 (required by RAFT's 8x downsample + 16x16 corr pyramid).
-                    r_scale = 0.5 if max(ch, cw) > 384 else 1.0
-                    rh = max(128, ((int(round(ch * r_scale)) + 7) // 8) * 8)
-                    rw = max(128, ((int(round(cw * r_scale)) + 7) // 8) * 8)
                     cur_raft = cur_img * 2.0 - 1.0
                     if rh != ch or rw != cw:
                         cur_raft = F.interpolate(cur_raft, size=(rh, rw), mode="bilinear", align_corners=False)
@@ -862,13 +861,14 @@ def _inpaint_chunk(frames_bgr, boxes_chunk, h, w, raft, lama, device):
                         ref_raft = ref_img * 2.0 - 1.0
                         if rh != ch or rw != cw:
                             ref_raft = F.interpolate(ref_raft, size=(rh, rw), mode="bilinear", align_corners=False)
+                        pair_a = torch.cat([cur_raft, ref_raft], dim=0)
+                        pair_b = torch.cat([ref_raft, cur_raft], dim=0)
                         if device.type == "cuda":
                             with torch.amp.autocast("cuda", dtype=torch.float16):
-                                flow_f = raft(cur_raft, ref_raft)[-1].float()
-                                flow_b = raft(ref_raft, cur_raft)[-1].float()
+                                flows = raft(pair_a, pair_b)[-1].float()
                         else:
-                            flow_f = raft(cur_raft, ref_raft)[-1]
-                            flow_b = raft(ref_raft, cur_raft)[-1]
+                            flows = raft(pair_a, pair_b)[-1]
+                        flow_f, flow_b = flows[0:1], flows[1:2]
                         if rh != ch or rw != cw:
                             flow_f = F.interpolate(flow_f, size=(ch, cw), mode="bilinear", align_corners=False)
                             flow_f[:, 0] *= float(cw) / float(rw)
@@ -884,17 +884,42 @@ def _inpaint_chunk(frames_bgr, boxes_chunk, h, w, raft, lama, device):
                         if accept.any():
                             cur_img = torch.where(accept.expand_as(cur_img), warped_ref, cur_img)
                             rem_mask = torch.where(accept, torch.zeros_like(rem_mask), rem_mask)
+                    cur_imgs[i] = cur_img.cpu()
+                    rem_masks[i] = rem_mask.cpu()
                 except torch.OutOfMemoryError:
                     if device.type == "cuda":
                         torch.cuda.empty_cache()
 
-            # Stage B: LaMa high-res inpainting for any pixels still occluded.
-            if rem_mask.sum() >= 1.0:
-                lama_out = lama(cur_img, rem_mask)
-                cur_img = torch.where((rem_mask > 0.5).expand_as(cur_img), lama_out, cur_img)
+        # Stage B: Batched LaMa high-res inpainting for any remaining occluded pixels.
+        lama_indices = [i for i in range(t_len) if masks_full[i] is not None and rem_masks[i].sum() >= 1.0]
+        if lama_indices:
+            batch_size = 1
+            if device.type == "cuda":
+                batch_size = 8 if (ch * cw) <= (512 * 1024) else 4
+            pos = 0
+            while pos < len(lama_indices):
+                batch_ids = lama_indices[pos:pos + batch_size]
+                try:
+                    b_img = torch.cat([cur_imgs[k] for k in batch_ids], dim=0).to(device)
+                    b_mask = torch.cat([rem_masks[k] for k in batch_ids], dim=0).to(device)
+                    b_out = lama(b_img, b_mask)
+                    b_filled = torch.where((b_mask > 0.5).expand_as(b_img), b_out, b_img).cpu()
+                    for bi, k in enumerate(batch_ids):
+                        cur_imgs[k] = b_filled[bi:bi + 1]
+                    pos += len(batch_ids)
+                except torch.OutOfMemoryError:
+                    if device.type == "cuda":
+                        torch.cuda.empty_cache()
+                    if batch_size > 1:
+                        batch_size = 1
+                    else:
+                        raise
 
-            # Soft-feathered composite back into the original full frame.
-            filled_rgb = (cur_img[0].permute(1, 2, 0).clamp(0.0, 1.0).cpu().numpy() * 255.0).astype(np.uint8)
+        # Soft-feathered composite back into the original full frames.
+        for i in range(t_len):
+            if masks_full[i] is None:
+                continue
+            filled_rgb = (cur_imgs[i][0].permute(1, 2, 0).clamp(0.0, 1.0).numpy() * 255.0).astype(np.uint8)
             filled_bgr = cv2.cvtColor(filled_rgb, cv2.COLOR_RGB2BGR)
             alpha_crop = (masks_full[i][cy0:cy1, cx0:cx1] > 0).astype(np.float32)
             alpha_crop = cv2.GaussianBlur(alpha_crop, (5, 5), 0)[..., None]
