@@ -476,6 +476,7 @@ func (m *Manager) RunJob(
 		"FLAGS_use_mkldnn=0",
 		"OMP_NUM_THREADS=4",
 		"MKL_NUM_THREADS=4",
+		"PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True",
 		"PYTHONUNBUFFERED=1",
 		"PYTHONIOENCODING=utf-8",
 		"PYTHONUTF8=1",
@@ -813,19 +814,19 @@ def _inpaint_chunk(frames_bgr, boxes_chunk, h, w, raft, lama, device):
     if ch < 16 or cw < 16:
         return frames_bgr
 
-    # Prepare RGB [0, 1] tensors for the crop.
+    # Keep crop tensors on CPU and move only active frames to GPU to minimize VRAM usage.
     t_len = len(frames_bgr)
     crop_imgs = []
     crop_masks = []
     for i in range(t_len):
         rgb = cv2.cvtColor(frames_bgr[i][cy0:cy1, cx0:cx1], cv2.COLOR_BGR2RGB)
-        t_img = torch.from_numpy(rgb).permute(2, 0, 1).float().div_(255.0).unsqueeze(0).to(device)
+        t_img = torch.from_numpy(rgb).permute(2, 0, 1).float().div_(255.0).unsqueeze(0)
         crop_imgs.append(t_img)
         if masks_full[i] is not None:
             mc = (masks_full[i][cy0:cy1, cx0:cx1] > 0).astype(np.float32)
-            t_m = torch.from_numpy(mc).unsqueeze(0).unsqueeze(0).to(device)
+            t_m = torch.from_numpy(mc).unsqueeze(0).unsqueeze(0)
         else:
-            t_m = torch.zeros((1, 1, ch, cw), dtype=torch.float32, device=device)
+            t_m = torch.zeros((1, 1, ch, cw), dtype=torch.float32)
         crop_masks.append(t_m)
 
     with torch.no_grad():
@@ -833,34 +834,58 @@ def _inpaint_chunk(frames_bgr, boxes_chunk, h, w, raft, lama, device):
             if masks_full[i] is None:
                 continue
 
-            cur_img = crop_imgs[i].clone()
-            rem_mask = crop_masks[i].clone()
+            cur_img = crop_imgs[i].to(device)
+            rem_mask = crop_masks[i].to(device)
 
             # Stage A: RAFT optical-flow pixel propagation from neighboring frames that actually uncover masked pixels.
             if device.type == "cuda" or t_len >= 3:
-                cur_raft = cur_img * 2.0 - 1.0
-                for delta in (-1, 1, -3, 3, -6, 6):
-                    if rem_mask.sum() < 1.0:
-                        break
-                    j = i + delta
-                    if j < 0 or j >= t_len:
-                        continue
-                    ref_valid = 1.0 - crop_masks[j]
-                    # Skip neighbors whose mask covers the same pixels (no new info to propagate).
-                    if ((rem_mask > 0.5) & (ref_valid > 0.5)).sum() < 16:
-                        continue
-                    ref_img = crop_imgs[j]
-                    ref_raft = ref_img * 2.0 - 1.0
-                    flow_f = raft(cur_raft, ref_raft)[-1]
-                    flow_b = raft(ref_raft, cur_raft)[-1]
-                    warped_flow_b = _warp_with_flow(flow_b, flow_f)
-                    fb_err = torch.linalg.norm(flow_f + warped_flow_b, dim=1, keepdim=True)
-                    warped_ref = _warp_with_flow(ref_img, flow_f)
-                    warped_valid = _warp_with_flow(ref_valid, flow_f)
-                    accept = (rem_mask > 0.5) & (warped_valid > 0.95) & (fb_err < 2.0)
-                    if accept.any():
-                        cur_img = torch.where(accept.expand_as(cur_img), warped_ref, cur_img)
-                        rem_mask = torch.where(accept, torch.zeros_like(rem_mask), rem_mask)
+                try:
+                    # Downscale RAFT inputs if crop is large so the 4D correlation volume stays tiny in VRAM.
+                    r_scale = 0.5 if max(ch, cw) > 384 else 1.0
+                    rh = max(16, ((int(round(ch * r_scale)) + 7) // 8) * 8)
+                    rw = max(16, ((int(round(cw * r_scale)) + 7) // 8) * 8)
+                    cur_raft = cur_img * 2.0 - 1.0
+                    if rh != ch or rw != cw:
+                        cur_raft = F.interpolate(cur_raft, size=(rh, rw), mode="bilinear", align_corners=False)
+
+                    for delta in (-1, 1, -3, 3, -6, 6):
+                        if rem_mask.sum() < 1.0:
+                            break
+                        j = i + delta
+                        if j < 0 or j >= t_len:
+                            continue
+                        ref_valid = 1.0 - crop_masks[j].to(device)
+                        if ((rem_mask > 0.5) & (ref_valid > 0.5)).sum() < 16:
+                            continue
+                        ref_img = crop_imgs[j].to(device)
+                        ref_raft = ref_img * 2.0 - 1.0
+                        if rh != ch or rw != cw:
+                            ref_raft = F.interpolate(ref_raft, size=(rh, rw), mode="bilinear", align_corners=False)
+                        if device.type == "cuda":
+                            with torch.amp.autocast("cuda", dtype=torch.float16):
+                                flow_f = raft(cur_raft, ref_raft)[-1].float()
+                                flow_b = raft(ref_raft, cur_raft)[-1].float()
+                        else:
+                            flow_f = raft(cur_raft, ref_raft)[-1]
+                            flow_b = raft(ref_raft, cur_raft)[-1]
+                        if rh != ch or rw != cw:
+                            flow_f = F.interpolate(flow_f, size=(ch, cw), mode="bilinear", align_corners=False)
+                            flow_f[:, 0] *= float(cw) / float(rw)
+                            flow_f[:, 1] *= float(ch) / float(rh)
+                            flow_b = F.interpolate(flow_b, size=(ch, cw), mode="bilinear", align_corners=False)
+                            flow_b[:, 0] *= float(cw) / float(rw)
+                            flow_b[:, 1] *= float(ch) / float(rh)
+                        warped_flow_b = _warp_with_flow(flow_b, flow_f)
+                        fb_err = torch.linalg.norm(flow_f + warped_flow_b, dim=1, keepdim=True)
+                        warped_ref = _warp_with_flow(ref_img, flow_f)
+                        warped_valid = _warp_with_flow(ref_valid, flow_f)
+                        accept = (rem_mask > 0.5) & (warped_valid > 0.95) & (fb_err < 2.0)
+                        if accept.any():
+                            cur_img = torch.where(accept.expand_as(cur_img), warped_ref, cur_img)
+                            rem_mask = torch.where(accept, torch.zeros_like(rem_mask), rem_mask)
+                except torch.OutOfMemoryError:
+                    if device.type == "cuda":
+                        torch.cuda.empty_cache()
 
             # Stage B: LaMa high-res inpainting for any pixels still occluded.
             if rem_mask.sum() >= 1.0:
