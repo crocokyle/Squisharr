@@ -169,6 +169,22 @@ html[data-theme="lofi"] input,
 html[data-theme="lofi"] select {
   border-radius: 0px !important;
 }
+/* Standardized drop shadows across all dashboard cards */
+.sq-dash-card > .rounded-xl,
+.sq-dash-card > .grid > .rounded-xl {
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45);
+}
+html[data-theme="paper"] .sq-dash-card > .rounded-xl,
+html[data-theme="paper"] .sq-dash-card > .grid > .rounded-xl,
+html[data-theme="daylight"] .sq-dash-card > .rounded-xl,
+html[data-theme="daylight"] .sq-dash-card > .grid > .rounded-xl {
+  box-shadow: 0 3px 12px rgba(15, 23, 42, 0.08), 0 1px 3px rgba(15, 23, 42, 0.06) !important;
+}
+html[data-theme="lofi"] .sq-dash-card > .rounded-xl,
+html[data-theme="lofi"] .sq-dash-card > .grid > .rounded-xl {
+  box-shadow: 5px 5px 0px #060310 !important;
+}
+
 html[data-theme="lofi"] .text-sky-300,
 html[data-theme="lofi"] .text-sky-400 {
   color: #ff9e5e !important;
