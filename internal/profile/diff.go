@@ -1,6 +1,7 @@
 package profile
 
 import (
+	"encoding/json"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -25,6 +26,23 @@ func IsSubtitleRemovalTaskJSON(raw string) bool {
 	return strings.Contains(raw, string(TaskSubtitleRemoval))
 }
 
+// ExtractSubtitleRegion returns the optional normalized "x,y,w,h" ROI from a subtitle-removal TaskDiffJSON.
+func ExtractSubtitleRegion(raw string) string {
+	if !IsSubtitleRemovalTaskJSON(raw) {
+		return ""
+	}
+	var tasks []Task
+	if err := json.Unmarshal([]byte(raw), &tasks); err != nil {
+		return ""
+	}
+	for _, t := range tasks {
+		if t.Type == TaskSubtitleRemoval && strings.TrimSpace(t.SubtitleRegion) != "" {
+			return strings.TrimSpace(t.SubtitleRegion)
+		}
+	}
+	return ""
+}
+
 // Task represents a single declarative diff item required to reach the TargetProfile.
 type Task struct {
 	Type             TaskType `json:"type"`
@@ -40,6 +58,7 @@ type Task struct {
 	LanguageFiltered bool     `json:"language_filtered,omitempty"`
 	TargetFormat     string   `json:"target_format,omitempty"`
 	StripAll         bool     `json:"strip_all,omitempty"`
+	SubtitleRegion   string   `json:"subtitle_region,omitempty"`
 }
 
 // DiffResult holds the evaluation outcome of a file against a TargetProfile.

@@ -128,9 +128,10 @@ type ClaimJobResponse struct {
 	OutputExt      string   `json:"output_ext,omitempty"`
 	FFmpegArgs     []string `json:"ffmpeg_args,omitempty"`
 	FFmpegCommand  string   `json:"ffmpeg_command,omitempty"`
-	StreamPath       string   `json:"stream_path,omitempty"`
-	HTTPPort         int      `json:"http_port,omitempty"`
-	HasVideoTranscode bool    `json:"has_video_transcode,omitempty"`
+	StreamPath        string   `json:"stream_path,omitempty"`
+	HTTPPort          int      `json:"http_port,omitempty"`
+	HasVideoTranscode bool     `json:"has_video_transcode,omitempty"`
+	SubtitleRegion    string   `json:"subtitle_region,omitempty"`
 }
 
 // CompleteJobRequest is sent by a remote node after executing a claimed job.

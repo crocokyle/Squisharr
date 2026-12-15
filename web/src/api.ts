@@ -382,10 +382,10 @@ export const api = {
       error?: string;
       details?: { ok?: boolean; model?: string; detector?: string; device?: string; vsr_ready?: boolean };
     }>('/api/tools/vsr/health'),
-  enqueueVSR: (file_id: number) =>
+  enqueueVSR: (file_id: number, subtitle_region?: string) =>
     req<{ job_id: string; file_id: number; filename: string }>('/api/tools/vsr/enqueue', {
       method: 'POST',
-      body: JSON.stringify({ file_id }),
+      body: JSON.stringify(subtitle_region ? { file_id, subtitle_region } : { file_id }),
     }),
   getTriviaStatus: () => req<TriviaStatus>('/api/trivia/status'),
   getTriviaRound: (difficulty: 'easy' | 'medium' | 'hard' = 'medium') =>

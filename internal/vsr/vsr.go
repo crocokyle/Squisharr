@@ -460,7 +460,7 @@ func (m *Manager) downloadFile(ctx context.Context, dlURL, dstPath string, onPro
 
 func (m *Manager) RunJob(
 	ctx context.Context,
-	ffmpegPath, inputPath, outputPath string,
+	ffmpegPath, inputPath, outputPath, subtitleRegion string,
 	onLog func(string),
 	onProgress func(stage string, pct float64),
 ) (float64, error) {
@@ -472,6 +472,7 @@ func (m *Manager) RunJob(
 	cmd.Env = append(os.Environ(),
 		"LAMA_MODEL_PATH="+m.lamaModelPath(),
 		"TORCH_HOME="+m.torchCacheDir(),
+		"SQUISHARR_VSR_ROI="+strings.TrimSpace(subtitleRegion),
 		"PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK=True",
 		"FLAGS_use_mkldnn=0",
 		"OMP_NUM_THREADS=4",
@@ -569,7 +570,34 @@ def _ocr_polys(mode, det, img_bgr):
     return polys_found
 
 
-def detect_subtitles(video_path: str, sample_count: int = 20, min_hits: int = 2):
+def _parse_roi_norm(raw: str):
+    raw = (raw or "").strip()
+    if not raw:
+        return None
+    try:
+        parts = [float(p.strip()) for p in raw.split(",")]
+        if len(parts) != 4:
+            return None
+        rx, ry, rw, rh = parts
+        rx = max(0.0, min(1.0, rx))
+        ry = max(0.0, min(1.0, ry))
+        rw = max(0.01, min(1.0 - rx, rw))
+        rh = max(0.01, min(1.0 - ry, rh))
+        return (rx, ry, rw, rh)
+    except Exception:
+        return None
+
+
+def _roi_to_box(roi_norm, h, w):
+    rx, ry, rw, rh = roi_norm
+    x0 = max(0, min(w - 1, int(round(rx * w))))
+    y0 = max(0, min(h - 1, int(round(ry * h))))
+    x1 = max(x0 + 16, min(w, int(round((rx + rw) * w))))
+    y1 = max(y0 + 16, min(h, int(round((ry + rh) * h))))
+    return (y0, y1, x0, x1)
+
+
+def detect_subtitles(video_path: str, sample_count: int = 20, min_hits: int = 2, roi_norm=None):
     mode, det = _init_ocr()
     cap = cv2.VideoCapture(video_path)
     if not cap.isOpened():
@@ -601,12 +629,18 @@ def detect_subtitles(video_path: str, sample_count: int = 20, min_hits: int = 2)
             sampled += 1
             h, w = frame.shape[:2]
             frame_h, frame_w = h, w
-            polys_found = _ocr_polys(mode, det, frame)
+            ocr_frame = frame
+            if roi_norm is not None:
+                ry0, ry1, rx0, rx1 = _roi_to_box(roi_norm, h, w)
+                ocr_frame = frame[ry0:ry1, rx0:rx1]
+                if ocr_frame.size == 0:
+                    ocr_frame = frame
+            polys_found = _ocr_polys(mode, det, ocr_frame)
             if len(polys_found) > 0:
                 hits += 1
                 seen_zones = set()
                 for poly in polys_found:
-                    ys = [int(pt[1]) for pt in poly]
+                    ys = [int(pt[1]) + (ry0 if roi_norm is not None else 0) for pt in poly]
                     py_min, py_max = min(ys), max(ys)
                     cy = (py_min + py_max) / 2.0
                     zname = "bottom" if cy >= h * 0.60 else ("top" if cy <= h * 0.35 else "mid")
@@ -625,6 +659,9 @@ def detect_subtitles(video_path: str, sample_count: int = 20, min_hits: int = 2)
             print(f"[vsr-prog] {pct:.2f}", flush=True)
             print(f"[vsr] Detecting subtitles: sampled {sampled}/{sample_count} (hits={hits})", flush=True)
         mid_ts = hit_times[len(hit_times) // 2] if hit_times else 0.0
+        if roi_norm is not None and frame_h > 0 and frame_w > 0:
+            user_box = _roi_to_box(roi_norm, frame_h, frame_w)
+            return True, max(hits, 1), sampled, mid_ts, [user_box]
         sub_areas = []
         if frame_h > 0 and frame_w > 0:
             pad_y = max(64, int(frame_h * 0.10))
@@ -642,7 +679,7 @@ def detect_subtitles(video_path: str, sample_count: int = 20, min_hits: int = 2)
         cap.release()
 
 
-def scan_subtitle_boxes(video_path: str, sub_areas):
+def scan_subtitle_boxes(video_path: str, sub_areas, has_user_roi: bool = False):
     mode, det = _init_ocr()
     cap = cv2.VideoCapture(video_path)
     if not cap.isOpened():
@@ -652,7 +689,7 @@ def scan_subtitle_boxes(video_path: str, sub_areas):
         fps = float(cap.get(cv2.CAP_PROP_FPS) or 24.0)
         w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH) or 0)
         h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT) or 0)
-        stride = max(2, min(5, int(round(fps / 6.0))))
+        stride = max(1, min(3, int(round(fps / 10.0)))) if has_user_roi else max(2, min(5, int(round(fps / 6.0))))
         sampled_boxes = {}
 
         idx = 0
@@ -671,7 +708,7 @@ def scan_subtitle_boxes(video_path: str, sub_areas):
                     ch, cw = crop.shape[:2]
                     scale = 1.0
                     ocr_in = crop
-                    max_dim = 960.0
+                    max_dim = 1280.0 if has_user_roi else 960.0
                     if max(ch, cw) > max_dim:
                         scale = max_dim / float(max(ch, cw))
                         ocr_in = cv2.resize(crop, (max(16, int(round(cw * scale))), max(16, int(round(ch * scale)))), interpolation=cv2.INTER_AREA)
@@ -1045,8 +1082,12 @@ def main():
         sys.exit(2)
     input_path, output_path, ffmpeg_bin = sys.argv[1], sys.argv[2], sys.argv[3]
 
+    roi_norm = _parse_roi_norm(os.environ.get("SQUISHARR_VSR_ROI", ""))
+    if roi_norm is not None:
+        print(f"[vsr] using user-drawn subtitle region: {roi_norm}", flush=True)
+
     print("[vsr-stage] Detecting subtitles (PaddleOCR)", flush=True)
-    detected, hits, sampled, hit_ts, sub_areas = detect_subtitles(input_path)
+    detected, hits, sampled, hit_ts, sub_areas = detect_subtitles(input_path, roi_norm=roi_norm)
     if not detected:
         print(f"[vsr] no burned-in subtitles detected ({hits}/{sampled} sampled frames)", flush=True)
         sys.exit(3)
@@ -1057,7 +1098,7 @@ def main():
 
     print("[vsr-stage] Scanning subtitle masks (PaddleOCR)", flush=True)
     print("[vsr-prog] 0.00", flush=True)
-    total_frames, fps, w, h, per_frame_boxes = scan_subtitle_boxes(input_path, sub_areas)
+    total_frames, fps, w, h, per_frame_boxes = scan_subtitle_boxes(input_path, sub_areas, has_user_roi=(roi_norm is not None))
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     print(f"[vsr-stage] Inpainting subtitles (RAFT + LaMa on {device.type})", flush=True)

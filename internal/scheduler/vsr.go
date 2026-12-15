@@ -400,6 +400,7 @@ func (s *Scheduler) runLocalSubtitleRemovalJob(
 		s.ffmpegPath,
 		mf.Path,
 		tempOut,
+		profile.ExtractSubtitleRegion(job.TaskDiffJSON),
 		appendLog,
 		func(stage string, pct float64) {
 			if stage != lastStage {

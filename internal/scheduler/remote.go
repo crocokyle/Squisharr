@@ -348,6 +348,7 @@ func (s *Scheduler) ClaimRemoteJob(ctx context.Context, req *nodegrpc.ClaimJobRe
 				InputSizeBytes: mf.SizeBytes,
 				DurationSec:    probe.DurationSeconds(),
 				OutputExt:      "mkv",
+				SubtitleRegion: profile.ExtractSubtitleRegion(j.TaskDiffJSON),
 			}, nil
 		}
 	}

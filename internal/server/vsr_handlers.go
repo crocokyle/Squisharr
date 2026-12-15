@@ -101,7 +101,8 @@ func (s *Server) handleVSRHealth(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleVSREnqueue(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		FileID int64 `json:"file_id"`
+		FileID         int64  `json:"file_id"`
+		SubtitleRegion string `json:"subtitle_region,omitempty"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.FileID <= 0 {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "valid file_id is required"})
@@ -132,8 +133,9 @@ func (s *Server) handleVSREnqueue(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	tasksBytes, _ := json.Marshal([]profile.Task{{
-		Type:         profile.TaskSubtitleRemoval,
-		TargetFormat: "sttn",
+		Type:           profile.TaskSubtitleRemoval,
+		TargetFormat:   "sttn",
+		SubtitleRegion: strings.TrimSpace(req.SubtitleRegion),
 	}})
 	job := &db.Job{
 		ID:                uuid.NewString(),

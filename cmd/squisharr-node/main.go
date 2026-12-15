@@ -735,7 +735,7 @@ func runRemoteJob(jobCtx, rootCtx context.Context, jobCancel context.CancelFunc,
 			}, &r)
 			pCancel()
 		}
-		hitTS, vsrErr := vsrMgr.RunJob(ctx, ffmpegPath, inputPath, tempOut,
+		hitTS, vsrErr := vsrMgr.RunJob(ctx, ffmpegPath, inputPath, tempOut, job.SubtitleRegion,
 			func(line string) {
 				logMu.Lock()
 				fmt.Fprintln(&logBuf, line)

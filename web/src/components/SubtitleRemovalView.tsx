@@ -1,6 +1,17 @@
-import { useEffect, useState } from 'react';
-import { CheckCircle2, Eraser, Loader2, RefreshCw, Search, AlertCircle, Zap } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { CheckCircle2, Crop, Eraser, Loader2, RefreshCw, Search, AlertCircle, X, Zap } from 'lucide-react';
 import { api, formatBytes } from '../api';
+
+interface NormRect {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+function formatNormRect(r: NormRect): string {
+  return `${r.x.toFixed(4)},${r.y.toFixed(4)},${r.w.toFixed(4)},${r.h.toFixed(4)}`;
+}
 
 interface LibraryFileItem {
   id: number;
@@ -30,6 +41,15 @@ export function SubtitleRemovalView() {
   const [files, setFiles] = useState<LibraryFileItem[]>([]);
   const [loadingFiles, setLoadingFiles] = useState(false);
   const [selectedFileIds, setSelectedFileIds] = useState<Set<number>>(() => new Set());
+  const [regionsByFile, setRegionsByFile] = useState<Record<number, NormRect>>({});
+  const [regionTarget, setRegionTarget] = useState<LibraryFileItem | null>(null);
+  const [draftRect, setDraftRect] = useState<NormRect | null>(null);
+  const [dragStart, setDragStart] = useState<{ x: number; y: number } | null>(null);
+  const [applyToSelected, setApplyToSelected] = useState(false);
+  const [streamMode, setStreamMode] = useState<'native' | 'remux' | 'transcode'>('native');
+  const [compatLoading, setCompatLoading] = useState(false);
+  const [videoErr, setVideoErr] = useState('');
+  const videoBoxRef = useRef<HTMLDivElement | null>(null);
   const [showHeavyConfirm, setShowHeavyConfirm] = useState(false);
   const [queuing, setQueuing] = useState(false);
   const [message, setMessage] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
@@ -118,7 +138,8 @@ export function SubtitleRemovalView() {
     const errors: string[] = [];
     for (const id of ids) {
       try {
-        lastRes = await api.enqueueVSR(id);
+        const reg = regionsByFile[id];
+        lastRes = await api.enqueueVSR(id, reg ? formatNormRect(reg) : undefined);
         okCount++;
       } catch (err) {
         errors.push(err instanceof Error ? err.message : 'Failed to queue');
@@ -305,36 +326,248 @@ export function SubtitleRemovalView() {
           ) : (
             files.map((f) => {
               const selected = selectedFileIds.has(f.id);
+              const hasRegion = Boolean(regionsByFile[f.id]);
               return (
-                <button
+                <div
                   key={f.id}
-                  type="button"
-                  onClick={() => toggleFile(f.id)}
-                  className={`flex w-full items-center justify-between gap-3 px-3 py-2 text-left text-xs transition-colors ${
+                  className={`flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-xs transition-colors ${
                     selected ? 'bg-purple-500/15 text-white' : 'text-neutral-300 hover:bg-neutral-900/70'
                   }`}
                 >
-                  <input
-                    type="checkbox"
-                    checked={selected}
-                    readOnly
-                    tabIndex={-1}
-                    className="h-3.5 w-3.5 shrink-0 accent-purple-500 pointer-events-none"
-                  />
-                  <div className="min-w-0 flex-1">
-                    <div className="truncate font-medium">{f.filename}</div>
-                    <div className="truncate font-mono text-[10px] text-neutral-500">{f.path}</div>
-                  </div>
+                  <button
+                    type="button"
+                    onClick={() => toggleFile(f.id)}
+                    className="flex min-w-0 flex-1 items-center gap-3 text-left"
+                  >
+                    <input
+                      type="checkbox"
+                      checked={selected}
+                      readOnly
+                      tabIndex={-1}
+                      className="h-3.5 w-3.5 shrink-0 accent-purple-500 pointer-events-none"
+                    />
+                    <div className="min-w-0 flex-1">
+                      <div className="truncate font-medium">{f.filename}</div>
+                      <div className="truncate font-mono text-[10px] text-neutral-500">{f.path}</div>
+                    </div>
+                  </button>
                   <div className="flex shrink-0 items-center gap-2 text-[11px] text-neutral-400">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setRegionTarget(f);
+                        setDraftRect(regionsByFile[f.id] || null);
+                        setDragStart(null);
+                        setApplyToSelected(false);
+                        setStreamMode('native');
+                        setCompatLoading(false);
+                        setVideoErr('');
+                      }}
+                      className={`inline-flex items-center gap-1 rounded border px-2 py-0.5 text-[11px] font-medium transition-colors ${
+                        hasRegion
+                          ? 'border-purple-500/40 bg-purple-500/15 text-purple-200 hover:bg-purple-500/25'
+                          : 'border-neutral-800 bg-neutral-900 text-neutral-300 hover:bg-neutral-800'
+                      }`}
+                      title="Draw subtitle region box on video frame"
+                    >
+                      <Crop className="h-3 w-3" />
+                      {hasRegion ? 'Region Set' : 'Draw Region'}
+                    </button>
                     <span className="rounded bg-neutral-900 px-1.5 py-0.5">{f.library_name || `Lib ${f.library_id}`}</span>
                     <span className="font-mono">{formatBytes(f.size_bytes)}</span>
                   </div>
-                </button>
+                </div>
               );
             })
           )}
         </div>
       </div>
+
+      {regionTarget && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 p-4 backdrop-blur-sm"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Draw Subtitle Region"
+          onClick={() => setRegionTarget(null)}
+        >
+          <div
+            className="w-full max-w-4xl rounded-xl border border-neutral-800 bg-neutral-950 p-4 shadow-2xl space-y-3"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div className="min-w-0">
+                <h3 className="flex items-center gap-2 truncate text-sm font-semibold text-white">
+                  <Crop className="h-4 w-4 text-purple-400" />
+                  Draw Subtitle Region — {regionTarget.filename}
+                </h3>
+                <p className="mt-0.5 text-xs text-neutral-400">
+                  Scrub to a frame with subtitles, then click and drag a box over the area where subtitles appear.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setRegionTarget(null)}
+                aria-label="Close Region Drawer"
+                className="rounded-lg p-1.5 text-neutral-400 hover:bg-neutral-900 hover:text-white"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            {videoErr ? (
+              <div className="rounded-lg border border-rose-500/30 bg-rose-500/10 p-4 text-xs text-rose-300">
+                {videoErr}
+              </div>
+            ) : (
+              <div className="space-y-2">
+                {compatLoading && (
+                  <div className="rounded-lg border border-sky-500/30 bg-sky-500/10 px-3 py-2 text-xs text-sky-300">
+                    {streamMode === 'remux'
+                      ? 'Remuxing video to browser-compatible MP4 (no re-encode)...'
+                      : 'Transcoding to browser-compatible H.264 MP4...'}
+                  </div>
+                )}
+                <div className="flex justify-center rounded-lg bg-black/90 p-1">
+                  <div ref={videoBoxRef} className="relative inline-block max-w-full select-none">
+                    <video
+                      key={`${regionTarget.id}-${streamMode}`}
+                      src={
+                        streamMode === 'native'
+                          ? `/api/files/${regionTarget.id}/stream`
+                          : streamMode === 'remux'
+                            ? `/api/files/${regionTarget.id}/stream?compat=1&hevc=1`
+                            : `/api/files/${regionTarget.id}/stream?compat=1`
+                      }
+                      controls
+                      playsInline
+                      onCanPlay={() => setCompatLoading(false)}
+                      onError={() => {
+                        if (streamMode === 'native') {
+                          const v = document.createElement('video');
+                          const canHevc =
+                            v.canPlayType('video/mp4; codecs="hvc1.1.6.L93.B0"') !== '' ||
+                            v.canPlayType('video/mp4; codecs="hev1.1.6.L93.B0"') !== '';
+                          setStreamMode(canHevc ? 'remux' : 'transcode');
+                          setCompatLoading(true);
+                          return;
+                        }
+                        if (streamMode === 'remux') {
+                          setStreamMode('transcode');
+                          setCompatLoading(true);
+                          return;
+                        }
+                        setCompatLoading(false);
+                        setVideoErr(
+                          'Browser could not play this file natively (it may use an unsupported container or audio/video codec, or the file may no longer exist on disk).',
+                        );
+                      }}
+                      className="block max-h-[65vh] max-w-full rounded-lg bg-black"
+                    />
+                    <div
+                      className="absolute inset-x-0 top-0 bottom-11 cursor-crosshair"
+                      onPointerDown={(e) => {
+                        const el = videoBoxRef.current;
+                        if (!el) return;
+                        e.currentTarget.setPointerCapture(e.pointerId);
+                        const rect = el.getBoundingClientRect();
+                        const x = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+                        const y = Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height));
+                        setDragStart({ x, y });
+                        setDraftRect({ x, y, w: 0, h: 0 });
+                      }}
+                      onPointerMove={(e) => {
+                        if (!dragStart) return;
+                        const el = videoBoxRef.current;
+                        if (!el) return;
+                        const rect = el.getBoundingClientRect();
+                        const cx = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+                        const cy = Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height));
+                        setDraftRect({
+                          x: Math.min(dragStart.x, cx),
+                          y: Math.min(dragStart.y, cy),
+                          w: Math.abs(cx - dragStart.x),
+                          h: Math.abs(cy - dragStart.y),
+                        });
+                      }}
+                      onPointerUp={() => {
+                        setDragStart(null);
+                        setDraftRect((prev) => (prev && prev.w >= 0.02 && prev.h >= 0.02 ? prev : null));
+                      }}
+                    />
+                    {draftRect && draftRect.w > 0 && draftRect.h > 0 && (
+                      <div
+                        className="pointer-events-none absolute rounded border-2 border-dashed border-purple-400 bg-purple-500/20 shadow-[0_0_0_1px_rgba(0,0,0,0.6)]"
+                        style={{
+                          left: `${draftRect.x * 100}%`,
+                          top: `${draftRect.y * 100}%`,
+                          width: `${draftRect.w * 100}%`,
+                          height: `${draftRect.h * 100}%`,
+                        }}
+                      />
+                    )}
+                  </div>
+                </div>
+              </div>
+            )}
+
+            <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+              <div className="flex items-center gap-3 text-xs text-neutral-400">
+                {draftRect ? (
+                  <span className="font-mono text-purple-300">
+                    Box: {Math.round(draftRect.x * 100)}%, {Math.round(draftRect.y * 100)}% ({Math.round(draftRect.w * 100)}% × {Math.round(draftRect.h * 100)}%)
+                  </span>
+                ) : (
+                  <span>No custom region (auto-detect full frame)</span>
+                )}
+                {selectedFileIds.size > 1 && (
+                  <label className="inline-flex cursor-pointer items-center gap-1.5 text-neutral-300">
+                    <input
+                      type="checkbox"
+                      checked={applyToSelected}
+                      onChange={(e) => setApplyToSelected(e.target.checked)}
+                      className="h-3.5 w-3.5 accent-purple-500"
+                    />
+                    Apply to all {selectedFileIds.size} selected
+                  </label>
+                )}
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setDraftRect(null)}
+                  className="rounded-lg border border-neutral-800 bg-neutral-900 px-3 py-1.5 text-xs font-medium text-neutral-300 hover:bg-neutral-800"
+                >
+                  Clear Box
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const targetIds = applyToSelected && selectedFileIds.size > 0
+                      ? Array.from(selectedFileIds)
+                      : [regionTarget.id];
+                    setRegionsByFile((prev) => {
+                      const next = { ...prev };
+                      for (const id of targetIds) {
+                        if (draftRect) {
+                          next[id] = draftRect;
+                        } else {
+                          delete next[id];
+                        }
+                      }
+                      return next;
+                    });
+                    setRegionTarget(null);
+                  }}
+                  className="rounded-lg bg-purple-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-purple-500"
+                >
+                  Save Region
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
 
       {showHeavyConfirm && (
         <div
