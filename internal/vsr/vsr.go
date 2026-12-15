@@ -474,6 +474,8 @@ func (m *Manager) RunJob(
 		"TORCH_HOME="+m.torchCacheDir(),
 		"PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK=True",
 		"FLAGS_use_mkldnn=0",
+		"OMP_NUM_THREADS=4",
+		"MKL_NUM_THREADS=4",
 		"PYTHONUNBUFFERED=1",
 		"PYTHONIOENCODING=utf-8",
 		"PYTHONUTF8=1",
@@ -524,7 +526,8 @@ func (m *Manager) RunJob(
 	return hitTS, nil
 }
 
-const vsrRunnerPy = `import os
+const vsrRunnerPy = `import gc
+import os
 import subprocess
 import sys
 import threading
@@ -542,7 +545,10 @@ def _init_ocr():
     import paddleocr
 
     if hasattr(paddleocr, "TextDetection"):
-        return "v3", paddleocr.TextDetection(enable_mkldnn=False)
+        try:
+            return "v3", paddleocr.TextDetection(model_name="PP-OCRv5_mobile_det", enable_mkldnn=False)
+        except Exception:
+            return "v3", paddleocr.TextDetection(enable_mkldnn=False)
     return "v2", paddleocr.PaddleOCR(
         use_angle_cls=False, det=True, rec=False, show_log=False, use_gpu=False
     )
@@ -645,7 +651,7 @@ def scan_subtitle_boxes(video_path: str, sub_areas):
         fps = float(cap.get(cv2.CAP_PROP_FPS) or 24.0)
         w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH) or 0)
         h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT) or 0)
-        stride = max(1, min(4, int(round(fps / 8.0))))
+        stride = max(2, min(8, int(round(fps / 4.0))))
         sampled_boxes = {}
 
         idx = 0
@@ -661,9 +667,16 @@ def scan_subtitle_boxes(video_path: str, sub_areas):
                     crop = frame[y0:y1, x0:x1]
                     if crop.size == 0:
                         continue
-                    for poly in _ocr_polys(mode, det, crop):
-                        xs = [int(pt[0]) + x0 for pt in poly]
-                        ys = [int(pt[1]) + y0 for pt in poly]
+                    ch, cw = crop.shape[:2]
+                    scale = 1.0
+                    ocr_in = crop
+                    if cw > 720:
+                        scale = 720.0 / float(cw)
+                        ocr_in = cv2.resize(crop, (720, max(16, int(round(ch * scale)))), interpolation=cv2.INTER_AREA)
+                    inv = 1.0 / scale
+                    for poly in _ocr_polys(mode, det, ocr_in):
+                        xs = [int(round(pt[0] * inv)) + x0 for pt in poly]
+                        ys = [int(round(pt[1] * inv)) + y0 for pt in poly]
                         bx0, bx1 = max(0, min(xs)), min(w, max(xs))
                         by0, by1 = max(0, min(ys)), min(h, max(ys))
                         if (bx1 - bx0) >= 12 and (by1 - by0) >= 10:
@@ -712,6 +725,8 @@ def scan_subtitle_boxes(video_path: str, sub_areas):
         return actual_total, fps, w, h, per_frame_boxes
     finally:
         cap.release()
+        del det
+        gc.collect()
 
 
 def _warp_with_flow(img_src, flow_dst_to_src):
