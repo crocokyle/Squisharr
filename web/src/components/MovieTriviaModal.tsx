@@ -298,13 +298,7 @@ export function MovieTriviaModal({ open, onClose }: MovieTriviaModalProps) {
                       Frame Trivia Locked — Building Your Reel
                     </h3>
                     <p className="text-xs text-neutral-300">
-                      {triviaStatus.ready_count === 0
-                        ? 'Your projector is cold! Squish 10 unique movies or shows with screenshots to load the trivia reel.'
-                        : triviaStatus.ready_count <= 3
-                          ? `Warming up the bulb — ${triviaStatus.required_count - triviaStatus.ready_count} more squished titles with screenshots to unlock!`
-                          : triviaStatus.ready_count <= 6
-                            ? `Halfway through the trailers! ${triviaStatus.required_count - triviaStatus.ready_count} more to go.`
-                            : `Popcorn's almost ready — just ${triviaStatus.required_count - triviaStatus.ready_count} more!`}
+                      {`Run more jobs to unlock! ${triviaStatus.required_count - triviaStatus.ready_count} more to go.`}
                     </p>
                   </div>
 
@@ -355,7 +349,7 @@ export function MovieTriviaModal({ open, onClose }: MovieTriviaModalProps) {
                     className="inline-flex cursor-not-allowed items-center gap-2 rounded-xl border border-neutral-800 bg-neutral-900 px-6 py-2.5 text-sm font-semibold text-neutral-500"
                   >
                     <Lock className="h-4 w-4" />
-                    Unlock at {triviaStatus.required_count} Screenshots ({triviaStatus.ready_count}/{triviaStatus.required_count})
+                    Unlock at {triviaStatus.required_count} Completed Jobs ({triviaStatus.ready_count}/{triviaStatus.required_count})
                   </button>
                 </div>
               </div>
