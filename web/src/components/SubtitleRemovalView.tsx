@@ -29,7 +29,7 @@ export function SubtitleRemovalView() {
   const [query, setQuery] = useState('');
   const [files, setFiles] = useState<LibraryFileItem[]>([]);
   const [loadingFiles, setLoadingFiles] = useState(false);
-  const [selectedFileId, setSelectedFileId] = useState<number | null>(null);
+  const [selectedFileIds, setSelectedFileIds] = useState<Set<number>>(() => new Set());
   const [queuing, setQueuing] = useState(false);
   const [message, setMessage] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
 
@@ -81,20 +81,69 @@ export function SubtitleRemovalView() {
     }
   };
 
+  const toggleFile = (id: number) => {
+    setSelectedFileIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) {
+        next.delete(id);
+      } else {
+        next.add(id);
+      }
+      return next;
+    });
+  };
+
+  const allVisibleSelected = files.length > 0 && files.every((f) => selectedFileIds.has(f.id));
+
+  const handleToggleSelectAll = () => {
+    setSelectedFileIds((prev) => {
+      const next = new Set(prev);
+      if (allVisibleSelected) {
+        for (const f of files) next.delete(f.id);
+      } else {
+        for (const f of files) next.add(f.id);
+      }
+      return next;
+    });
+  };
+
   const handleEnqueue = async () => {
-    if (!selectedFileId) return;
+    const ids = Array.from(selectedFileIds);
+    if (ids.length === 0) return;
     setQueuing(true);
     setMessage(null);
-    try {
-      const res = await api.enqueueVSR(selectedFileId);
+    let okCount = 0;
+    let lastRes: { job_id: string; file_id: number; filename: string } | null = null;
+    const errors: string[] = [];
+    for (const id of ids) {
+      try {
+        lastRes = await api.enqueueVSR(id);
+        okCount++;
+      } catch (err) {
+        errors.push(err instanceof Error ? err.message : 'Failed to queue');
+      }
+    }
+    setQueuing(false);
+    if (okCount > 0 && errors.length === 0) {
+      setSelectedFileIds(new Set());
+      if (okCount === 1 && lastRes) {
+        setMessage({
+          kind: 'ok',
+          text: `Queued "${lastRes.filename}" for subtitle removal (Job ${lastRes.job_id.slice(0, 8)}).`,
+        });
+      } else {
+        setMessage({
+          kind: 'ok',
+          text: `Queued ${okCount} files for subtitle removal.`,
+        });
+      }
+    } else if (okCount > 0) {
       setMessage({
-        kind: 'ok',
-        text: `Queued "${res.filename}" for subtitle detection & STTN removal (Job ${res.job_id.slice(0, 8)}).`,
+        kind: 'err',
+        text: `Queued ${okCount} file(s); ${errors.length} failed (${errors[0]}).`,
       });
-    } catch (err) {
-      setMessage({ kind: 'err', text: err instanceof Error ? err.message : 'Failed to queue subtitle removal' });
-    } finally {
-      setQueuing(false);
+    } else {
+      setMessage({ kind: 'err', text: errors[0] || 'Failed to queue subtitle removal' });
     }
   };
 
@@ -108,8 +157,9 @@ export function SubtitleRemovalView() {
               Burned-In Subtitle Removal (VSR)
             </h2>
             <p className="mt-1 text-xs text-neutral-400">
-              Uses <span className="text-neutral-200">YaoFANGUK/video-subtitle-remover</span> (Apache 2.0) with{' '}
-              <span className="text-neutral-200">PaddleOCR</span> detection + <span className="text-neutral-200">STTN</span> (MIT) inpainting.
+              Uses <span className="text-neutral-200">PaddleOCR</span> (Apache 2.0) detection +{' '}
+              <span className="text-neutral-200">RAFT</span> (BSD-3) optical flow +{' '}
+              <span className="text-neutral-200">LaMa</span> (Apache 2.0) inpainting.
               Jobs verify burned-in subtitles exist first, fail early if none are detected, and are automatically bumped to the top of the queue.
             </p>
             <p className="mt-1.5 text-xs text-sky-300/90">
@@ -179,19 +229,21 @@ export function SubtitleRemovalView() {
       <div className="rounded-xl border border-neutral-800/80 bg-neutral-950 p-5">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h3 className="text-sm font-semibold text-white">Select Library File</h3>
+            <h3 className="text-sm font-semibold text-white">Select Library Files</h3>
             <p className="text-xs text-neutral-400">
-              Search any scanned file in your libraries and queue a special subtitle-removal job.
+              Search any scanned files in your libraries and queue subtitle-removal jobs.
             </p>
           </div>
           <button
             type="button"
-            disabled={!selectedFileId || queuing}
+            disabled={selectedFileIds.size === 0 || queuing}
             onClick={handleEnqueue}
             className="inline-flex items-center gap-2 rounded-lg bg-purple-600 px-4 py-2 text-xs font-semibold text-white hover:bg-purple-500 disabled:cursor-not-allowed disabled:opacity-40"
           >
             {queuing ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Eraser className="h-3.5 w-3.5" />}
-            Queue Subtitle Removal
+            {selectedFileIds.size > 1
+              ? `Queue Subtitle Removal (${selectedFileIds.size})`
+              : 'Queue Subtitle Removal'}
           </button>
         </div>
 
@@ -219,23 +271,55 @@ export function SubtitleRemovalView() {
           />
         </div>
 
-        <div className="mt-3 max-h-80 overflow-y-auto rounded-lg border border-neutral-800/80 bg-black/50 divide-y divide-neutral-900">
+        <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-xs">
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              disabled={files.length === 0 || loadingFiles}
+              onClick={handleToggleSelectAll}
+              className="rounded-md border border-neutral-800 bg-neutral-900 px-2.5 py-1 text-[11px] font-medium text-neutral-200 hover:bg-neutral-800 disabled:opacity-40"
+            >
+              {allVisibleSelected ? `Deselect All (${files.length})` : `Select All (${files.length})`}
+            </button>
+            {selectedFileIds.size > 0 && (
+              <button
+                type="button"
+                onClick={() => setSelectedFileIds(new Set())}
+                className="rounded-md border border-neutral-800 bg-black px-2 py-1 text-[11px] text-neutral-400 hover:text-neutral-200"
+              >
+                Clear
+              </button>
+            )}
+          </div>
+          <span className="text-[11px] text-neutral-400">
+            {selectedFileIds.size} selected
+          </span>
+        </div>
+
+        <div className="mt-2 max-h-80 overflow-y-auto rounded-lg border border-neutral-800/80 bg-black/50 divide-y divide-neutral-900">
           {loadingFiles ? (
             <div className="p-4 text-center text-xs text-neutral-500">Searching files...</div>
           ) : files.length === 0 ? (
             <div className="p-4 text-center text-xs text-neutral-500">No matching library files found.</div>
           ) : (
             files.map((f) => {
-              const selected = selectedFileId === f.id;
+              const selected = selectedFileIds.has(f.id);
               return (
                 <button
                   key={f.id}
                   type="button"
-                  onClick={() => setSelectedFileId(f.id)}
+                  onClick={() => toggleFile(f.id)}
                   className={`flex w-full items-center justify-between gap-3 px-3 py-2 text-left text-xs transition-colors ${
                     selected ? 'bg-purple-500/15 text-white' : 'text-neutral-300 hover:bg-neutral-900/70'
                   }`}
                 >
+                  <input
+                    type="checkbox"
+                    checked={selected}
+                    readOnly
+                    tabIndex={-1}
+                    className="h-3.5 w-3.5 shrink-0 accent-purple-500 pointer-events-none"
+                  />
                   <div className="min-w-0 flex-1">
                     <div className="truncate font-medium">{f.filename}</div>
                     <div className="truncate font-mono text-[10px] text-neutral-500">{f.path}</div>
