@@ -720,6 +720,55 @@ def scan_subtitle_boxes(video_path: str, sub_areas):
                                 break
                 per_frame_boxes[f] = merged
 
+        # Lock each contiguous subtitle event to a single union bounding box so mask edges don't shimmer.
+        active_tracks = []
+        finished_tracks = []
+        pad_match = 12
+        for f in range(actual_total):
+            boxes = per_frame_boxes[f]
+            if not boxes:
+                still_active = []
+                for tr in active_tracks:
+                    if f - tr["last_f"] <= 2:
+                        still_active.append(tr)
+                    else:
+                        finished_tracks.append(tr)
+                active_tracks = still_active
+                continue
+
+            for (bx0, by0, bx1, by1) in boxes:
+                matched = None
+                for tr in active_tracks:
+                    tx0, ty0, tx1, ty1 = tr["box"]
+                    if not (bx1 + pad_match < tx0 or bx0 - pad_match > tx1 or by1 + pad_match < ty0 or by0 - pad_match > ty1):
+                        matched = tr
+                        break
+                if matched is not None:
+                    tx0, ty0, tx1, ty1 = matched["box"]
+                    matched["box"] = [min(tx0, bx0), min(ty0, by0), max(tx1, bx1), max(ty1, by1)]
+                    matched["last_f"] = f
+                    if f not in matched["frames"]:
+                        matched["frames"].append(f)
+                else:
+                    active_tracks.append({"box": [bx0, by0, bx1, by1], "last_f": f, "frames": [f]})
+
+            still_active = []
+            for tr in active_tracks:
+                if f - tr["last_f"] <= 2:
+                    still_active.append(tr)
+                else:
+                    finished_tracks.append(tr)
+            active_tracks = still_active
+
+        finished_tracks.extend(active_tracks)
+        locked_boxes = [[] for _ in range(actual_total)]
+        for tr in finished_tracks:
+            tb = tuple(tr["box"])
+            for f in tr["frames"]:
+                if tb not in locked_boxes[f]:
+                    locked_boxes[f].append(tb)
+        per_frame_boxes = [lb if lb else None for lb in locked_boxes]
+
         print("[vsr-prog] 100.00", flush=True)
         masked_count = sum(1 for b in per_frame_boxes if b)
         print(f"[vsr] Scanned {actual_total} frames (stride={stride}, subtitle_frames={masked_count})", flush=True)
@@ -780,7 +829,7 @@ def _snap_crop(y0, y1, x0, x1, h, w, pad_y, pad_x):
     return cy0, cy1, cx0, cx1
 
 
-def _inpaint_chunk(frames_bgr, boxes_chunk, h, w, raft, lama, device):
+def _inpaint_chunk(frames_bgr, boxes_chunk, h, w, raft, lama, device, prev_cleaned_bgr=None, prev_boxes=None):
     if not any(boxes_chunk):
         return frames_bgr
 
@@ -848,12 +897,24 @@ def _inpaint_chunk(frames_bgr, boxes_chunk, h, w, raft, lama, device):
                     if rh != ch or rw != cw:
                         cur_raft = F.interpolate(cur_raft, size=(rh, rw), mode="bilinear", align_corners=False)
 
+                    # Check immediate neighbors first, then nearest unmasked frame before/after in the chunk.
+                    cand_indices = []
                     for delta in (-1, 1, -3, 3, -6, 6):
+                        j = i + delta
+                        if 0 <= j < t_len and j not in cand_indices:
+                            cand_indices.append(j)
+                    for step in range(7, min(17, t_len)):
+                        if i - step >= 0 and (masks_full[i - step] is None):
+                            cand_indices.append(i - step)
+                            break
+                    for step in range(7, min(17, t_len)):
+                        if i + step < t_len and (masks_full[i + step] is None):
+                            cand_indices.append(i + step)
+                            break
+
+                    for j in cand_indices:
                         if rem_mask.sum() < 1.0:
                             break
-                        j = i + delta
-                        if j < 0 or j >= t_len:
-                            continue
                         ref_valid = 1.0 - crop_masks[j].to(device)
                         if ((rem_mask > 0.5) & (ref_valid > 0.5)).sum() < 16:
                             continue
@@ -914,6 +975,73 @@ def _inpaint_chunk(frames_bgr, boxes_chunk, h, w, raft, lama, device):
                         batch_size = 1
                     else:
                         raise
+
+        # Stage C: Flow-guided temporal stabilization across consecutive inpainted frames to eliminate flicker.
+        if device.type == "cuda" or t_len >= 2:
+            r_scale = 0.5 if max(ch, cw) > 384 else 1.0
+            rh = max(128, ((int(round(ch * r_scale)) + 7) // 8) * 8)
+            rw = max(128, ((int(round(cw * r_scale)) + 7) // 8) * 8)
+
+            prev_img_cpu = None
+            prev_mask_cpu = None
+            if prev_cleaned_bgr is not None and prev_boxes:
+                pm = np.zeros((ch, cw), dtype=np.float32)
+                for (bx0, by0, bx1, by1) in prev_boxes:
+                    px0 = max(0, max(0, bx0 - pad_px) - cx0)
+                    py0 = max(0, max(0, by0 - pad_px) - cy0)
+                    px1 = min(cw, min(w, bx1 + pad_px) - cx0)
+                    py1 = min(ch, min(h, by1 + pad_px) - cy0)
+                    if px1 > px0 and py1 > py0:
+                        pm[py0:py1, px0:px1] = 1.0
+                if pm.sum() >= 16:
+                    prgb = cv2.cvtColor(prev_cleaned_bgr[cy0:cy1, cx0:cx1], cv2.COLOR_BGR2RGB)
+                    prev_img_cpu = torch.from_numpy(prgb).permute(2, 0, 1).float().div_(255.0).unsqueeze(0)
+                    prev_mask_cpu = torch.from_numpy(pm).unsqueeze(0).unsqueeze(0)
+
+            for i in range(t_len):
+                if masks_full[i] is None:
+                    prev_img_cpu = None
+                    prev_mask_cpu = None
+                    continue
+                if prev_img_cpu is not None and prev_mask_cpu is not None:
+                    if ((crop_masks[i] > 0.5) & (prev_mask_cpu > 0.5)).sum() >= 16:
+                        try:
+                            cur_img = cur_imgs[i].to(device)
+                            ref_img = prev_img_cpu.to(device)
+                            cur_raft = cur_img * 2.0 - 1.0
+                            ref_raft = ref_img * 2.0 - 1.0
+                            if rh != ch or rw != cw:
+                                cur_raft = F.interpolate(cur_raft, size=(rh, rw), mode="bilinear", align_corners=False)
+                                ref_raft = F.interpolate(ref_raft, size=(rh, rw), mode="bilinear", align_corners=False)
+                            pair_a = torch.cat([cur_raft, ref_raft], dim=0)
+                            pair_b = torch.cat([ref_raft, cur_raft], dim=0)
+                            if device.type == "cuda":
+                                with torch.amp.autocast("cuda", dtype=torch.float16):
+                                    flows = raft(pair_a, pair_b)[-1].float()
+                            else:
+                                flows = raft(pair_a, pair_b)[-1]
+                            flow_f, flow_b = flows[0:1], flows[1:2]
+                            if rh != ch or rw != cw:
+                                flow_f = F.interpolate(flow_f, size=(ch, cw), mode="bilinear", align_corners=False)
+                                flow_f[:, 0] *= float(cw) / float(rw)
+                                flow_f[:, 1] *= float(ch) / float(rh)
+                                flow_b = F.interpolate(flow_b, size=(ch, cw), mode="bilinear", align_corners=False)
+                                flow_b[:, 0] *= float(cw) / float(rw)
+                                flow_b[:, 1] *= float(ch) / float(rh)
+                            warped_flow_b = _warp_with_flow(flow_b, flow_f)
+                            fb_err = torch.linalg.norm(flow_f + warped_flow_b, dim=1, keepdim=True)
+                            warped_ref = _warp_with_flow(ref_img, flow_f)
+                            warped_ref_mask = _warp_with_flow(prev_mask_cpu.to(device), flow_f)
+                            color_diff = (cur_img - warped_ref).abs().mean(dim=1, keepdim=True)
+                            blend_mask = (crop_masks[i].to(device) > 0.5) & (warped_ref_mask > 0.8) & (fb_err < 1.5) & (color_diff < 0.20)
+                            if blend_mask.any():
+                                stabilized = 0.65 * warped_ref + 0.35 * cur_img
+                                cur_imgs[i] = torch.where(blend_mask.expand_as(cur_img), stabilized, cur_img).cpu()
+                        except torch.OutOfMemoryError:
+                            if device.type == "cuda":
+                                torch.cuda.empty_cache()
+                prev_img_cpu = cur_imgs[i]
+                prev_mask_cpu = crop_masks[i]
 
         # Soft-feathered composite back into the original full frames.
         for i in range(t_len):
@@ -1012,6 +1140,8 @@ def main():
 
     chunk_size = 24 if h > 1080 else 32
     processed = 0
+    prev_cleaned_bgr = None
+    prev_boxes = None
     try:
         while processed < total_frames:
             chunk_frames = []
@@ -1026,7 +1156,9 @@ def main():
             if not chunk_frames:
                 break
 
-            cleaned = _inpaint_chunk(chunk_frames, chunk_boxes, h, w, raft, lama, device)
+            cleaned = _inpaint_chunk(chunk_frames, chunk_boxes, h, w, raft, lama, device, prev_cleaned_bgr=prev_cleaned_bgr, prev_boxes=prev_boxes)
+            prev_cleaned_bgr = cleaned[-1].copy() if chunk_boxes[-1] else None
+            prev_boxes = chunk_boxes[-1]
             for frm in cleaned:
                 ff_proc.stdin.write(frm.tobytes())
 
