@@ -836,19 +836,20 @@ def _inpaint_chunk(frames_bgr, boxes_chunk, h, w, raft, lama, device):
             cur_img = crop_imgs[i].clone()
             rem_mask = crop_masks[i].clone()
 
-            # Stage A: RAFT optical-flow pixel propagation from neighboring frames.
+            # Stage A: RAFT optical-flow pixel propagation from neighboring frames that actually uncover masked pixels.
             if device.type == "cuda" or t_len >= 3:
                 cur_raft = cur_img * 2.0 - 1.0
-                for delta in (-1, 1, -3, 3):
+                for delta in (-1, 1, -3, 3, -6, 6):
                     if rem_mask.sum() < 1.0:
                         break
                     j = i + delta
                     if j < 0 or j >= t_len:
                         continue
-                    ref_img = crop_imgs[j]
                     ref_valid = 1.0 - crop_masks[j]
-                    if ref_valid.sum() < 16.0:
+                    # Skip neighbors whose mask covers the same pixels (no new info to propagate).
+                    if ((rem_mask > 0.5) & (ref_valid > 0.5)).sum() < 16:
                         continue
+                    ref_img = crop_imgs[j]
                     ref_raft = ref_img * 2.0 - 1.0
                     flow_f = raft(cur_raft, ref_raft)[-1]
                     flow_b = raft(ref_raft, cur_raft)[-1]
@@ -958,7 +959,7 @@ def main():
     if not cap.isOpened():
         raise RuntimeError(f"failed to reopen video: {input_path}")
 
-    chunk_size = 32 if h > 1080 else 64
+    chunk_size = 24 if h > 1080 else 32
     processed = 0
     try:
         while processed < total_frames:
