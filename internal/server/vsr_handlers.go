@@ -3,6 +3,7 @@ package server
 import (
 	"encoding/json"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -21,7 +22,11 @@ func (s *Server) handleSearchLibraryFiles(w http.ResponseWriter, r *http.Request
 			limit = n
 		}
 	}
-	files, err := s.store.SearchMediaFiles(q, limit)
+	fetchLimit := limit * 3
+	if fetchLimit > 500 {
+		fetchLimit = 500
+	}
+	files, err := s.store.SearchMediaFiles(q, fetchLimit)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
@@ -43,6 +48,9 @@ func (s *Server) handleSearchLibraryFiles(w http.ResponseWriter, r *http.Request
 	}
 	out := make([]fileItem, 0, len(files))
 	for _, f := range files {
+		if info, err := os.Stat(f.Path); err != nil || info.IsDir() {
+			continue
+		}
 		out = append(out, fileItem{
 			ID:          f.ID,
 			LibraryID:   f.LibraryID,
@@ -52,6 +60,9 @@ func (s *Server) handleSearchLibraryFiles(w http.ResponseWriter, r *http.Request
 			SizeBytes:   f.SizeBytes,
 			Status:      string(f.Status),
 		})
+		if len(out) >= limit {
+			break
+		}
 	}
 	writeJSON(w, http.StatusOK, out)
 }
