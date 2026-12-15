@@ -328,7 +328,7 @@ func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 	vsrURL, _ := s.store.GetAppSetting("vsr_sidecar_url")
 	uiTheme, _ := s.store.GetAppSetting("ui_theme")
 	if uiTheme == "" {
-		uiTheme = "oled"
+		uiTheme = "lofi"
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
