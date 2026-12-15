@@ -356,7 +356,7 @@ export function SubtitleRemovalView() {
                   <span className="font-semibold text-white">
                     {selectedFileIds.size === 1 ? 'this file' : `these ${selectedFileIds.size} files`}
                   </span>
-                  . Ready to hit 88 mph?
+                  .
                 </p>
               </div>
             </div>
