@@ -304,7 +304,8 @@ func (s *Server) serveCompatMP4(w http.ResponseWriter, r *http.Request, mf *db.M
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
 	}
-	cacheKey := fmt.Sprintf("%d-%d", mf.ID, info.ModTime().UnixNano())
+	allowHEVC := r.URL.Query().Get("hevc") == "1"
+	cacheKey := fmt.Sprintf("%d-%d-hevc%t", mf.ID, info.ModTime().UnixNano(), allowHEVC)
 	cachePath := filepath.Join(cacheDir, cacheKey+".mp4")
 
 	muVal, _ := s.previewStreamLocks.LoadOrStore(cacheKey, &sync.Mutex{})
@@ -317,6 +318,8 @@ func (s *Server) serveCompatMP4(w http.ResponseWriter, r *http.Request, mf *db.M
 		videoArgs := []string{"-c:v", "libx264", "-preset", "ultrafast", "-crf", "23", "-pix_fmt", "yuv420p"}
 		if vCodec == "h264" && !strings.Contains(vPixFmt, "10") && !strings.Contains(vPixFmt, "12") {
 			videoArgs = []string{"-c:v", "copy"}
+		} else if allowHEVC && vCodec == "hevc" {
+			videoArgs = []string{"-c:v", "copy", "-tag:v", "hvc1"}
 		}
 		audioArgs := []string{"-c:a", "aac", "-ac", "2"}
 		if aCodec == "aac" || aCodec == "mp3" {

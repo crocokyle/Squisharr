@@ -42,7 +42,7 @@ export function JobTable({ tab, mode = 'live', refreshKey = 0, searchQuery = '',
   const [deleteTarget, setDeleteTarget] = useState<EnrichedJob | null>(null);
   const [deleteErr, setDeleteErr] = useState('');
   const [playingFile, setPlayingFile] = useState<{ fileId: number; filePath: string } | null>(null);
-  const [compatStream, setCompatStream] = useState(false);
+  const [streamMode, setStreamMode] = useState<'native' | 'remux' | 'transcode'>('native');
   const [compatLoading, setCompatLoading] = useState(false);
   const [videoErr, setVideoErr] = useState('');
   const [statusTooltipHover, setStatusTooltipHover] = useState(false);
@@ -818,7 +818,7 @@ export function JobTable({ tab, mode = 'live', refreshKey = 0, searchQuery = '',
                       onClick={(e) => {
                         e.stopPropagation();
                         setVideoErr('');
-                        setCompatStream(false);
+                        setStreamMode('native');
                         setCompatLoading(false);
                         setPlayingFile({ fileId: job.file_id, filePath: job.file_path });
                       }}
@@ -1020,19 +1020,36 @@ export function JobTable({ tab, mode = 'live', refreshKey = 0, searchQuery = '',
               <div className="space-y-2">
                 {compatLoading && (
                   <div className="rounded-lg border border-sky-500/30 bg-sky-500/10 px-3 py-2 text-xs text-sky-300">
-                    Preparing browser-compatible MP4 stream...
+                    {streamMode === 'remux'
+                      ? 'Remuxing video to browser-compatible MP4 (no re-encode)...'
+                      : 'Transcoding to browser-compatible H.264 MP4...'}
                   </div>
                 )}
                 <video
-                  key={`${playingFile.fileId}-${compatStream ? 'compat' : 'native'}`}
-                  src={`/api/files/${playingFile.fileId}/stream${compatStream ? '?compat=1' : ''}`}
+                  key={`${playingFile.fileId}-${streamMode}`}
+                  src={
+                    streamMode === 'native'
+                      ? `/api/files/${playingFile.fileId}/stream`
+                      : streamMode === 'remux'
+                        ? `/api/files/${playingFile.fileId}/stream?compat=1&hevc=1`
+                        : `/api/files/${playingFile.fileId}/stream?compat=1`
+                  }
                   controls
                   autoPlay
                   playsInline
                   onCanPlay={() => setCompatLoading(false)}
                   onError={() => {
-                    if (!compatStream) {
-                      setCompatStream(true);
+                    if (streamMode === 'native') {
+                      const v = document.createElement('video');
+                      const canHevc =
+                        v.canPlayType('video/mp4; codecs="hvc1.1.6.L93.B0"') !== '' ||
+                        v.canPlayType('video/mp4; codecs="hev1.1.6.L93.B0"') !== '';
+                      setStreamMode(canHevc ? 'remux' : 'transcode');
+                      setCompatLoading(true);
+                      return;
+                    }
+                    if (streamMode === 'remux') {
+                      setStreamMode('transcode');
                       setCompatLoading(true);
                       return;
                     }
