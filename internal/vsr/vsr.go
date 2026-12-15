@@ -832,11 +832,14 @@ def _extract_text_mask(frame_bgr, bx0, by0, bx1, by1, pad_px):
     kernel_th = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k, k))
     tophat = cv2.morphologyEx(gray, cv2.MORPH_TOPHAT, kernel_th)
     blackhat = cv2.morphologyEx(gray, cv2.MORPH_BLACKHAT, kernel_th)
-    bright = (gray >= 195).astype(np.uint8) * 255
-    contrast = ((tophat >= 32) | (blackhat >= 38)).astype(np.uint8) * 255
+    bright = (gray >= 175).astype(np.uint8) * 255
+    contrast = ((tophat >= 24) | (blackhat >= 28)).astype(np.uint8) * 255
     stroke = cv2.bitwise_or(bright, contrast)
     stroke = cv2.morphologyEx(stroke, cv2.MORPH_OPEN, np.ones((2, 2), np.uint8))
-    dil_k = max(5, min(9, (pad_px // 2) * 2 + 1))
+    stroke = cv2.morphologyEx(stroke, cv2.MORPH_CLOSE, np.ones((3, 5), np.uint8))
+    dil_k = max(11, min(17, pad_px * 2 + 3))
+    if dil_k % 2 == 0:
+        dil_k += 1
     dil_kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (dil_k, dil_k))
     mask_roi = cv2.dilate(stroke, dil_kernel, iterations=1)
     area = mask_roi.shape[0] * mask_roi.shape[1]
@@ -849,7 +852,7 @@ def _inpaint_chunk(frames_bgr, boxes_chunk, h, w, raft, lama, device, prev_clean
     if not any(boxes_chunk):
         return frames_bgr
 
-    pad_px = max(4, int(h * 0.005))
+    pad_px = max(6, int(h * 0.008))
     masks_full = []
     ux0, uy0, ux1, uy1 = w, h, 0, 0
     for fi, boxes in enumerate(boxes_chunk):
