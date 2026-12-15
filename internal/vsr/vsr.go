@@ -840,10 +840,11 @@ def _inpaint_chunk(frames_bgr, boxes_chunk, h, w, raft, lama, device):
             # Stage A: RAFT optical-flow pixel propagation from neighboring frames that actually uncover masked pixels.
             if device.type == "cuda" or t_len >= 3:
                 try:
-                    # Downscale RAFT inputs if crop is large so the 4D correlation volume stays tiny in VRAM.
+                    # Downscale RAFT inputs if crop is large so the 4D correlation volume stays tiny in VRAM,
+                    # while keeping both dimensions >= 128 (required by RAFT's 8x downsample + 16x16 corr pyramid).
                     r_scale = 0.5 if max(ch, cw) > 384 else 1.0
-                    rh = max(16, ((int(round(ch * r_scale)) + 7) // 8) * 8)
-                    rw = max(16, ((int(round(cw * r_scale)) + 7) // 8) * 8)
+                    rh = max(128, ((int(round(ch * r_scale)) + 7) // 8) * 8)
+                    rw = max(128, ((int(round(cw * r_scale)) + 7) // 8) * 8)
                     cur_raft = cur_img * 2.0 - 1.0
                     if rh != ch or rw != cw:
                         cur_raft = F.interpolate(cur_raft, size=(rh, rw), mode="bilinear", align_corners=False)
