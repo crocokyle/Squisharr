@@ -627,7 +627,7 @@ def detect_subtitles(video_path: str, sample_count: int = 20, min_hits: int = 2)
         mid_ts = hit_times[len(hit_times) // 2] if hit_times else 0.0
         sub_areas = []
         if frame_h > 0 and frame_w > 0:
-            pad_y = max(24, int(frame_h * 0.04))
+            pad_y = max(64, int(frame_h * 0.10))
             for zname in ("bottom", "top", "mid"):
                 z = zones[zname]
                 if z["frames"] >= min_hits and z["ymin"] is not None and z["ymax"] is not None:
@@ -652,7 +652,7 @@ def scan_subtitle_boxes(video_path: str, sub_areas):
         fps = float(cap.get(cv2.CAP_PROP_FPS) or 24.0)
         w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH) or 0)
         h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT) or 0)
-        stride = max(4, min(12, int(round(fps / 2.5))))
+        stride = max(2, min(5, int(round(fps / 6.0))))
         sampled_boxes = {}
 
         idx = 0
@@ -671,16 +671,17 @@ def scan_subtitle_boxes(video_path: str, sub_areas):
                     ch, cw = crop.shape[:2]
                     scale = 1.0
                     ocr_in = crop
-                    if cw > 512:
-                        scale = 512.0 / float(cw)
-                        ocr_in = cv2.resize(crop, (512, max(16, int(round(ch * scale)))), interpolation=cv2.INTER_AREA)
+                    max_dim = 960.0
+                    if max(ch, cw) > max_dim:
+                        scale = max_dim / float(max(ch, cw))
+                        ocr_in = cv2.resize(crop, (max(16, int(round(cw * scale))), max(16, int(round(ch * scale)))), interpolation=cv2.INTER_AREA)
                     inv = 1.0 / scale
                     for poly in _ocr_polys(mode, det, ocr_in):
                         xs = [int(round(pt[0] * inv)) + x0 for pt in poly]
                         ys = [int(round(pt[1] * inv)) + y0 for pt in poly]
                         bx0, bx1 = max(0, min(xs)), min(w, max(xs))
                         by0, by1 = max(0, min(ys)), min(h, max(ys))
-                        if (bx1 - bx0) >= 12 and (by1 - by0) >= 10:
+                        if (bx1 - bx0) >= 10 and (by1 - by0) >= 8:
                             boxes.append((bx0, by0, bx1, by1))
                 sampled_boxes[idx] = boxes
                 if total > 0:
@@ -719,55 +720,6 @@ def scan_subtitle_boxes(video_path: str, sub_areas):
                                 merged.append(nb)
                                 break
                 per_frame_boxes[f] = merged
-
-        # Lock each contiguous subtitle event to a single union bounding box so mask edges don't shimmer.
-        active_tracks = []
-        finished_tracks = []
-        pad_match = 12
-        for f in range(actual_total):
-            boxes = per_frame_boxes[f]
-            if not boxes:
-                still_active = []
-                for tr in active_tracks:
-                    if f - tr["last_f"] <= 2:
-                        still_active.append(tr)
-                    else:
-                        finished_tracks.append(tr)
-                active_tracks = still_active
-                continue
-
-            for (bx0, by0, bx1, by1) in boxes:
-                matched = None
-                for tr in active_tracks:
-                    tx0, ty0, tx1, ty1 = tr["box"]
-                    if not (bx1 + pad_match < tx0 or bx0 - pad_match > tx1 or by1 + pad_match < ty0 or by0 - pad_match > ty1):
-                        matched = tr
-                        break
-                if matched is not None:
-                    tx0, ty0, tx1, ty1 = matched["box"]
-                    matched["box"] = [min(tx0, bx0), min(ty0, by0), max(tx1, bx1), max(ty1, by1)]
-                    matched["last_f"] = f
-                    if f not in matched["frames"]:
-                        matched["frames"].append(f)
-                else:
-                    active_tracks.append({"box": [bx0, by0, bx1, by1], "last_f": f, "frames": [f]})
-
-            still_active = []
-            for tr in active_tracks:
-                if f - tr["last_f"] <= 2:
-                    still_active.append(tr)
-                else:
-                    finished_tracks.append(tr)
-            active_tracks = still_active
-
-        finished_tracks.extend(active_tracks)
-        locked_boxes = [[] for _ in range(actual_total)]
-        for tr in finished_tracks:
-            tb = tuple(tr["box"])
-            for f in tr["frames"]:
-                if tb not in locked_boxes[f]:
-                    locked_boxes[f].append(tb)
-        per_frame_boxes = [lb if lb else None for lb in locked_boxes]
 
         print("[vsr-prog] 100.00", flush=True)
         masked_count = sum(1 for b in per_frame_boxes if b)
@@ -829,29 +781,57 @@ def _snap_crop(y0, y1, x0, x1, h, w, pad_y, pad_x):
     return cy0, cy1, cx0, cx1
 
 
+def _extract_text_mask(frame_bgr, bx0, by0, bx1, by1, pad_px):
+    h, w = frame_bgr.shape[:2]
+    px0 = max(0, bx0 - pad_px)
+    py0 = max(0, by0 - pad_px)
+    px1 = min(w, bx1 + pad_px)
+    py1 = min(h, by1 + pad_px)
+    roi = frame_bgr[py0:py1, px0:px1]
+    if roi.size == 0:
+        return None, (px0, py0, px1, py1)
+    gray = cv2.cvtColor(roi, cv2.COLOR_BGR2GRAY)
+    k = max(9, min(21, ((min(roi.shape[:2]) // 3) | 1)))
+    kernel_th = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k, k))
+    tophat = cv2.morphologyEx(gray, cv2.MORPH_TOPHAT, kernel_th)
+    blackhat = cv2.morphologyEx(gray, cv2.MORPH_BLACKHAT, kernel_th)
+    bright = (gray >= 195).astype(np.uint8) * 255
+    contrast = ((tophat >= 32) | (blackhat >= 38)).astype(np.uint8) * 255
+    stroke = cv2.bitwise_or(bright, contrast)
+    stroke = cv2.morphologyEx(stroke, cv2.MORPH_OPEN, np.ones((2, 2), np.uint8))
+    dil_k = max(5, min(9, (pad_px // 2) * 2 + 1))
+    dil_kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (dil_k, dil_k))
+    mask_roi = cv2.dilate(stroke, dil_kernel, iterations=1)
+    area = mask_roi.shape[0] * mask_roi.shape[1]
+    if area > 0 and cv2.countNonZero(mask_roi) < max(16, int(area * 0.02)):
+        mask_roi[:] = 255
+    return mask_roi, (px0, py0, px1, py1)
+
+
 def _inpaint_chunk(frames_bgr, boxes_chunk, h, w, raft, lama, device, prev_cleaned_bgr=None, prev_boxes=None):
     if not any(boxes_chunk):
         return frames_bgr
 
-    pad_px = max(6, int(h * 0.008))
+    pad_px = max(4, int(h * 0.005))
     masks_full = []
     ux0, uy0, ux1, uy1 = w, h, 0, 0
-    for boxes in boxes_chunk:
+    for fi, boxes in enumerate(boxes_chunk):
         if not boxes:
             masks_full.append(None)
             continue
         m = np.zeros((h, w), dtype=np.uint8)
         for (bx0, by0, bx1, by1) in boxes:
-            px0 = max(0, bx0 - pad_px)
-            py0 = max(0, by0 - pad_px)
-            px1 = min(w, bx1 + pad_px)
-            py1 = min(h, by1 + pad_px)
-            cv2.rectangle(m, (px0, py0), (px1, py1), 255, -1)
+            mask_roi, (px0, py0, px1, py1) = _extract_text_mask(frames_bgr[fi], bx0, by0, bx1, by1, pad_px)
+            if mask_roi is not None and px1 > px0 and py1 > py0:
+                m[py0:py1, px0:px1] = np.maximum(m[py0:py1, px0:px1], mask_roi)
             ux0 = min(ux0, px0)
             uy0 = min(uy0, py0)
             ux1 = max(ux1, px1)
             uy1 = max(uy1, py1)
-        masks_full.append(m)
+        if cv2.countNonZero(m) == 0:
+            masks_full.append(None)
+        else:
+            masks_full.append(m)
 
     if ux1 <= ux0 or uy1 <= uy0:
         return frames_bgr
@@ -1033,9 +1013,9 @@ def _inpaint_chunk(frames_bgr, boxes_chunk, h, w, raft, lama, device, prev_clean
                             warped_ref = _warp_with_flow(ref_img, flow_f)
                             warped_ref_mask = _warp_with_flow(prev_mask_cpu.to(device), flow_f)
                             color_diff = (cur_img - warped_ref).abs().mean(dim=1, keepdim=True)
-                            blend_mask = (crop_masks[i].to(device) > 0.5) & (warped_ref_mask > 0.8) & (fb_err < 1.5) & (color_diff < 0.20)
+                            blend_mask = (crop_masks[i].to(device) > 0.5) & (warped_ref_mask > 0.85) & (fb_err < 0.8) & (color_diff < 0.12)
                             if blend_mask.any():
-                                stabilized = 0.65 * warped_ref + 0.35 * cur_img
+                                stabilized = 0.35 * warped_ref + 0.65 * cur_img
                                 cur_imgs[i] = torch.where(blend_mask.expand_as(cur_img), stabilized, cur_img).cpu()
                         except torch.OutOfMemoryError:
                             if device.type == "cuda":
