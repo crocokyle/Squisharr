@@ -265,6 +265,49 @@ func targetDistribution(mode string) map[string]int {
 	}
 }
 
+const minTriviaQuestions = 10
+
+func (s *Server) countReadyTriviaTitles() (int, error) {
+	candidates, _, err := s.store.ListTriviaData()
+	if err != nil {
+		return 0, err
+	}
+	seen := make(map[string]bool)
+	for _, c := range candidates {
+		t, _, _ := parseTriviaTitle(c.FilePath)
+		if t == "" {
+			continue
+		}
+		key := strings.ToLower(t)
+		if seen[key] {
+			continue
+		}
+		_, afterPath := preview.PreviewPaths(s.cfg.ConfigDir, c.JobID)
+		if info, serr := os.Stat(afterPath); serr != nil || info.IsDir() || info.Size() == 0 {
+			continue
+		}
+		seen[key] = true
+	}
+	return len(seen), nil
+}
+
+func (s *Server) handleGetTriviaStatus(w http.ResponseWriter, r *http.Request) {
+	if s.store == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "database unavailable"})
+		return
+	}
+	readyCount, err := s.countReadyTriviaTitles()
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"unlocked":       readyCount >= minTriviaQuestions,
+		"ready_count":    readyCount,
+		"required_count": minTriviaQuestions,
+	})
+}
+
 func (s *Server) handleGetTriviaRound(w http.ResponseWriter, r *http.Request) {
 	if s.store == nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "database unavailable"})
@@ -476,7 +519,22 @@ func (s *Server) handleGetTriviaRound(w http.ResponseWriter, r *http.Request) {
 
 	rand.Shuffle(len(questions), func(i, j int) { questions[i], questions[j] = questions[j], questions[i] })
 
+	if len(questions) < minTriviaQuestions {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"unlocked":              false,
+			"ready_count":           len(seenSampleTitles),
+			"required_count":        minTriviaQuestions,
+			"difficulty":            mode,
+			"questions":             []triviaQuestion{},
+			"total_possible_points": 0,
+		})
+		return
+	}
+
 	writeJSON(w, http.StatusOK, map[string]any{
+		"unlocked":              true,
+		"ready_count":           len(seenSampleTitles),
+		"required_count":        minTriviaQuestions,
 		"difficulty":            mode,
 		"questions":             questions,
 		"total_possible_points": totalPossible,

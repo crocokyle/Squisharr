@@ -387,6 +387,7 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ file_id }),
     }),
+  getTriviaStatus: () => req<TriviaStatus>('/api/trivia/status'),
   getTriviaRound: (difficulty: 'easy' | 'medium' | 'hard' = 'medium') =>
     req<TriviaRound>(`/api/trivia/round?difficulty=${encodeURIComponent(difficulty)}`),
   getLoggingSettings: () => req<LoggingSettings>('/api/settings/logging'),
@@ -409,7 +410,16 @@ export interface TriviaQuestion {
   kind: string;
 }
 
+export interface TriviaStatus {
+  unlocked: boolean;
+  ready_count: number;
+  required_count: number;
+}
+
 export interface TriviaRound {
+  unlocked?: boolean;
+  ready_count?: number;
+  required_count?: number;
   difficulty?: string;
   questions: TriviaQuestion[];
   total_possible_points: number;

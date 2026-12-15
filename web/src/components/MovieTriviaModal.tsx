@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
-import { Clock, Loader2, Play, RotateCcw, Sparkles, Trophy, Volume2, VolumeX, X } from 'lucide-react';
-import { api, TriviaQuestion } from '../api';
+import { Check, Clock, Film, Loader2, Lock, Play, RotateCcw, Sparkles, Trophy, Volume2, VolumeX, X } from 'lucide-react';
+import { api, TriviaQuestion, TriviaStatus } from '../api';
 import { TriviaIcon } from './TriviaIcon';
 import { triviaAudio } from '../utils/triviaAudio';
 
@@ -46,6 +46,8 @@ export function MovieTriviaModal({ open, onClose }: MovieTriviaModalProps) {
   const [phase, setPhase] = useState<'setup' | 'playing' | 'finished'>('setup');
   const [difficulty, setDifficulty] = useState<'easy' | 'medium' | 'hard'>('medium');
   const [muted, setMuted] = useState(false);
+  const [triviaStatus, setTriviaStatus] = useState<TriviaStatus | null>(null);
+  const [loadingStatus, setLoadingStatus] = useState(false);
   const [loading, setLoading] = useState(false);
   const [errMsg, setErrMsg] = useState('');
   const [questions, setQuestions] = useState<TriviaQuestion[]>([]);
@@ -95,8 +97,15 @@ export function MovieTriviaModal({ open, onClose }: MovieTriviaModalProps) {
     setAnimatedScore(0);
     try {
       const res = await api.getTriviaRound(diff);
-      if (!res.questions || res.questions.length === 0) {
-        setErrMsg('Not enough completed video jobs with preview screenshots yet (need at least 4 library titles and 1+ screenshot).');
+      if (res.unlocked === false) {
+        setTriviaStatus({
+          unlocked: false,
+          ready_count: res.ready_count ?? 0,
+          required_count: res.required_count ?? 10,
+        });
+        setPhase('setup');
+      } else if (!res.questions || res.questions.length === 0) {
+        setErrMsg('Not enough completed video jobs with preview screenshots yet.');
       } else {
         setQuestions(res.questions);
         setTotalPossible(res.total_possible_points);
@@ -107,6 +116,30 @@ export function MovieTriviaModal({ open, onClose }: MovieTriviaModalProps) {
       setLoading(false);
     }
   };
+
+  useEffect(() => {
+    if (!open) return;
+    let cancelled = false;
+    const fetchStatus = async (initial: boolean) => {
+      if (initial) setLoadingStatus(true);
+      try {
+        const st = await api.getTriviaStatus();
+        if (!cancelled) setTriviaStatus(st);
+      } catch {
+        // ignore transient errors
+      } finally {
+        if (!cancelled && initial) setLoadingStatus(false);
+      }
+    };
+    void fetchStatus(true);
+    const timer = window.setInterval(() => {
+      if (phase === 'setup') void fetchStatus(false);
+    }, 3000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [open, phase]);
 
   useEffect(() => {
     if (open) {
@@ -249,42 +282,123 @@ export function MovieTriviaModal({ open, onClose }: MovieTriviaModalProps) {
 
         {phase === 'setup' && (
           <div className="space-y-5 py-2">
-            <div className="text-center space-y-1">
-              <h3 className="text-sm font-semibold text-white">Choose Your Difficulty</h3>
-              <p className="text-xs text-neutral-400">
-                10 screenshots · 15 seconds per question · Obscurity &amp; visual detail set each question&apos;s points
-              </p>
-            </div>
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-              {DIFFICULTIES.map((d) => {
-                const active = difficulty === d.id;
-                return (
+            {loadingStatus && !triviaStatus ? (
+              <div className="flex h-48 flex-col items-center justify-center gap-2 text-xs text-neutral-400">
+                <Loader2 className="h-5 w-5 animate-spin text-purple-400" />
+                <span>Checking your film reel...</span>
+              </div>
+            ) : triviaStatus && !triviaStatus.unlocked ? (
+              <div className="space-y-4">
+                <div className="rounded-xl border border-purple-500/30 bg-purple-500/10 p-5 text-center space-y-3">
+                  <div className="mx-auto flex h-11 w-11 items-center justify-center rounded-full border border-purple-400/40 bg-purple-500/20 text-purple-200">
+                    <Lock className="h-5 w-5" />
+                  </div>
+                  <div className="space-y-1">
+                    <h3 className="text-sm font-semibold text-white">
+                      Frame Trivia Locked — Building Your Reel
+                    </h3>
+                    <p className="text-xs text-neutral-300">
+                      {triviaStatus.ready_count === 0
+                        ? 'Your projector is cold! Squish 10 unique movies or shows with screenshots to load the trivia reel.'
+                        : triviaStatus.ready_count <= 3
+                          ? `Warming up the bulb — ${triviaStatus.required_count - triviaStatus.ready_count} more squished titles with screenshots to unlock!`
+                          : triviaStatus.ready_count <= 6
+                            ? `Halfway through the trailers! ${triviaStatus.required_count - triviaStatus.ready_count} more to go.`
+                            : `Popcorn's almost ready — just ${triviaStatus.required_count - triviaStatus.ready_count} more!`}
+                    </p>
+                  </div>
+
+                  <div className="mx-auto max-w-md space-y-2 pt-1">
+                    <div className="grid grid-cols-10 gap-1.5">
+                      {Array.from({ length: triviaStatus.required_count }, (_, idx) => {
+                        const filled = idx < triviaStatus.ready_count;
+                        const nextSlot = idx === triviaStatus.ready_count;
+                        return (
+                          <div
+                            key={idx}
+                            className={`flex h-9 items-center justify-center rounded-md border text-[10px] font-mono transition-all ${
+                              filled
+                                ? 'border-emerald-400/50 bg-emerald-500/20 text-emerald-300'
+                                : nextSlot
+                                  ? 'animate-pulse border-purple-400/60 bg-purple-500/15 text-purple-300'
+                                  : 'border-neutral-800 bg-black/50 text-neutral-600'
+                            }`}
+                            title={filled ? `Frame ${idx + 1} ready` : `Frame ${idx + 1} locked`}
+                          >
+                            {filled ? <Check className="h-3.5 w-3.5" /> : <Film className="h-3 w-3 opacity-60" />}
+                          </div>
+                        );
+                      })}
+                    </div>
+                    <div className="flex items-center justify-between text-[11px] text-neutral-400">
+                      <span>Reel Progress</span>
+                      <span className="font-mono font-semibold text-purple-200">
+                        {triviaStatus.ready_count} / {triviaStatus.required_count} unlocked
+                      </span>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 gap-3 opacity-45 pointer-events-none sm:grid-cols-3">
+                  {DIFFICULTIES.map((d) => (
+                    <div key={d.id} className="rounded-xl border border-neutral-800 bg-black/60 p-4 text-left text-neutral-400">
+                      <div className="text-sm font-semibold">{d.label}</div>
+                      <p className="mt-1 text-xs leading-relaxed text-neutral-500">{d.desc}</p>
+                    </div>
+                  ))}
+                </div>
+
+                <div className="flex justify-center pt-1">
                   <button
-                    key={d.id}
                     type="button"
-                    onClick={() => setDifficulty(d.id)}
-                    className={`rounded-xl border p-4 text-left transition-all ${
-                      active
-                        ? `${d.accent} ring-2 ${d.ring}`
-                        : 'border-neutral-800 bg-black/60 text-neutral-300 hover:border-neutral-700 hover:bg-neutral-900/60'
-                    }`}
+                    disabled
+                    className="inline-flex cursor-not-allowed items-center gap-2 rounded-xl border border-neutral-800 bg-neutral-900 px-6 py-2.5 text-sm font-semibold text-neutral-500"
                   >
-                    <div className="text-sm font-semibold">{d.label}</div>
-                    <p className="mt-1 text-xs leading-relaxed text-neutral-400">{d.desc}</p>
+                    <Lock className="h-4 w-4" />
+                    Unlock at {triviaStatus.required_count} Screenshots ({triviaStatus.ready_count}/{triviaStatus.required_count})
                   </button>
-                );
-              })}
-            </div>
-            <div className="flex justify-center pt-1">
-              <button
-                type="button"
-                onClick={() => startRound(difficulty)}
-                className="inline-flex items-center gap-2 rounded-xl bg-purple-600 px-6 py-2.5 text-sm font-semibold text-white shadow-lg transition-colors hover:bg-purple-500"
-              >
-                <Play className="h-4 w-4 fill-current" />
-                Start Game
-              </button>
-            </div>
+                </div>
+              </div>
+            ) : (
+              <>
+                <div className="text-center space-y-1">
+                  <h3 className="text-sm font-semibold text-white">Choose Your Difficulty</h3>
+                  <p className="text-xs text-neutral-400">
+                    10 screenshots · 15 seconds per question · Obscurity &amp; visual detail set each question&apos;s points
+                  </p>
+                </div>
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                  {DIFFICULTIES.map((d) => {
+                    const active = difficulty === d.id;
+                    return (
+                      <button
+                        key={d.id}
+                        type="button"
+                        onClick={() => setDifficulty(d.id)}
+                        className={`rounded-xl border p-4 text-left transition-all ${
+                          active
+                            ? `${d.accent} ring-2 ${d.ring}`
+                            : 'border-neutral-800 bg-black/60 text-neutral-300 hover:border-neutral-700 hover:bg-neutral-900/60'
+                        }`}
+                      >
+                        <div className="text-sm font-semibold">{d.label}</div>
+                        <p className="mt-1 text-xs leading-relaxed text-neutral-400">{d.desc}</p>
+                      </button>
+                    );
+                  })}
+                </div>
+                <div className="flex justify-center pt-1">
+                  <button
+                    type="button"
+                    onClick={() => startRound(difficulty)}
+                    className="inline-flex items-center gap-2 rounded-xl bg-purple-600 px-6 py-2.5 text-sm font-semibold text-white shadow-lg transition-colors hover:bg-purple-500"
+                  >
+                    <Play className="h-4 w-4 fill-current" />
+                    Start Game
+                  </button>
+                </div>
+              </>
+            )}
           </div>
         )}
 
