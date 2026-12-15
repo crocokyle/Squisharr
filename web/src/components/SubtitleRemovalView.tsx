@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { CheckCircle2, Eraser, Loader2, RefreshCw, Search, AlertCircle } from 'lucide-react';
+import { CheckCircle2, Eraser, Loader2, RefreshCw, Search, AlertCircle, Zap } from 'lucide-react';
 import { api, formatBytes } from '../api';
 
 interface LibraryFileItem {
@@ -30,6 +30,7 @@ export function SubtitleRemovalView() {
   const [files, setFiles] = useState<LibraryFileItem[]>([]);
   const [loadingFiles, setLoadingFiles] = useState(false);
   const [selectedFileIds, setSelectedFileIds] = useState<Set<number>>(() => new Set());
+  const [showHeavyConfirm, setShowHeavyConfirm] = useState(false);
   const [queuing, setQueuing] = useState(false);
   const [message, setMessage] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
 
@@ -237,7 +238,7 @@ export function SubtitleRemovalView() {
           <button
             type="button"
             disabled={selectedFileIds.size === 0 || queuing}
-            onClick={handleEnqueue}
+            onClick={() => setShowHeavyConfirm(true)}
             className="inline-flex items-center gap-2 rounded-lg bg-purple-600 px-4 py-2 text-xs font-semibold text-white hover:bg-purple-500 disabled:cursor-not-allowed disabled:opacity-40"
           >
             {queuing ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Eraser className="h-3.5 w-3.5" />}
@@ -334,6 +335,54 @@ export function SubtitleRemovalView() {
           )}
         </div>
       </div>
+
+      {showHeavyConfirm && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 backdrop-blur-sm"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Heavy compute warning"
+        >
+          <div className="w-full max-w-md rounded-xl border border-amber-500/40 bg-neutral-950 p-5 shadow-2xl space-y-4">
+            <div className="flex items-start gap-3">
+              <div className="rounded-lg bg-amber-500/15 p-2 text-amber-300">
+                <Zap className="h-5 w-5" />
+              </div>
+              <div>
+                <h4 className="text-sm font-semibold text-white">FYI, this is heavy, man.</h4>
+                <p className="mt-1 text-xs leading-relaxed text-neutral-300">
+                  There&apos;s that word again — <span className="italic text-amber-200">&ldquo;heavy.&rdquo;</span>{' '}
+                  AI subtitle removal (PaddleOCR + RAFT + LaMa) takes serious 1.21-gigawatt compute and can keep your GPU/CPU busy for a while on{' '}
+                  <span className="font-semibold text-white">
+                    {selectedFileIds.size === 1 ? 'this file' : `these ${selectedFileIds.size} files`}
+                  </span>
+                  . Ready to hit 88 mph?
+                </p>
+              </div>
+            </div>
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setShowHeavyConfirm(false)}
+                className="rounded-lg border border-neutral-800 bg-neutral-900 px-3.5 py-1.5 text-xs font-medium text-neutral-300 hover:bg-neutral-800"
+              >
+                Nevermind
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowHeavyConfirm(false);
+                  void handleEnqueue();
+                }}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-amber-500 px-4 py-1.5 text-xs font-semibold text-black hover:bg-amber-400"
+              >
+                <Zap className="h-3.5 w-3.5" />
+                Send It
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
