@@ -61,8 +61,9 @@ type Server struct {
 	scanMu       sync.RWMutex
 	scanState    ScanState
 	updateState  updateCheckState
-	devSigMu     sync.Mutex
-	devSigStatus DevSignatureStatus
+	devSigMu           sync.Mutex
+	devSigStatus       DevSignatureStatus
+	previewStreamLocks sync.Map
 	serverLogBuf *logs.RingBuffer
 
 	diskCacheMu sync.Mutex

@@ -42,6 +42,8 @@ export function JobTable({ tab, mode = 'live', refreshKey = 0, searchQuery = '',
   const [deleteTarget, setDeleteTarget] = useState<EnrichedJob | null>(null);
   const [deleteErr, setDeleteErr] = useState('');
   const [playingFile, setPlayingFile] = useState<{ fileId: number; filePath: string } | null>(null);
+  const [compatStream, setCompatStream] = useState(false);
+  const [compatLoading, setCompatLoading] = useState(false);
   const [videoErr, setVideoErr] = useState('');
   const [statusTooltipHover, setStatusTooltipHover] = useState(false);
   const [statusTooltipPinned, setStatusTooltipPinned] = useState(false);
@@ -816,6 +818,8 @@ export function JobTable({ tab, mode = 'live', refreshKey = 0, searchQuery = '',
                       onClick={(e) => {
                         e.stopPropagation();
                         setVideoErr('');
+                        setCompatStream(false);
+                        setCompatLoading(false);
                         setPlayingFile({ fileId: job.file_id, filePath: job.file_path });
                       }}
                       className="inline-flex items-center rounded-md bg-sky-500/15 p-1.5 text-sky-300 hover:bg-sky-500/25"
@@ -1013,19 +1017,33 @@ export function JobTable({ tab, mode = 'live', refreshKey = 0, searchQuery = '',
                 {videoErr}
               </div>
             ) : (
-              <video
-                key={playingFile.fileId}
-                src={`/api/files/${playingFile.fileId}/stream`}
-                controls
-                autoPlay
-                playsInline
-                onError={() =>
-                  setVideoErr(
-                    'Browser could not play this file natively (it may use an unsupported container or audio/video codec, or the file may no longer exist on disk).',
-                  )
-                }
-                className="max-h-[75vh] w-full rounded-lg bg-black"
-              />
+              <div className="space-y-2">
+                {compatLoading && (
+                  <div className="rounded-lg border border-sky-500/30 bg-sky-500/10 px-3 py-2 text-xs text-sky-300">
+                    Preparing browser-compatible MP4 stream...
+                  </div>
+                )}
+                <video
+                  key={`${playingFile.fileId}-${compatStream ? 'compat' : 'native'}`}
+                  src={`/api/files/${playingFile.fileId}/stream${compatStream ? '?compat=1' : ''}`}
+                  controls
+                  autoPlay
+                  playsInline
+                  onCanPlay={() => setCompatLoading(false)}
+                  onError={() => {
+                    if (!compatStream) {
+                      setCompatStream(true);
+                      setCompatLoading(true);
+                      return;
+                    }
+                    setCompatLoading(false);
+                    setVideoErr(
+                      'Browser could not play this file natively (it may use an unsupported container or audio/video codec, or the file may no longer exist on disk).',
+                    );
+                  }}
+                  className="max-h-[75vh] w-full rounded-lg bg-black"
+                />
+              </div>
             )}
           </div>
         </div>

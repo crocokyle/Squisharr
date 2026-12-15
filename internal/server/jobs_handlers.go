@@ -5,9 +5,11 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/crocokyle/Squisharr/internal/db"
 	"github.com/crocokyle/Squisharr/internal/preview"
@@ -279,6 +281,10 @@ func (s *Server) handleStreamFile(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "media file missing on disk"})
 		return
 	}
+	if r.URL.Query().Get("compat") == "1" {
+		s.serveCompatMP4(w, r, mf, info)
+		return
+	}
 	switch strings.ToLower(filepath.Ext(mf.Path)) {
 	case ".mp4", ".m4v":
 		w.Header().Set("Content-Type", "video/mp4")
@@ -290,6 +296,87 @@ func (s *Server) handleStreamFile(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "video/quicktime")
 	}
 	http.ServeFile(w, r, mf.Path)
+}
+
+func (s *Server) serveCompatMP4(w http.ResponseWriter, r *http.Request, mf *db.MediaFile, info os.FileInfo) {
+	cacheDir := filepath.Join(s.cfg.CacheDir, "preview-streams")
+	if err := os.MkdirAll(cacheDir, 0o755); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	cacheKey := fmt.Sprintf("%d-%d", mf.ID, info.ModTime().UnixNano())
+	cachePath := filepath.Join(cacheDir, cacheKey+".mp4")
+
+	muVal, _ := s.previewStreamLocks.LoadOrStore(cacheKey, &sync.Mutex{})
+	mu := muVal.(*sync.Mutex)
+	mu.Lock()
+	defer mu.Unlock()
+
+	if _, err := os.Stat(cachePath); err != nil {
+		vCodec, vPixFmt, aCodec := parseStreamCodecs(mf.FFprobeJSON)
+		videoArgs := []string{"-c:v", "libx264", "-preset", "ultrafast", "-crf", "23", "-pix_fmt", "yuv420p"}
+		if vCodec == "h264" && !strings.Contains(vPixFmt, "10") && !strings.Contains(vPixFmt, "12") {
+			videoArgs = []string{"-c:v", "copy"}
+		}
+		audioArgs := []string{"-c:a", "aac", "-ac", "2"}
+		if aCodec == "aac" || aCodec == "mp3" {
+			audioArgs = []string{"-c:a", "copy"}
+		}
+
+		tmpPath := cachePath + ".tmp.mp4"
+		_ = os.Remove(tmpPath)
+		args := []string{"-y", "-hide_banner", "-loglevel", "error", "-i", mf.Path, "-map", "0:v:0", "-map", "0:a:0?"}
+		args = append(args, videoArgs...)
+		args = append(args, audioArgs...)
+		args = append(args, "-sn", "-movflags", "+faststart", tmpPath)
+
+		cmd := exec.CommandContext(r.Context(), "ffmpeg", args...)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			_ = os.Remove(tmpPath)
+			writeJSON(w, http.StatusInternalServerError, map[string]string{
+				"error": fmt.Sprintf("compat stream failed: %v (%s)", err, strings.TrimSpace(string(out))),
+			})
+			return
+		}
+		if err := os.Rename(tmpPath, cachePath); err != nil {
+			_ = os.Remove(tmpPath)
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			return
+		}
+	}
+
+	w.Header().Set("Content-Type", "video/mp4")
+	http.ServeFile(w, r, cachePath)
+}
+
+func parseStreamCodecs(ffprobeJSON string) (videoCodec, videoPixFmt, audioCodec string) {
+	if strings.TrimSpace(ffprobeJSON) == "" {
+		return "", "", ""
+	}
+	var parsed struct {
+		Streams []struct {
+			CodecType string `json:"codec_type"`
+			CodecName string `json:"codec_name"`
+			PixFmt    string `json:"pix_fmt"`
+		} `json:"streams"`
+	}
+	if err := json.Unmarshal([]byte(ffprobeJSON), &parsed); err != nil {
+		return "", "", ""
+	}
+	for _, st := range parsed.Streams {
+		switch st.CodecType {
+		case "video":
+			if videoCodec == "" {
+				videoCodec = strings.ToLower(st.CodecName)
+				videoPixFmt = strings.ToLower(st.PixFmt)
+			}
+		case "audio":
+			if audioCodec == "" {
+				audioCodec = strings.ToLower(st.CodecName)
+			}
+		}
+	}
+	return videoCodec, videoPixFmt, audioCodec
 }
 
 func (s *Server) handleGetJobPreview(w http.ResponseWriter, r *http.Request) {
