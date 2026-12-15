@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
-import { RotateCcw, EyeOff, History, XCircle, Cpu, Zap, HardDrive, Trash2, ArrowUp, ArrowDown, ArrowUpDown, ArrowUpToLine, HelpCircle } from 'lucide-react';
+import { RotateCcw, EyeOff, History, XCircle, Cpu, Zap, HardDrive, Trash2, ArrowUp, ArrowDown, ArrowUpDown, ArrowUpToLine, HelpCircle, Play, X } from 'lucide-react';
 import { api, EnrichedJob, formatBytes, formatDurationSec } from '../api';
 import { ViseCompressionBadge, useMaxRatioByLibrary } from './ViseCompressionBadge';
 import { TerminalTicker } from './TerminalTicker';
@@ -41,6 +41,8 @@ export function JobTable({ tab, mode = 'live', refreshKey = 0, searchQuery = '',
   );
   const [deleteTarget, setDeleteTarget] = useState<EnrichedJob | null>(null);
   const [deleteErr, setDeleteErr] = useState('');
+  const [playingFile, setPlayingFile] = useState<{ fileId: number; filePath: string } | null>(null);
+  const [videoErr, setVideoErr] = useState('');
   const [statusTooltipHover, setStatusTooltipHover] = useState(false);
   const [statusTooltipPinned, setStatusTooltipPinned] = useState(false);
   const [statusTooltipPos, setStatusTooltipPos] = useState<{ top: number; left: number } | null>(null);
@@ -809,6 +811,20 @@ export function JobTable({ tab, mode = 'live', refreshKey = 0, searchQuery = '',
                       </button>
                     </>
                   )}
+                  {(tab === 'queue' || tab === 'success' || tab === 'complete') && (
+                    <button
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setVideoErr('');
+                        setPlayingFile({ fileId: job.file_id, filePath: job.file_path });
+                      }}
+                      className="inline-flex items-center rounded-md bg-sky-500/15 p-1.5 text-sky-300 hover:bg-sky-500/25"
+                      title="Play Video"
+                      aria-label="Play Video"
+                    >
+                      <Play className="h-3.5 w-3.5" />
+                    </button>
+                  )}
                   <button
                     onClick={(e) => {
                       e.stopPropagation();
@@ -960,6 +976,57 @@ export function JobTable({ tab, mode = 'live', refreshKey = 0, searchQuery = '',
                 Delete File
               </button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {playingFile && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 p-4 backdrop-blur-sm"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Video Player"
+          onClick={() => setPlayingFile(null)}
+        >
+          <div
+            className="w-full max-w-4xl rounded-xl border border-neutral-800 bg-neutral-950 p-4 shadow-2xl space-y-3"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div className="min-w-0">
+                <h3 className="truncate text-sm font-semibold text-white">
+                  {playingFile.filePath.split(/[/\\]/).pop() || playingFile.filePath}
+                </h3>
+                <p className="truncate font-mono text-[11px] text-neutral-500">{playingFile.filePath}</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPlayingFile(null)}
+                aria-label="Close Video Player"
+                className="rounded-lg p-1.5 text-neutral-400 hover:bg-neutral-900 hover:text-white"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            {videoErr ? (
+              <div className="rounded-lg border border-rose-500/30 bg-rose-500/10 p-4 text-xs text-rose-300">
+                {videoErr}
+              </div>
+            ) : (
+              <video
+                key={playingFile.fileId}
+                src={`/api/files/${playingFile.fileId}/stream`}
+                controls
+                autoPlay
+                playsInline
+                onError={() =>
+                  setVideoErr(
+                    'Browser could not play this file natively (it may use an unsupported container or audio/video codec, or the file may no longer exist on disk).',
+                  )
+                }
+                className="max-h-[75vh] w-full rounded-lg bg-black"
+              />
+            )}
           </div>
         </div>
       )}

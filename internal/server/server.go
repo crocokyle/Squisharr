@@ -206,6 +206,7 @@ func (s *Server) Handler() http.Handler {
 	api.HandleFunc("GET /api/jobs/{id}/log", s.handleGetJobLog)
 	api.HandleFunc("GET /api/jobs/{id}/preview/{kind}", s.handleGetJobPreview)
 	api.HandleFunc("GET /api/files/{id}/history", s.handleFileHistory)
+	api.HandleFunc("GET /api/files/{id}/stream", s.handleStreamFile)
 	api.HandleFunc("GET /api/trivia/status", s.handleGetTriviaStatus)
 	api.HandleFunc("GET /api/trivia/round", s.handleGetTriviaRound)
 

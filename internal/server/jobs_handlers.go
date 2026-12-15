@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 
@@ -260,6 +261,35 @@ func (s *Server) handleFileHistory(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	writeJSON(w, http.StatusOK, jobs)
+}
+
+func (s *Server) handleStreamFile(w http.ResponseWriter, r *http.Request) {
+	fileID, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil || fileID <= 0 {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid file id"})
+		return
+	}
+	mf, err := s.store.GetMediaFile(fileID)
+	if err != nil {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "file not found"})
+		return
+	}
+	info, err := os.Stat(mf.Path)
+	if err != nil || info.IsDir() {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "media file missing on disk"})
+		return
+	}
+	switch strings.ToLower(filepath.Ext(mf.Path)) {
+	case ".mp4", ".m4v":
+		w.Header().Set("Content-Type", "video/mp4")
+	case ".webm":
+		w.Header().Set("Content-Type", "video/webm")
+	case ".mkv":
+		w.Header().Set("Content-Type", "video/x-matroska")
+	case ".mov":
+		w.Header().Set("Content-Type", "video/quicktime")
+	}
+	http.ServeFile(w, r, mf.Path)
 }
 
 func (s *Server) handleGetJobPreview(w http.ResponseWriter, r *http.Request) {
