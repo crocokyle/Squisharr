@@ -946,6 +946,9 @@ func (d *DB) UpsertMediaFile(f *MediaFile) error {
 
 // CreateJob inserts a new Job into a file's Job History.
 func (d *DB) CreateJob(j *Job) error {
+	if j != nil && (j.Status == JobStatusSuccess || j.Status == JobStatusFailed || j.Status == JobStatusSkipped) {
+		d.throughputCache.Clear()
+	}
 	if j.QueuedAt.IsZero() {
 		j.QueuedAt = time.Now().UTC()
 	}
