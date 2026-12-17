@@ -291,6 +291,31 @@ func (s *Server) countReadyTriviaTitles() (int, error) {
 	return len(seen), nil
 }
 
+func (s *Server) getTriviaHighScores() map[string]int {
+	scores := map[string]int{
+		"overall": 0,
+		"easy":    0,
+		"medium":  0,
+		"hard":    0,
+	}
+	if s.store == nil {
+		return scores
+	}
+	for k, settingKey := range map[string]string{
+		"overall": "trivia_high_score",
+		"easy":    "trivia_high_score_easy",
+		"medium":  "trivia_high_score_medium",
+		"hard":    "trivia_high_score_hard",
+	} {
+		if raw, err := s.store.GetAppSetting(settingKey); err == nil && raw != "" {
+			if n, err := strconv.Atoi(strings.TrimSpace(raw)); err == nil && n > 0 {
+				scores[k] = n
+			}
+		}
+	}
+	return scores
+}
+
 func (s *Server) handleGetTriviaStatus(w http.ResponseWriter, r *http.Request) {
 	if s.store == nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "database unavailable"})
@@ -301,10 +326,50 @@ func (s *Server) handleGetTriviaStatus(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
 	}
+	highScores := s.getTriviaHighScores()
 	writeJSON(w, http.StatusOK, map[string]any{
 		"unlocked":       readyCount >= minTriviaQuestions,
 		"ready_count":    readyCount,
 		"required_count": minTriviaQuestions,
+		"high_score":     highScores["overall"],
+		"high_scores":    highScores,
+	})
+}
+
+func (s *Server) handleSubmitTriviaHighScore(w http.ResponseWriter, r *http.Request) {
+	if s.store == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "database unavailable"})
+		return
+	}
+	var req struct {
+		Score      int    `json:"score"`
+		Difficulty string `json:"difficulty"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid request body"})
+		return
+	}
+	if req.Score < 0 {
+		req.Score = 0
+	}
+	diff := strings.ToLower(strings.TrimSpace(req.Difficulty))
+	if diff != "easy" && diff != "hard" {
+		diff = "medium"
+	}
+	scores := s.getTriviaHighScores()
+	isNewOverall := req.Score > scores["overall"]
+	if isNewOverall {
+		_ = s.store.SetAppSetting("trivia_high_score", strconv.Itoa(req.Score))
+		scores["overall"] = req.Score
+	}
+	if req.Score > scores[diff] {
+		_ = s.store.SetAppSetting("trivia_high_score_"+diff, strconv.Itoa(req.Score))
+		scores[diff] = req.Score
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"high_score":    scores["overall"],
+		"high_scores":   scores,
+		"is_new_record": isNewOverall,
 	})
 }
 
@@ -316,6 +381,10 @@ func (s *Server) handleGetTriviaRound(w http.ResponseWriter, r *http.Request) {
 	mode := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("difficulty")))
 	if mode != "easy" && mode != "hard" {
 		mode = "medium"
+	}
+	gameMode := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("mode")))
+	if gameMode != "classic" {
+		gameMode = "high_score"
 	}
 
 	candidates, allPaths, err := s.store.ListTriviaData()
@@ -355,7 +424,10 @@ func (s *Server) handleGetTriviaRound(w http.ResponseWriter, r *http.Request) {
 	}
 	byDiff := map[string][]readyItem{}
 	seenSampleTitles := make(map[string]bool)
-	const maxAnalyzed = 45
+	maxAnalyzed := 45
+	if gameMode == "high_score" {
+		maxAnalyzed = 500
+	}
 	analyzed := 0
 	for _, c := range candidates {
 		if analyzed >= maxAnalyzed {
@@ -487,43 +559,55 @@ func (s *Server) handleGetTriviaRound(w http.ResponseWriter, r *http.Request) {
 		tierOrder = []string{"hard", "medium", "easy"}
 	}
 
-	for _, tier := range tierOrder {
-		want := quotas[tier]
-		picked := 0
-		for _, item := range byDiff[tier] {
-			if picked >= want || len(questions) >= 10 {
-				break
-			}
-			if q, ok := buildQuestion(item); ok {
-				questions = append(questions, q)
-				totalPossible += q.Points
-				picked++
-			}
-		}
-	}
-
-	// Backfill up to 10 from any remaining tiers if a bucket was short.
-	if len(questions) < 10 {
+	if gameMode == "high_score" {
 		for _, tier := range tierOrder {
 			for _, item := range byDiff[tier] {
-				if len(questions) >= 10 {
-					break
-				}
 				if q, ok := buildQuestion(item); ok {
 					questions = append(questions, q)
 					totalPossible += q.Points
 				}
 			}
 		}
-	}
+	} else {
+		for _, tier := range tierOrder {
+			want := quotas[tier]
+			picked := 0
+			for _, item := range byDiff[tier] {
+				if picked >= want || len(questions) >= 10 {
+					break
+				}
+				if q, ok := buildQuestion(item); ok {
+					questions = append(questions, q)
+					totalPossible += q.Points
+					picked++
+				}
+			}
+		}
 
-	rand.Shuffle(len(questions), func(i, j int) { questions[i], questions[j] = questions[j], questions[i] })
+		// Backfill up to 10 from any remaining tiers if a bucket was short.
+		if len(questions) < 10 {
+			for _, tier := range tierOrder {
+				for _, item := range byDiff[tier] {
+					if len(questions) >= 10 {
+						break
+					}
+					if q, ok := buildQuestion(item); ok {
+						questions = append(questions, q)
+						totalPossible += q.Points
+					}
+				}
+			}
+		}
+
+		rand.Shuffle(len(questions), func(i, j int) { questions[i], questions[j] = questions[j], questions[i] })
+	}
 
 	if len(questions) < minTriviaQuestions {
 		writeJSON(w, http.StatusOK, map[string]any{
 			"unlocked":              false,
 			"ready_count":           len(seenSampleTitles),
 			"required_count":        minTriviaQuestions,
+			"mode":                  gameMode,
 			"difficulty":            mode,
 			"questions":             []triviaQuestion{},
 			"total_possible_points": 0,
@@ -535,6 +619,7 @@ func (s *Server) handleGetTriviaRound(w http.ResponseWriter, r *http.Request) {
 		"unlocked":              true,
 		"ready_count":           len(seenSampleTitles),
 		"required_count":        minTriviaQuestions,
+		"mode":                  gameMode,
 		"difficulty":            mode,
 		"questions":             questions,
 		"total_possible_points": totalPossible,

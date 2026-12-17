@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -135,5 +136,48 @@ func TestTriviaUnlockRequiresTenScreenshots(t *testing.T) {
 	_ = json.Unmarshal(recRound2.Body.Bytes(), &roundLocked)
 	if !roundLocked.Unlocked || len(roundLocked.Questions) != 10 {
 		t.Fatalf("expected unlocked round with 10 questions, got unlocked=%v len=%d", roundLocked.Unlocked, len(roundLocked.Questions))
+	}
+
+	// Add 2 more titles and verify high_score mode returns all 12 while classic returns 10.
+	addCompletedWithShot(11)
+	addCompletedWithShot(12)
+
+	recHighRound := httptest.NewRecorder()
+	handler.ServeHTTP(recHighRound, httptest.NewRequest(http.MethodGet, "/api/trivia/round?difficulty=medium&mode=high_score", nil))
+	_ = json.Unmarshal(recHighRound.Body.Bytes(), &roundLocked)
+	if !roundLocked.Unlocked || len(roundLocked.Questions) != 12 {
+		t.Fatalf("expected high_score mode to return all 12 questions, got unlocked=%v len=%d", roundLocked.Unlocked, len(roundLocked.Questions))
+	}
+
+	recClassicRound := httptest.NewRecorder()
+	handler.ServeHTTP(recClassicRound, httptest.NewRequest(http.MethodGet, "/api/trivia/round?difficulty=medium&mode=classic", nil))
+	_ = json.Unmarshal(recClassicRound.Body.Bytes(), &roundLocked)
+	if !roundLocked.Unlocked || len(roundLocked.Questions) != 10 {
+		t.Fatalf("expected classic mode to return 10 questions, got unlocked=%v len=%d", roundLocked.Unlocked, len(roundLocked.Questions))
+	}
+
+	// Submit a high score and verify it persists in status.
+	recHS := httptest.NewRecorder()
+	handler.ServeHTTP(recHS, httptest.NewRequest(http.MethodPost, "/api/trivia/high-score", strings.NewReader(`{"score":420,"difficulty":"medium"}`)))
+	if recHS.Code != http.StatusOK {
+		t.Fatalf("high-score POST HTTP %d: %s", recHS.Code, recHS.Body.String())
+	}
+	var hsResp struct {
+		HighScore   int  `json:"high_score"`
+		IsNewRecord bool `json:"is_new_record"`
+	}
+	_ = json.Unmarshal(recHS.Body.Bytes(), &hsResp)
+	if hsResp.HighScore != 420 || !hsResp.IsNewRecord {
+		t.Fatalf("unexpected high-score response: %+v", hsResp)
+	}
+
+	recStatus3 := httptest.NewRecorder()
+	handler.ServeHTTP(recStatus3, httptest.NewRequest(http.MethodGet, "/api/trivia/status", nil))
+	var st3 struct {
+		HighScore int `json:"high_score"`
+	}
+	_ = json.Unmarshal(recStatus3.Body.Bytes(), &st3)
+	if st3.HighScore != 420 {
+		t.Fatalf("expected persisted high_score 420, got %d", st3.HighScore)
 	}
 }

@@ -61,6 +61,12 @@ export const triviaAudio = {
     playTone(240, 0.18, 'sawtooth', 0.07, 0, 175);
     playTone(175, 0.24, 'sawtooth', 0.06, 0.14, 130);
   },
+  clap(muted: boolean) {
+    if (muted) return;
+    // Crisp clapperboard snap synced with the closing clapstick.
+    playTone(1150, 0.045, 'square', 0.16, 0.12, 340);
+    playTone(290, 0.09, 'triangle', 0.18, 0.13, 110);
+  },
   fanfare(muted: boolean) {
     if (muted) return;
     playTone(523.25, 0.12, 'triangle', 0.12, 0);

@@ -388,8 +388,18 @@ export const api = {
       body: JSON.stringify(subtitle_region ? { file_id, subtitle_region } : { file_id }),
     }),
   getTriviaStatus: () => req<TriviaStatus>('/api/trivia/status'),
-  getTriviaRound: (difficulty: 'easy' | 'medium' | 'hard' = 'medium') =>
-    req<TriviaRound>(`/api/trivia/round?difficulty=${encodeURIComponent(difficulty)}`),
+  getTriviaRound: (
+    difficulty: 'easy' | 'medium' | 'hard' = 'medium',
+    mode: 'high_score' | 'classic' = 'high_score',
+  ) =>
+    req<TriviaRound>(
+      `/api/trivia/round?difficulty=${encodeURIComponent(difficulty)}&mode=${encodeURIComponent(mode)}`,
+    ),
+  submitTriviaHighScore: (score: number, difficulty: 'easy' | 'medium' | 'hard') =>
+    req<{ high_score: number; high_scores: Record<string, number>; is_new_record: boolean }>('/api/trivia/high-score', {
+      method: 'POST',
+      body: JSON.stringify({ score, difficulty }),
+    }),
   getLoggingSettings: () => req<LoggingSettings>('/api/settings/logging'),
   updateLoggingSettings: (payload: { max_logs_per_file: number }) =>
     req<LoggingSettingsUpdateResponse>('/api/settings/logging', {
@@ -414,12 +424,15 @@ export interface TriviaStatus {
   unlocked: boolean;
   ready_count: number;
   required_count: number;
+  high_score?: number;
+  high_scores?: Record<string, number>;
 }
 
 export interface TriviaRound {
   unlocked?: boolean;
   ready_count?: number;
   required_count?: number;
+  mode?: 'high_score' | 'classic' | string;
   difficulty?: string;
   questions: TriviaQuestion[];
   total_possible_points: number;

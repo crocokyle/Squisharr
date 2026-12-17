@@ -210,6 +210,7 @@ func (s *Server) Handler() http.Handler {
 	api.HandleFunc("GET /api/files/{id}/stream", s.handleStreamFile)
 	api.HandleFunc("GET /api/trivia/status", s.handleGetTriviaStatus)
 	api.HandleFunc("GET /api/trivia/round", s.handleGetTriviaRound)
+	api.HandleFunc("POST /api/trivia/high-score", s.handleSubmitTriviaHighScore)
 
 	api.HandleFunc("GET /api/settings", s.handleGetSettings)
 	api.HandleFunc("PUT /api/settings", s.handleUpdateSettings)
