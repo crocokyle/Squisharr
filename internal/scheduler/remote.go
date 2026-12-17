@@ -278,36 +278,35 @@ func (s *Scheduler) ClaimRemoteJob(ctx context.Context, req *nodegrpc.ClaimJobRe
 		// Backpressure: allow 1 local delivery in flight, pause at 2+ pending node deliveries.
 		// On the server delivery queue, scale backpressure dynamically with the adaptive delivery concurrency
 		// (hard pause at max(4, 2*delivTarget), soft ramp at max(2, delivTarget)).
-		if slot != db.WorkerIO {
-			if req.PendingDeliveries >= 2 {
-				return false
-			}
-			delivTarget := 1
-			if s.deliveryPool != nil {
-				delivTarget = s.deliveryPool.Target(s.GetWorkerCounts().IO)
-			}
-			hardPauseAt := int32(max(4, delivTarget*2))
-			softRampAt := int32(max(2, delivTarget))
-			srvPending := s.remoteDeliveryPending.Load()
-			if srvPending >= hardPauseAt {
-				return false
-			}
-			remoteActive := activeGPU + activeCPU
-			if srvPending >= softRampAt && remoteActive >= 1 {
-				return false
-			}
-			// Learned server I/O backpressure: remember the sustainable remote concurrency
-			// for serverIOReprobeTTL instead of oscillating between 0% and 100% I/O wait.
-			srvIOWait := s.GetServerIOWait()
-			if learnedCap := s.effectiveServerIORemoteCap(srvIOWait, remoteActive, time.Now()); learnedCap > 0 && remoteActive >= learnedCap {
-				return false
-			}
-			if srvIOWait >= 75 && remoteActive >= 1 {
-				return false
-			}
-			if srvIOWait >= 55 && remoteActive >= 2 {
-				return false
-			}
+		// Apply to all remote worker types (including IO) so fast remux/copy jobs cannot flood Queued for server.
+		if req.PendingDeliveries >= 2 {
+			return false
+		}
+		delivTarget := 1
+		if s.deliveryPool != nil {
+			delivTarget = s.deliveryPool.Target(s.GetWorkerCounts().IO)
+		}
+		hardPauseAt := int32(max(4, delivTarget*2))
+		softRampAt := int32(max(2, delivTarget))
+		srvPending := s.remoteDeliveryPending.Load()
+		if srvPending >= hardPauseAt {
+			return false
+		}
+		remoteActive := activeGPU + activeCPU + activeIO
+		if srvPending >= softRampAt && remoteActive >= 1 {
+			return false
+		}
+		// Learned server I/O backpressure: remember the sustainable remote concurrency
+		// for serverIOReprobeTTL instead of oscillating between 0% and 100% I/O wait.
+		srvIOWait := s.GetServerIOWait()
+		if learnedCap := s.effectiveServerIORemoteCap(srvIOWait, remoteActive, time.Now()); learnedCap > 0 && remoteActive >= learnedCap {
+			return false
+		}
+		if srvIOWait >= 75 && remoteActive >= 1 {
+			return false
+		}
+		if srvIOWait >= 55 && remoteActive >= 2 {
+			return false
 		}
 		if effectiveLimits != nil {
 			switch slot {
