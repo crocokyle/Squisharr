@@ -88,6 +88,7 @@ type Scheduler struct {
 	openclTonemap         bool
 	remoteOpenCLMu        sync.RWMutex
 	remoteOpenCL          map[string]bool
+	remoteStatusCache     sync.Map
 }
 
 // SetNodeOpenCLTonemap records whether a remote node supports OpenCL HDR->SDR tone-mapping.
@@ -198,6 +199,7 @@ func (s *Scheduler) SetHasOnlineVSRNode(fn func() bool) {
 
 // CancelJob cancels a currently running job by ID, returning true if it was active.
 func (s *Scheduler) CancelJob(jobID string) bool {
+	s.remoteStatusCache.Delete(jobID)
 	if s.burnMeter != nil {
 		s.burnMeter.UnregisterJob(jobID, false, 0)
 	}

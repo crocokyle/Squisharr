@@ -368,6 +368,35 @@ func TestCompileWithOptionsOpenCLTonemap(t *testing.T) {
 	}
 }
 
+func TestCompileNVENCConvertsNon420PixFmt(t *testing.T) {
+	spec := profile.TargetProfileSpec{
+		Video: profile.VideoSpec{
+			Mode:          profile.ModeAnyOf,
+			Codecs:        []string{"hevc"},
+			QualityPreset: profile.QualityBalanced,
+		},
+	}
+	probe := &scanner.ProbeResult{
+		Format: scanner.ProbeFormat{FormatName: "matroska,webm"},
+		Streams: []scanner.ProbeStream{{
+			Index: 0, CodecType: "video", CodecName: "hevc",
+			PixFmt: "yuv444p10le", Width: 1920, Height: 1080,
+		}},
+	}
+	diff := profile.DiffResult{
+		WorkerType: db.WorkerGPU,
+		Tasks: []profile.Task{{
+			Type:        profile.TaskVideoTranscode,
+			TargetCodec: "hevc",
+		}},
+	}
+	cmd := Compile(diff, spec, probe, NVENCProvider{}, "/media/dracula.mkv", "/cache/dracula.tmp.mkv")
+	vfIdx := slices.Index(cmd.Args, "-vf")
+	if vfIdx < 0 || vfIdx+1 >= len(cmd.Args) || !strings.Contains(cmd.Args[vfIdx+1], "format=nv12") {
+		t.Fatalf("expected -vf format=nv12 for yuv444p10le NVENC input, got %v", cmd.Args)
+	}
+}
+
 func TestStripOpenCLToCPUTonemap(t *testing.T) {
 	args := []string{
 		"-y", "-hide_banner",

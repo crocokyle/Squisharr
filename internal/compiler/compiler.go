@@ -160,6 +160,17 @@ func CompileWithOptions(
 		} else if sf != "" {
 			filters = append(filters, sf)
 		}
+		if provider.Name() == "nvenc" && !gpuPipe && !videoTask.TonemapSDR && probe != nil && len(probe.VideoStreams()) > 0 {
+			srcPix := strings.ToLower(probe.VideoStreams()[0].PixFmt)
+			srcCodec := strings.ToLower(probe.VideoStreams()[0].CodecName)
+			if strings.Contains(srcPix, "444") || strings.Contains(srcPix, "422") || (srcCodec == "h264" && strings.Contains(srcPix, "10")) {
+				if tenBit {
+					filters = append(filters, "format=p010le")
+				} else {
+					filters = append(filters, "format=nv12")
+				}
+			}
+		}
 		if len(filters) > 0 {
 			args = append(args, "-vf", strings.Join(filters, ","))
 		}

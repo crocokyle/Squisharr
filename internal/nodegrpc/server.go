@@ -112,8 +112,9 @@ type Hub struct {
 	streamSecret  []byte
 	streamMu      sync.RWMutex
 	streamTokens  map[string]streamTokenEntry
-	cancelMu      sync.RWMutex
-	cancelledJobs map[string]bool
+	cancelMu       sync.RWMutex
+	cancelledJobs  map[string]bool
+	jobStatusCache sync.Map
 	browseMu      sync.Mutex
 	browseStreams map[string]*browseSession
 	onNodeTimeout func(nodeID string)
@@ -1060,8 +1061,25 @@ func (h *Hub) Heartbeat(_ context.Context, req *HeartbeatRequest) (*HeartbeatRes
 		for _, id := range req.ActiveJobIDs {
 			cancelled := h.cancelledJobs[id]
 			if !cancelled && store != nil {
-				if st, found, err := store.GetJobStatus(id); err == nil && (!found || st != db.JobStatusRunning) {
-					cancelled = true
+				now := time.Now()
+				useCached := false
+				if v, ok := h.jobStatusCache.Load(id); ok {
+					if entry, ok2 := v.(struct {
+						cancelled bool
+						checkedAt time.Time
+					}); ok2 && now.Sub(entry.checkedAt) < 5*time.Second {
+						cancelled = entry.cancelled
+						useCached = true
+					}
+				}
+				if !useCached {
+					if st, found, err := store.GetJobStatus(id); err == nil {
+						cancelled = !found || st != db.JobStatusRunning
+						h.jobStatusCache.Store(id, struct {
+							cancelled bool
+							checkedAt time.Time
+						}{cancelled: cancelled, checkedAt: now})
+					}
 				}
 			}
 			if cancelled {

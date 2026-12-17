@@ -19,11 +19,35 @@ import (
 	"github.com/crocokyle/Squisharr/internal/progress"
 )
 
-func (s *Scheduler) ReportRemoteProgress(_ context.Context, req *nodegrpc.JobProgressRequest) (*nodegrpc.JobProgressResponse, error) {
-	if s.store != nil {
-		if st, ok, err := s.store.GetJobStatus(req.JobID); err == nil && (!ok || st != db.JobStatusRunning) {
-			return &nodegrpc.JobProgressResponse{OK: false, Cancelled: true}, nil
+type cachedJobRunning struct {
+	running   bool
+	checkedAt time.Time
+}
+
+const jobStatusCacheTTL = 5 * time.Second
+
+func (s *Scheduler) isRemoteJobRunning(jobID string) bool {
+	if s.store == nil || jobID == "" {
+		return true
+	}
+	now := time.Now()
+	if v, ok := s.remoteStatusCache.Load(jobID); ok {
+		if entry, ok2 := v.(cachedJobRunning); ok2 && now.Sub(entry.checkedAt) < jobStatusCacheTTL {
+			return entry.running
 		}
+	}
+	st, ok, err := s.store.GetJobStatus(jobID)
+	if err != nil {
+		return true
+	}
+	running := ok && st == db.JobStatusRunning
+	s.remoteStatusCache.Store(jobID, cachedJobRunning{running: running, checkedAt: now})
+	return running
+}
+
+func (s *Scheduler) ReportRemoteProgress(_ context.Context, req *nodegrpc.JobProgressRequest) (*nodegrpc.JobProgressResponse, error) {
+	if !s.isRemoteJobRunning(req.JobID) {
+		return &nodegrpc.JobProgressResponse{OK: false, Cancelled: true}, nil
 	}
 	if s.Tracker != nil && (req.Stage != "" || req.Percent > 0 || req.ETASec > 0 || req.FPS > 0 || req.CurrentSizeBytes > 0) {
 		bottleneck := ""
