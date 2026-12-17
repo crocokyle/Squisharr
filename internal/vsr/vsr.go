@@ -832,9 +832,12 @@ def _extract_text_mask(frame_bgr, bx0, by0, bx1, by1, pad_px):
     kernel_th = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k, k))
     tophat = cv2.morphologyEx(gray, cv2.MORPH_TOPHAT, kernel_th)
     blackhat = cv2.morphologyEx(gray, cv2.MORPH_BLACKHAT, kernel_th)
+    bright = (gray >= 175).astype(np.uint8) * 255
+    contrast = ((tophat >= 24) | (blackhat >= 28)).astype(np.uint8) * 255
     bright = (gray >= 170).astype(np.uint8) * 255
     contrast = ((tophat >= 18) | (blackhat >= 22)).astype(np.uint8) * 255
     stroke = cv2.bitwise_or(bright, contrast)
+    stroke = cv2.morphologyEx(stroke, cv2.MORPH_OPEN, np.ones((2, 2), np.uint8))
     stroke = cv2.morphologyEx(stroke, cv2.MORPH_CLOSE, np.ones((3, 5), np.uint8))
     dil_k = max(11, min(17, pad_px * 2 + 3))
     if dil_k % 2 == 0:

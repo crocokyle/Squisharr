@@ -247,7 +247,7 @@ export function DashboardGrid({
                 item.height ? 'overflow-auto' : ''
               } ${
                 editMode
-                  ? `rounded-xl ring-1 transition-all ${
+                  ? `rounded-xl ring-1 transition-[box-shadow,background-color] ${
                       isOver
                         ? 'ring-2 ring-sky-400 bg-sky-500/5'
                         : resizingId === item.id
