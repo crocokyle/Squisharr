@@ -16,18 +16,18 @@ export interface ThemeDef {
 
 export const THEMES: ThemeDef[] = [
   {
-    id: 'oled',
-    name: 'Obsidian',
-    mode: 'dark',
-    description: 'Pure OLED black canvas with high-contrast neutral cards',
-    swatches: { bg: '#000000', card: '#0a0a0a', border: '#262626', text: '#ffffff', accent: '#38bdf8' },
-  },
-  {
     id: 'lofi',
     name: 'Leonida (Default)',
     mode: 'dark',
     description: '8-bit sunset skyline, warm twilight oranges, magenta, and neon mint',
     swatches: { bg: '#140f29', card: '#21173b', border: '#633e8c', text: '#fff6f0', accent: '#ff8c42' },
+  },
+  {
+    id: 'oled',
+    name: 'Obsidian',
+    mode: 'dark',
+    description: 'Pure OLED black canvas with high-contrast neutral cards',
+    swatches: { bg: '#000000', card: '#0a0a0a', border: '#262626', text: '#ffffff', accent: '#38bdf8' },
   },
   {
     id: 'midnight',
