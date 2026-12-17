@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { AlertTriangle, FolderOpen, FolderPlus, LayoutGrid, Trash2, Pencil, Plus, RefreshCw, Save } from 'lucide-react';
+import { AlertTriangle, FolderOpen, FolderPlus, LayoutGrid, Loader2, Trash2, Pencil, Plus, RefreshCw, Save } from 'lucide-react';
 import { api, Library, TargetProfile } from '../api';
 import { FileBrowserModal } from './FileBrowserModal';
 import { LibraryTreemap } from './LibraryTreemap';
@@ -57,6 +57,7 @@ export function SetupWizard({ section = 'all' }: { section?: 'profiles' | 'libra
   const [selectedProfileId, setSelectedProfileId] = useState<number>(0);
   const [libEnabled, setLibEnabled] = useState(true);
   const [libThoroughHealthCheck, setLibThoroughHealthCheck] = useState(false);
+  const [savingProfile, setSavingProfile] = useState(false);
   const [savingLibrary, setSavingLibrary] = useState(false);
   const [rescanningLib, setRescanningLib] = useState(false);
   const [treemapLibraryId, setTreemapLibraryId] = useState<number | null>(null);
@@ -204,6 +205,7 @@ export function SetupWizard({ section = 'all' }: { section?: 'profiles' | 'libra
       return;
     }
     const specJSON = buildSpecJSON();
+    setSavingProfile(true);
     try {
       if (editingProfileId !== null) {
         const updated = await api.updateProfile(editingProfileId, profName.trim(), specJSON);
@@ -218,6 +220,8 @@ export function SetupWizard({ section = 'all' }: { section?: 'profiles' | 'libra
       await load();
     } catch (err) {
       setErrMsg(err instanceof Error ? err.message : 'Failed to save profile');
+    } finally {
+      setSavingProfile(false);
     }
   };
 
@@ -781,8 +785,13 @@ export function SetupWizard({ section = 'all' }: { section?: 'profiles' | 'libra
           </div>
 
           <div className="flex items-center gap-3">
-            <button type="submit" className="rounded-lg bg-sky-500 px-4 py-2 text-sm font-medium text-slate-950 hover:bg-sky-400">
-              {editingProfileId !== null ? 'Save Changes' : 'Create Target Profile'}
+            <button
+              type="submit"
+              disabled={savingProfile}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-sky-500 px-4 py-2 text-sm font-medium text-slate-950 hover:bg-sky-400 disabled:opacity-50"
+            >
+              {savingProfile ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}
+              {savingProfile ? 'Saving...' : editingProfileId !== null ? 'Save Changes' : 'Create Target Profile'}
             </button>
             <button
               type="button"
@@ -1123,7 +1132,7 @@ export function SetupWizard({ section = 'all' }: { section?: 'profiles' | 'libra
                   disabled={savingLibrary}
                   className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-500 px-4 py-2 text-sm font-medium text-slate-950 hover:bg-emerald-400 disabled:opacity-50"
                 >
-                  {editingLibrary ? <Save className="h-4 w-4" /> : <FolderPlus className="h-4 w-4" />}
+                  {savingLibrary ? <Loader2 className="h-4 w-4 animate-spin" /> : editingLibrary ? <Save className="h-4 w-4" /> : <FolderPlus className="h-4 w-4" />}
                   {savingLibrary ? 'Saving...' : editingLibrary ? 'Save Library Settings' : 'Add Library'}
                 </button>
                 <button

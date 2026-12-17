@@ -291,16 +291,18 @@ func (s *Server) handleUpdateProfile(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
 	}
-	_ = s.store.ResetProfileFilesForReevaluation(id)
-	if s.sched != nil {
-		if libs, err := s.store.ListLibraries(); err == nil {
-			for _, lib := range libs {
-				if lib.ProfileID == id && lib.Enabled {
-					_, _ = s.sched.EnqueueLibrary(lib)
+	go func(profileID int64) {
+		_ = s.store.ResetProfileFilesForReevaluation(profileID)
+		if s.sched != nil {
+			if libs, err := s.store.ListLibraries(); err == nil {
+				for _, lib := range libs {
+					if lib.ProfileID == profileID && lib.Enabled {
+						_, _ = s.sched.EnqueueLibrary(lib)
+					}
 				}
 			}
 		}
-	}
+	}(id)
 	writeJSON(w, http.StatusOK, prof)
 }
 
