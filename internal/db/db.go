@@ -1542,20 +1542,43 @@ func (d *DB) ListEnrichedJobsByStatusFiltered(status JobStatus, isTest bool, lim
 		orderClause = `ORDER BY j.priority DESC, COALESCE(j.finished_at, j.queued_at) DESC, j.rowid DESC`
 	}
 	args = append(args, limit)
-	rows, err := d.sql.Query(
-		`SELECT j.id, j.file_id, j.library_id, j.is_test, j.node_id, j.worker_type, j.profile_version,
+	selectCols := `j.id, j.file_id, j.library_id, j.is_test, j.node_id, j.worker_type, j.profile_version,
 			j.task_diff_json, j.ffmpeg_command, j.status, j.exit_code, j.error_summary,
 			j.original_size_bytes, j.output_size_bytes, j.verification_json, j.log_path, j.log_size_bytes,
 			j.queued_at, j.started_at, j.finished_at, j.duration_ms, j.priority, m.path,
-			COALESCE(m.video_codec, ''), COALESCE(m.video_width, 0), COALESCE(m.video_height, 0), COALESCE(l.name, '')
-		FROM jobs j
-		JOIN media_files m ON m.id = j.file_id
-		LEFT JOIN libraries l ON l.id = j.library_id
-		`+filterClause+`
-		`+orderClause+`
-		LIMIT ?`,
-		args...,
-	)
+			COALESCE(m.video_codec, '') AS video_codec, COALESCE(m.video_width, 0) AS video_width,
+			COALESCE(m.video_height, 0) AS video_height, COALESCE(l.name, '') AS library_name`
+	var query string
+	if status == JobStatusSuccess {
+		// Show at most one entry per file (the latest successful run) in Success and Complete tables.
+		query = `SELECT id, file_id, library_id, is_test, node_id, worker_type, profile_version,
+				task_diff_json, ffmpeg_command, status, exit_code, error_summary,
+				original_size_bytes, output_size_bytes, verification_json, log_path, log_size_bytes,
+				queued_at, started_at, finished_at, duration_ms, priority, path,
+				video_codec, video_width, video_height, library_name
+			FROM (
+				SELECT ` + selectCols + `,
+					COALESCE(j.finished_at, j.queued_at) AS sort_ts,
+					j.rowid AS sort_rowid,
+					ROW_NUMBER() OVER (PARTITION BY j.file_id ORDER BY COALESCE(j.finished_at, j.queued_at) DESC, j.rowid DESC) AS rn
+				FROM jobs j
+				JOIN media_files m ON m.id = j.file_id
+				LEFT JOIN libraries l ON l.id = j.library_id
+				` + filterClause + `
+			)
+			WHERE rn = 1
+			ORDER BY sort_ts DESC, sort_rowid DESC
+			LIMIT ?`
+	} else {
+		query = `SELECT ` + selectCols + `
+			FROM jobs j
+			JOIN media_files m ON m.id = j.file_id
+			LEFT JOIN libraries l ON l.id = j.library_id
+			` + filterClause + `
+			` + orderClause + `
+			LIMIT ?`
+	}
+	rows, err := d.sql.Query(query, args...)
 	if err != nil {
 		return nil, err
 	}

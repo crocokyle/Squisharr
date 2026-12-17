@@ -29,7 +29,8 @@ func (d *DB) GetJobStatusCounts(isTest bool) (map[string]int, error) {
 		"complete": 0,
 	}
 	rows, err := d.reader().Query(
-		`SELECT j.status, COUNT(*)
+		`SELECT j.status,
+			CASE WHEN j.status = 'success' THEN COUNT(DISTINCT j.file_id) ELSE COUNT(*) END
 		 FROM jobs j
 		 LEFT JOIN libraries l ON l.id = j.library_id
 		 WHERE j.is_test = ? AND (? = 1 OR j.status != 'queued' OR l.enabled = 1)

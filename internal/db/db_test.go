@@ -987,6 +987,59 @@ func TestBumpJobsPrioritySearchAndCompleteEntries(t *testing.T) {
 	}
 }
 
+func TestSuccessAndCompleteDeduplicateByFileLatestRun(t *testing.T) {
+	store, err := Open(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer store.Close()
+
+	prof, _ := store.CreateProfile("P", `{}`)
+	lib, _ := store.CreateLibrary("Movies", []string{"/media"}, prof.ID, true, false)
+	mf := &MediaFile{LibraryID: lib.ID, Path: "/media/Inception.mkv", SizeBytes: 1200, MtimeNS: 1, Status: FileStatusSuccess}
+	_ = store.UpsertMediaFile(mf)
+
+	tOld := time.Date(2026, 12, 10, 10, 0, 0, 0, time.UTC)
+	tNew := time.Date(2026, 12, 12, 10, 0, 0, 0, time.UTC)
+	outOld := int64(1500)
+	outNew := int64(1200)
+
+	_ = store.CreateJob(&Job{
+		ID: "run-old", FileID: mf.ID, LibraryID: lib.ID, WorkerType: WorkerGPU,
+		ProfileVersion: 1, Status: JobStatusSuccess, OriginalSizeBytes: 2000, OutputSizeBytes: &outOld,
+		QueuedAt: tOld, FinishedAt: &tOld,
+	})
+	_ = store.CreateJob(&Job{
+		ID: "run-new", FileID: mf.ID, LibraryID: lib.ID, WorkerType: WorkerGPU,
+		ProfileVersion: 2, Status: JobStatusSuccess, OriginalSizeBytes: 1500, OutputSizeBytes: &outNew,
+		QueuedAt: tNew, FinishedAt: &tNew,
+	})
+
+	successRows, err := store.ListEnrichedJobsByStatusFiltered(JobStatusSuccess, false, 50, "")
+	if err != nil {
+		t.Fatalf("ListEnrichedJobsByStatusFiltered: %v", err)
+	}
+	if len(successRows) != 1 || successRows[0].ID != "run-new" || successRows[0].ProfileVersion != 2 {
+		t.Fatalf("expected 1 deduplicated success row for latest run-new, got %+v", successRows)
+	}
+
+	completeRows, err := store.ListCompleteEntries(false, 50, "")
+	if err != nil {
+		t.Fatalf("ListCompleteEntries: %v", err)
+	}
+	if len(completeRows) != 1 || completeRows[0].ID != "run-new" {
+		t.Fatalf("expected 1 deduplicated complete row for latest run-new, got %+v", completeRows)
+	}
+
+	counts, err := store.GetJobStatusCounts(false)
+	if err != nil {
+		t.Fatalf("GetJobStatusCounts: %v", err)
+	}
+	if counts["success"] != 1 || counts["complete"] != 1 {
+		t.Fatalf("expected deduplicated counts success=1 complete=1, got %+v", counts)
+	}
+}
+
 func TestGetThroughputStats10MinuteBuckets(t *testing.T) {
 	store, err := Open(filepath.Join(t.TempDir(), "test.db"))
 	if err != nil {
