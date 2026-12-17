@@ -1280,15 +1280,27 @@ func (d *DB) UpdateMediaFileStatus(fileID int64, status FileStatus, newPath stri
 	return err
 }
 
-// ResetProfileFilesForReevaluation resets previously compliant/succeeded files in libraries
-// using profileID back to 'pending' so profile edits are re-evaluated.
+// ResetProfileFilesForReevaluation resets previously compliant/succeeded/queued files in libraries
+// using profileID back to 'pending' and clears stale queued transcode jobs so profile edits are re-evaluated.
 func (d *DB) ResetProfileFilesForReevaluation(profileID int64) error {
 	now := time.Now().UTC()
+	if _, err := d.sql.Exec(
+		`DELETE FROM jobs
+		 WHERE status = ?
+		   AND library_id IN (SELECT id FROM libraries WHERE profile_id = ?)
+		   AND task_diff_json NOT LIKE '%subtitle_removal%'`,
+		string(JobStatusQueued), profileID,
+	); err != nil {
+		return err
+	}
 	_, err := d.sql.Exec(
 		`UPDATE media_files SET status = ?, updated_at = ?
 		 WHERE library_id IN (SELECT id FROM libraries WHERE profile_id = ?)
-		   AND status IN (?, ?)`,
-		string(FileStatusPending), now, profileID, string(FileStatusCompliant), string(FileStatusSuccess),
+		   AND status IN (?, ?, ?)
+		   AND id NOT IN (SELECT file_id FROM jobs WHERE status IN (?, ?))`,
+		string(FileStatusPending), now, profileID,
+		string(FileStatusCompliant), string(FileStatusSuccess), string(FileStatusQueued),
+		string(JobStatusQueued), string(JobStatusRunning),
 	)
 	return err
 }
