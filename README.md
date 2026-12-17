@@ -1,33 +1,12 @@
 # Squisharr
 
-Declarative media transcoder with GPU/CPU/I/O worker pools, distributed remote `squisharr-node` workers, smart Test Mode sampling, and a live customizable web dashboard.
+Shrink your video library without losing quality. Point Squisharr at your media folders, pick the formats you want, and let your server and spare PCs handle the rest from a single web UI.
 
 ![Squisharr Dashboard](docs/dashboard.png)
 
-![Squisharr Active Jobs Table](docs/active-jobs-table.png)
-
-![Squisharr Active Jobs Graph](docs/active-jobs-graph.png)
-
-## Features
-
-- **Declarative Target Profiles**: Choose your target container (`mkv`, `mp4`, `m4v`, `webm`, `mov`), video codecs (`hevc`, `av1`, `h264`, `vp9`), quality presets or custom `cq` / `10-bit` / bitrate caps, resolution limits, HDR / Dolby Vision Profile 5 handling, audio & subtitle rules, and size guardrails.
-- **Siloed Worker Pools & Intelligent Hardware Queuing**: Separate **GPU** (video), **CPU** (audio), and **I/O** (remux/copy) concurrency pools with automatic bottleneck detection and dynamic auto-scaling.
-- **Distributed Remote Nodes (`squisharr-node`)**: Offload transcodes to extra Linux or Windows machines over gRPC (`9494`) with UI-generated pairing tokens, live progress streaming, and automatic node updates.
-- **Live Active Jobs Graph & Table**: Watch files move between your Server, Library Disk, and Remote Nodes in real time with live per-file compression ratios, or switch to the **Table** view and **Complete** tab. Drag nodes, zoom/pan, resize cards, or click the **Pencil** icon in the header to rearrange the entire Dashboard.
-- **WinDirStat-Style Storage Map**: Open **Storage Map** on any library in Settings to inspect folder/file sizes and video codecs with an interactive treemap.
-- **Smart Test Mode**: Automatically picks one file per unique media signature and transcodes into an isolated output folder so you can verify your profile before running on your live library.
-- **Before / After Frame Quality Comparison**: For every video transcode, Squisharr automatically samples the peak-bitrate frame from the source and output so you can interactively inspect visual quality in the File Job History drawer.
-- **Node Scheduling**: Configure a 7×24 active-hours grid per node with **Active**, **Off** (graceful drain), and **Custom Worker Limits** modes so nodes only process during the hours you choose.
-
-![Squisharr Before/After Frame Quality Comparison](docs/before-after.gif)
-
-![Squisharr Node Scheduling](docs/node-scheduling.gif)
-
-![Squisharr Library Storage Map](docs/storage-map.png)
-
 ---
 
-## Quick Start (Docker Compose)
+## Quick Start
 
 1. Open [docker-compose.yml](docker-compose.yml) and change `./sample-media:/media` to your media folder.
 2. Start Squisharr:
@@ -35,66 +14,79 @@ Declarative media transcoder with GPU/CPU/I/O worker pools, distributed remote `
    docker compose up -d
    ```
 3. Open **http://localhost:8484** in your browser.
+4. Create a **Profile** (Settings → Profiles), add a **Library** (Settings → Libraries), and press **Play** in the top bar.
 
-> **Note:** `docker-compose.yml` enables NVIDIA GPU acceleration (`NVENC`/`NVDEC`). If you don't have an NVIDIA GPU, remove the `deploy.resources.reservations.devices` block and Squisharr will use CPU encoding automatically.
+> **NVIDIA GPU note:** `docker-compose.yml` enables NVIDIA NVENC/NVDEC out of the box. If you don't have an NVIDIA GPU, remove the `deploy.resources.reservations.devices` section and Squisharr will use CPU encoding.
 
 ---
 
-## Simple User Guide
+## Features
 
-1. **Create a Profile** (**Settings → Profiles → New Profile**)
-   Pick what you want your media to look like (for example: `MKV`, `HEVC`, `1080p` max, `AAC` audio).
-2. **Add Your Library** (**Settings → Libraries → New Library**)
-   Point it at `/media` (or a subfolder), attach your Profile, and save. Squisharr scans your library and queues any files that don't match your profile. Click **Storage Map** on any library to see what's taking up space.
-3. **Try Test Mode First (Optional)** (**Test Mode**)
-   Click **Test Profile** to transcode a small diverse sample into `/cache/test-output` without modifying your original files.
-4. **Press Play** (**Top Header Play Button**)
-   Click **Play** in the top bar to start processing. Adjust worker limits (or leave **Auto Scaling** enabled), and optionally pair extra computers under **Settings → Nodes** & **Node Downloads**.
+### Live Dashboard & Hardware Metrics
+Track queue ETA, conversion progress, total space saved, and per-node CPU, GPU, encoder, decoder, and I/O charts in real time. Rearrange or resize any dashboard card with the **Pencil** icon in the header.
+
+![Squisharr Metrics and Active Jobs Table](docs/active-jobs-table.png)
+
+### Active Jobs Table & Graph
+Watch files move between your Server, Library Disk, and Remote Nodes in real time. Switch between the **Table** view (with live FPS, ETA, bottleneck hints, and compression ratios) and the **Graph** view.
+
+![Squisharr Active Jobs Graph](docs/active-jobs-graph.gif)
+
+### Before / After Quality Slider
+Every video transcode saves a peak-bitrate screenshot from both the source and output so you can drag the slider to compare quality before keeping the result.
+
+![Squisharr Before/After Frame Quality Comparison](docs/before-after.gif)
+
+### Built-In Web Video Player
+Click the **Play** button on any queued, succeeded, or completed job to preview the video directly in your browser (with automatic MP4 remux/transcode fallback for MKV and HEVC files).
+
+![Squisharr Built-in Video Player](docs/video-player.png)
+
+### Library Storage Map
+Open **Storage Map** on any library to see which shows, movies, and codecs are taking up the most space.
+
+![Squisharr Library Storage Map](docs/storage-map.png)
+
+### Node Scheduling & Remote Workers
+Pair extra Linux or Windows machines with `squisharr-node` to share the workload, and set a 7×24 schedule per node (**Active**, **Off**, or **Custom Worker Limits**).
+
+![Squisharr Node Scheduling](docs/node-scheduling.gif)
+
+### Burned-In Subtitle Removal (Beta)
+Remove hardcoded subtitles using PaddleOCR, RAFT optical flow, and LaMa inpainting on your server or GPU nodes — with an optional **Draw Region** box to target where subtitles appear.
+
+![Squisharr Burned-In Subtitle Removal](docs/subtitle-removal.png)
+
+### Frame Trivia
+Once 10 jobs with preview screenshots are complete, play **Frame Trivia** right in the web UI — choose **High Score** (3 strikes and you're out) or a **Classic 10** round.
+
+![Squisharr Frame Trivia Setup](docs/frame-trivia-setup.png)
+
+![Squisharr Frame Trivia Question](docs/frame-trivia.png)
+
+![Squisharr Frame Trivia Strike](docs/frame-trivia-strike.png)
+
+### Additional Tools
+- **Custom Target Profiles**: Pick your container (`mkv`, `mp4`, `m4v`, `webm`, `mov`), video codec (`hevc`, `av1`, `h264`, `vp9`), quality preset or custom `cq` / bitrate cap, max resolution, HDR10 preservation or SDR tonemapping, audio/subtitle language filters, and size guardrails.
+- **Test Mode**: Try your profile on one sample per unique media type in `/cache/test-output` without touching your real library.
+- **Auto Scaling**: Let Squisharr adjust GPU, CPU, and I/O worker counts automatically, or switch to manual limits at any time.
 
 ---
 
 ## Configuration
 
-Environment variables can be set in [docker-compose.yml](docker-compose.yml):
+Set environment variables in [docker-compose.yml](docker-compose.yml):
 
 | Variable | Default | Description |
 | --- | --- | --- |
-| `SQUISHARR_PORT` | `8484` | HTTP web UI & API port |
-| `SQUISHARR_GRPC_PORT` | `9494` | gRPC hub port for remote `squisharr-node` workers |
-| `SQUISHARR_CONFIG_DIR` | `/config` (or `./config`) | Config & SQLite directory |
-| `SQUISHARR_CACHE_DIR` | `/cache` (or `./cache`) | Temporary transcode & Test Mode output directory |
-| `SQUISHARR_DOWNLOADS_DIR` | `/usr/local/share/squisharr/downloads` (or `./bin/downloads`) | Directory serving `squisharr-node` binaries for download/auto-update |
-| `SQUISHARR_DB_PATH` | `<config>/squisharr.db` | SQLite database path |
-| `SQUISHARR_LOGS_DIR` | `<config>/logs` | Per-job FFmpeg log directory |
-| `SQUISHARR_AUTH_ENABLED` | `false` | Enable session-based login |
+| `SQUISHARR_PORT` | `8484` | Web UI & API port |
+| `SQUISHARR_GRPC_PORT` | `9494` | Port for remote `squisharr-node` workers |
+| `SQUISHARR_CONFIG_DIR` | `/config` (or `./config`) | Config & SQLite database folder |
+| `SQUISHARR_CACHE_DIR` | `/cache` (or `./cache`) | Temporary transcode & Test Mode folder |
+| `SQUISHARR_AUTH_ENABLED` | `false` | Enable web login |
 | `SQUISHARR_AUTH_USERNAME` | `admin` | Login username when auth is enabled |
 | `SQUISHARR_AUTH_PASSWORD` | `""` | Login password when auth is enabled |
-| `SQUISHARR_LOG_RETENTION_MAX_BYTES` | `10737418240` | Max log storage (10 GiB) |
-| `SQUISHARR_LOG_RETENTION_MAX_JOBS` | `20` | Max retained job logs per file |
-| `SQUISHARR_LOG_RETENTION_MAX_DAYS` | `90` | Max log age in days |
 | `PUID` / `PGID` | `1000` | User/group IDs inside the container |
-
----
-
-## Development & Testing
-
-### Go Unit Tests
-```bash
-go test ./...
-```
-
-### Playwright E2E UI Tests (via Docker)
-With Squisharr running on `http://localhost:8484`:
-```powershell
-.\scripts\run-e2e.ps1
-```
-This runs the Chromium E2E suite in [web/e2e/squisharr.spec.ts](web/e2e/squisharr.spec.ts) inside `mcr.microsoft.com/playwright:v1.52.0-noble` without requiring Node.js on the host.
-
-### Regenerate Sample Test Library
-To wipe and regenerate `./sample-media` with 240 thirty-minute heuristic test videos and trigger a library scan:
-```powershell
-.\scripts\regen-test-library.ps1 -TriggerScan
-```
 
 ---
 
