@@ -8,7 +8,7 @@ import {
   Tooltip,
   CartesianGrid,
 } from 'recharts';
-import { Cpu, HardDrive, Zap, Minus, Plus, Clock, Database, CheckCircle2, Server, Settings, AlertTriangle } from 'lucide-react';
+import { ChevronDown, ChevronRight, Cpu, HardDrive, Zap, Minus, Plus, Clock, Database, CheckCircle2, Server, Settings, AlertTriangle } from 'lucide-react';
 import { api, DashboardStats, formatBytes, formatDurationSec, NodeUtilizationResponse, RemoteNode, WorkerCounts } from '../api';
 import { RunPauseControl } from './RunPauseControl';
 import { NodeSettingsModal } from './NodeSettingsModal';
@@ -53,7 +53,26 @@ export function Dashboard({
   const [nodes, setNodes] = useState<RemoteNode[]>([]);
   const [intelligentQueuing, setIntelligentQueuing] = useState<boolean>(true);
   const [editingNode, setEditingNode] = useState<RemoteNode | null>(null);
+  const [nodesCollapsed, setNodesCollapsed] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('squisharr_nodes_collapsed') === '1';
+    } catch {
+      return false;
+    }
+  });
   const [util, setUtil] = useState<NodeUtilizationResponse>({ nodes: [], series: [] });
+
+  const toggleNodesCollapsed = () => {
+    setNodesCollapsed((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem('squisharr_nodes_collapsed', next ? '1' : '0');
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  };
 
   const load = () => {
     api.dashboardStats(granularity, mode)
@@ -256,13 +275,28 @@ export function Dashboard({
 
   const nodesWorkersCard = mode === 'live' && (
     <div className="rounded-xl border border-neutral-800/80 bg-neutral-950 overflow-hidden">
-          <div className="flex items-center justify-between border-b border-neutral-800/80 px-5 py-3">
+          <button
+            type="button"
+            onClick={toggleNodesCollapsed}
+            aria-expanded={!nodesCollapsed}
+            className={`flex w-full items-center justify-between px-5 py-3 text-left transition-colors hover:bg-neutral-900/40 ${
+              nodesCollapsed ? '' : 'border-b border-neutral-800/80'
+            }`}
+          >
             <div className="flex items-center gap-2">
+              {nodesCollapsed ? (
+                <ChevronRight className="h-4 w-4 text-neutral-400" />
+              ) : (
+                <ChevronDown className="h-4 w-4 text-neutral-400" />
+              )}
               <Server className="h-4 w-4 text-sky-400" />
               <h2 className="text-sm font-semibold text-white">Nodes & Workers</h2>
             </div>
-            <span className="text-xs text-neutral-500">{nodes.length} {nodes.length === 1 ? 'node' : 'nodes'}</span>
-          </div>
+            <span className="text-xs text-neutral-500">
+              {nodes.filter((n) => n.online).length}/{nodes.length} online
+            </span>
+          </button>
+          {!nodesCollapsed && (
           <div className="divide-y divide-neutral-800/60">
             {nodes.map((node) => (
               <div key={node.node_id} className="flex flex-wrap items-center justify-between gap-4 px-5 py-3.5">
@@ -393,6 +427,7 @@ export function Dashboard({
               </div>
             ))}
           </div>
+          )}
         </div>
   );
 
