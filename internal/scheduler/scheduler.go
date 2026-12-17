@@ -678,7 +678,7 @@ func (s *Scheduler) EnqueueLibrary(lib db.Library) (int, error) {
 			continue
 		}
 		diff := profile.Evaluate(spec, &probe, mf.Path)
-		if diff.Compliant {
+		if diff.Compliant || len(diff.Tasks) == 0 {
 			_ = s.store.UpdateMediaFileStatus(mf.ID, db.FileStatusCompliant, "")
 			continue
 		}

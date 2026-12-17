@@ -380,6 +380,11 @@ func (s *Scheduler) ClaimRemoteJob(ctx context.Context, req *nodegrpc.ClaimJobRe
 		if profile.IsSubtitleRemovalTaskJSON(job.TaskDiffJSON) {
 			return nil, false
 		}
+		if strings.TrimSpace(job.TaskDiffJSON) == "null" {
+			_ = s.store.MarkJobCancelled(job.ID)
+			_ = s.store.UpdateMediaFileStatus(job.FileID, db.FileStatusCompliant, "")
+			return nil, false
+		}
 		if !slotAvailable(slot) {
 			return nil, false
 		}
