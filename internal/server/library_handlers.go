@@ -157,6 +157,11 @@ func (s *Server) runLibraryScanSync(ctx context.Context, lib db.Library) {
 	if pErr := s.store.PruneOutOfScopeFilesForLibrary(lib.ID, lib.Paths); pErr != nil {
 		log.Printf("Prune out-of-scope files warning for %q (id=%d): %v", lib.Name, lib.ID, pErr)
 	}
+	if pruned, reset, rErr := s.store.ReconcileOrphanedQueuedFiles(lib.ID); rErr != nil {
+		log.Printf("Reconcile orphaned queued files warning for %q (id=%d): %v", lib.Name, lib.ID, rErr)
+	} else if pruned > 0 || reset > 0 {
+		log.Printf("Reconciled orphaned queued files for %q (id=%d): pruned=%d reset=%d", lib.Name, lib.ID, pruned, reset)
+	}
 	s.scanMu.Lock()
 	s.scanState = ScanState{
 		Active:      true,

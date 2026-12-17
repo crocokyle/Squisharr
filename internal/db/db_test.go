@@ -2,6 +2,7 @@ package db
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -1094,5 +1095,57 @@ func TestMarkLocalRunningJobsInterruptedPreservesRemote(t *testing.T) {
 	}
 	if !ok2 || stRemote != JobStatusRunning {
 		t.Fatalf("expected j-remote still running, got %q (ok=%v)", stRemote, ok2)
+	}
+}
+
+func TestReconcileOrphanedQueuedFiles(t *testing.T) {
+	mediaDir := t.TempDir()
+	store, err := Open(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer store.Close()
+
+	prof, _ := store.CreateProfile("P", `{}`)
+	lib, _ := store.CreateLibrary("Movies", []string{mediaDir}, prof.ID, true, false)
+
+	existingPath := filepath.Join(mediaDir, "exists.mkv")
+	if err := os.WriteFile(existingPath, []byte("ok"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	livePath := filepath.Join(mediaDir, "live.mkv")
+	if err := os.WriteFile(livePath, []byte("ok"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	missingPath := filepath.Join(mediaDir, "missing.m2ts")
+
+	mfExist := &MediaFile{LibraryID: lib.ID, Path: existingPath, SizeBytes: 2, MtimeNS: 1, Status: FileStatusQueued}
+	mfLive := &MediaFile{LibraryID: lib.ID, Path: livePath, SizeBytes: 2, MtimeNS: 1, Status: FileStatusQueued}
+	mfMissing := &MediaFile{LibraryID: lib.ID, Path: missingPath, SizeBytes: 2, MtimeNS: 1, Status: FileStatusQueued}
+	for _, mf := range []*MediaFile{mfExist, mfLive, mfMissing} {
+		if err := store.UpsertMediaFile(mf); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_ = store.CreateJob(&Job{ID: "j-live", FileID: mfLive.ID, LibraryID: lib.ID, WorkerType: WorkerGPU, ProfileVersion: 1, Status: JobStatusQueued, QueuedAt: time.Now().UTC()})
+
+	pruned, reset, err := store.ReconcileOrphanedQueuedFiles(lib.ID)
+	if err != nil {
+		t.Fatalf("ReconcileOrphanedQueuedFiles: %v", err)
+	}
+	if pruned != 1 || reset != 1 {
+		t.Fatalf("expected pruned=1 reset=1, got pruned=%d reset=%d", pruned, reset)
+	}
+
+	gotExist, err := store.GetMediaFile(mfExist.ID)
+	if err != nil || gotExist.Status != FileStatusPending {
+		t.Fatalf("expected existing orphan reset to pending, got %+v (err=%v)", gotExist, err)
+	}
+	gotLive, err := store.GetMediaFile(mfLive.ID)
+	if err != nil || gotLive.Status != FileStatusQueued {
+		t.Fatalf("expected live queued file untouched, got %+v (err=%v)", gotLive, err)
+	}
+	if _, err := store.GetMediaFile(mfMissing.ID); err == nil {
+		t.Fatalf("expected missing orphan without jobs to be deleted")
 	}
 }

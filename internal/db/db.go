@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"os"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -461,6 +462,66 @@ func (d *DB) PruneOutOfScopeFilesForLibrary(libraryID int64, roots []string) err
 	}
 	_, err = d.pruneMediaFileIDs(toDelete)
 	return err
+}
+
+// ReconcileOrphanedQueuedFiles finds media_files in libraryID stuck in 'queued' status
+// with no live queued/running job: files missing on disk are pruned (or marked 'ignored'
+// if a historical job references them), and files still on disk are reset to 'pending'.
+func (d *DB) ReconcileOrphanedQueuedFiles(libraryID int64) (pruned int64, reset int64, err error) {
+	rows, err := d.sql.Query(
+		`SELECT id, path FROM media_files
+		 WHERE library_id = ? AND status = ?
+		   AND id NOT IN (SELECT file_id FROM jobs WHERE status IN (?, ?) AND is_test = 0)`,
+		libraryID, string(FileStatusQueued), string(JobStatusQueued), string(JobStatusRunning),
+	)
+	if err != nil {
+		return 0, 0, err
+	}
+	defer rows.Close()
+
+	var toPrune []int64
+	var toReset []int64
+	for rows.Next() {
+		var id int64
+		var p string
+		if err := rows.Scan(&id, &p); err != nil {
+			return 0, 0, err
+		}
+		if info, serr := os.Stat(p); serr != nil || info.IsDir() {
+			toPrune = append(toPrune, id)
+		} else {
+			toReset = append(toReset, id)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return 0, 0, err
+	}
+
+	now := time.Now().UTC()
+	for _, id := range toPrune {
+		res, delErr := d.sql.Exec(
+			`DELETE FROM media_files WHERE id = ? AND NOT EXISTS (SELECT 1 FROM jobs WHERE file_id = ? AND status IN ('running', 'success', 'failed') AND is_test = 0)`,
+			id, id,
+		)
+		if delErr == nil {
+			if n, _ := res.RowsAffected(); n > 0 {
+				pruned += n
+				continue
+			}
+		}
+		if _, upErr := d.sql.Exec(`UPDATE media_files SET status = ?, updated_at = ? WHERE id = ?`, string(FileStatusIgnored), now, id); upErr == nil {
+			pruned++
+		}
+	}
+
+	for _, id := range toReset {
+		if res, upErr := d.sql.Exec(`UPDATE media_files SET status = ?, updated_at = ? WHERE id = ?`, string(FileStatusPending), now, id); upErr == nil {
+			if n, _ := res.RowsAffected(); n > 0 {
+				reset += n
+			}
+		}
+	}
+	return pruned, reset, nil
 }
 
 // DeleteMediaFileByPathOrDir removes queued live jobs and media_files matching targetPath
