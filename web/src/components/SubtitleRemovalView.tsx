@@ -177,6 +177,9 @@ export function SubtitleRemovalView() {
             <h2 className="flex items-center gap-2 text-base font-semibold text-white">
               <Eraser className="h-4 w-4 text-purple-400" />
               Burned-In Subtitle Removal (VSR)
+              <span className="rounded-full border border-amber-500/40 bg-amber-500/15 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-amber-300">
+                Beta
+              </span>
             </h2>
             <p className="mt-1 text-xs text-neutral-400">
               Uses <span className="text-neutral-200">PaddleOCR</span> (Apache 2.0) detection +{' '}
