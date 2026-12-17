@@ -88,6 +88,8 @@ export function MovieTriviaModal({ open, onClose }: MovieTriviaModalProps) {
   const [timeLeft, setTimeLeft] = useState(QUESTION_SECONDS);
   const [selectedIdx, setSelectedIdx] = useState<number | null>(null);
   const [revealed, setRevealed] = useState(false);
+  const [imageReady, setImageReady] = useState(false);
+  const [imageFailed, setImageFailed] = useState(false);
   const [answers, setAnswers] = useState<AnswerRecord[]>([]);
   const [strikes, setStrikes] = useState(0);
   const [strikeClapper, setStrikeClapper] = useState<StrikeClapperInfo | null>(null);
@@ -221,6 +223,16 @@ export function MovieTriviaModal({ open, onClose }: MovieTriviaModalProps) {
 
   const currentQ = questions[currentIdx];
 
+  useEffect(() => {
+    setImageReady(false);
+    setImageFailed(false);
+    const nextQ = questions[currentIdx + 1];
+    if (nextQ?.image_url) {
+      const img = new Image();
+      img.src = nextQ.image_url;
+    }
+  }, [currentIdx, currentQ?.job_id, questions]);
+
   const handleReveal = (choiceIdx: number | null) => {
     if (!currentQ || revealed) return;
     setSelectedIdx(choiceIdx);
@@ -299,7 +311,7 @@ export function MovieTriviaModal({ open, onClose }: MovieTriviaModalProps) {
   };
 
   useEffect(() => {
-    if (!open || phase !== 'playing' || loading || revealed || !currentQ) return;
+    if (!open || phase !== 'playing' || loading || revealed || !currentQ || !imageReady) return;
     const id = window.setInterval(() => {
       setTimeLeft((prev) => {
         if (prev <= 1) {
@@ -638,12 +650,48 @@ export function MovieTriviaModal({ open, onClose }: MovieTriviaModalProps) {
               />
             </div>
 
-            <div className="flex items-center justify-center overflow-hidden rounded-xl border border-neutral-800 bg-black">
-              <img
-                src={currentQ.image_url}
-                alt={`Trivia frame ${currentIdx + 1}`}
-                className="max-h-[400px] w-full object-contain select-none"
-              />
+            <div className="relative flex min-h-[260px] items-center justify-center overflow-hidden rounded-xl border border-neutral-800 bg-black">
+              {!imageReady && !imageFailed && (
+                <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-black/90 text-xs text-neutral-400">
+                  <Loader2 className="h-5 w-5 animate-spin text-purple-400" />
+                  <span>Loading frame...</span>
+                </div>
+              )}
+              {imageFailed ? (
+                <div className="flex flex-col items-center justify-center gap-2 p-8 text-xs text-neutral-400">
+                  <span>Frame screenshot could not be loaded.</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (currentIdx + 1 >= questions.length) {
+                        finishGame(finalScore, gameMode, difficulty);
+                      } else {
+                        setCurrentIdx((idx) => idx + 1);
+                        setTimeLeft(QUESTION_SECONDS);
+                        setSelectedIdx(null);
+                        setRevealed(false);
+                      }
+                    }}
+                    className="rounded-lg border border-neutral-700 bg-neutral-900 px-3 py-1.5 text-neutral-200 hover:bg-neutral-800"
+                  >
+                    Skip Frame
+                  </button>
+                </div>
+              ) : (
+                <img
+                  key={currentQ.job_id}
+                  src={currentQ.image_url}
+                  alt={`Trivia frame ${currentIdx + 1}`}
+                  onLoad={() => setImageReady(true)}
+                  onError={() => {
+                    setImageFailed(true);
+                    setImageReady(false);
+                  }}
+                  className={`max-h-[400px] w-full object-contain select-none transition-opacity duration-150 ${
+                    imageReady ? 'opacity-100' : 'opacity-0'
+                  }`}
+                />
+              )}
             </div>
 
             <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
