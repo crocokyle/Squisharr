@@ -6,6 +6,7 @@ import (
 	"math"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // ThroughputPoint represents one time bucket on the Dashboard Throughput Graph.
@@ -145,6 +146,56 @@ func (d *DB) GetPerLibraryProgress() ([]LibraryProgressItem, error) {
 	return out, rows.Err()
 }
 
+type cachedProbeDims struct {
+	durSec float64
+	width  int
+	height int
+}
+
+type cachedThroughputResult struct {
+	points    []ThroughputPoint
+	cachedAt  time.Time
+}
+
+const throughputCacheTTL = 15 * time.Second
+
+func (d *DB) getFileProbeDims(fileID int64) (float64, int, int) {
+	if fileID <= 0 {
+		return 0, 0, 0
+	}
+	if v, ok := d.probeDimsCache.Load(fileID); ok {
+		if c, ok2 := v.(cachedProbeDims); ok2 {
+			return c.durSec, c.width, c.height
+		}
+	}
+	var raw string
+	if err := d.reader().QueryRow(`SELECT COALESCE(ffprobe_json, '') FROM media_files WHERE id = ?`, fileID).Scan(&raw); err != nil || raw == "" {
+		d.probeDimsCache.Store(fileID, cachedProbeDims{})
+		return 0, 0, 0
+	}
+	var parsed struct {
+		Format struct {
+			Duration string `json:"duration"`
+		} `json:"format"`
+		Streams []struct {
+			Width  int `json:"width"`
+			Height int `json:"height"`
+		} `json:"streams"`
+	}
+	var dims cachedProbeDims
+	if json.Unmarshal([]byte(raw), &parsed) == nil {
+		if dur, err := strconv.ParseFloat(strings.TrimSpace(parsed.Format.Duration), 64); err == nil && dur > 0 {
+			dims.durSec = dur
+		}
+		if len(parsed.Streams) > 0 {
+			dims.width = parsed.Streams[0].Width
+			dims.height = parsed.Streams[0].Height
+		}
+	}
+	d.probeDimsCache.Store(fileID, dims)
+	return dims.durSec, dims.width, dims.height
+}
+
 // GetThroughputStats aggregates completed transcodes by minute, 10m, hour, day, or week for the given mode,
 // shifting UTC finished_at timestamps by tzOffsetMinutes into the client's local timezone.
 func (d *DB) GetThroughputStats(granularity string, isTest bool, tzOffsetMinutes ...int) ([]ThroughputPoint, error) {
@@ -157,6 +208,15 @@ func (d *DB) GetThroughputStats(granularity string, isTest bool, tzOffsetMinutes
 			offset = 840
 		}
 	}
+	cacheKey := fmt.Sprintf("%s|%t|%d", granularity, isTest, offset)
+	if v, ok := d.throughputCache.Load(cacheKey); ok {
+		if entry, ok2 := v.(cachedThroughputResult); ok2 && time.Since(entry.cachedAt) < throughputCacheTTL {
+			cp := make([]ThroughputPoint, len(entry.points))
+			copy(cp, entry.points)
+			return cp, nil
+		}
+	}
+
 	offsetExpr := fmt.Sprintf("%+d minutes", offset)
 	bucketExpr := `strftime(?, datetime(substr(j.finished_at, 1, 19), ?))`
 	var args []any
@@ -178,14 +238,11 @@ func (d *DB) GetThroughputStats(granularity string, isTest bool, tzOffsetMinutes
 	rows, err := d.reader().Query(
 		`SELECT COALESCE(`+bucketExpr+`, substr(j.finished_at, 1, 10)) AS bucket,
 			j.status,
+			j.file_id,
 			j.original_size_bytes,
 			COALESCE(j.output_size_bytes, j.original_size_bytes),
-			COALESCE(j.task_diff_json, ''),
-			COALESCE(CASE WHEN json_valid(m.ffprobe_json) THEN CAST(json_extract(m.ffprobe_json, '$.format.duration') AS REAL) ELSE 0 END, 0),
-			COALESCE(CASE WHEN json_valid(m.ffprobe_json) THEN CAST(json_extract(m.ffprobe_json, '$.streams[0].width') AS INTEGER) ELSE 0 END, 0),
-			COALESCE(CASE WHEN json_valid(m.ffprobe_json) THEN CAST(json_extract(m.ffprobe_json, '$.streams[0].height') AS INTEGER) ELSE 0 END, 0)
+			COALESCE(j.task_diff_json, '')
 		 FROM jobs j
-		 LEFT JOIN media_files m ON m.id = j.file_id
 		 WHERE j.status IN ('success', 'failed', 'skipped') AND j.is_test = ? AND j.finished_at IS NOT NULL
 		 ORDER BY j.finished_at DESC`, args...,
 	)
@@ -197,10 +254,8 @@ func (d *DB) GetThroughputStats(granularity string, isTest bool, tzOffsetMinutes
 	bucketIdx := make(map[string]int, 60)
 	for rows.Next() {
 		var bucket, st, taskDiffJSON string
-		var origBytes, outBytes int64
-		var durSec float64
-		var width, height int
-		if err := rows.Scan(&bucket, &st, &origBytes, &outBytes, &taskDiffJSON, &durSec, &width, &height); err != nil {
+		var fileID, origBytes, outBytes int64
+		if err := rows.Scan(&bucket, &st, &fileID, &origBytes, &outBytes, &taskDiffJSON); err != nil {
 			return nil, err
 		}
 		idx, exists := bucketIdx[bucket]
@@ -215,6 +270,7 @@ func (d *DB) GetThroughputStats(granularity string, isTest bool, tzOffsetMinutes
 		if st == string(JobStatusSuccess) {
 			out[idx].Count++
 			out[idx].SavedBytes += origBytes - outBytes
+			durSec, width, height := d.getFileProbeDims(fileID)
 			out[idx].WorkUnits += estimateJobWorkUnits(origBytes, durSec, width, height, taskDiffJSON)
 		} else {
 			out[idx].FailedCount++
@@ -231,6 +287,9 @@ func (d *DB) GetThroughputStats(granularity string, isTest bool, tzOffsetMinutes
 	for i, j := 0, len(out)-1; i < j; i, j = i+1, j-1 {
 		out[i], out[j] = out[j], out[i]
 	}
+	cp := make([]ThroughputPoint, len(out))
+	copy(cp, out)
+	d.throughputCache.Store(cacheKey, cachedThroughputResult{points: cp, cachedAt: time.Now()})
 	return out, nil
 }
 

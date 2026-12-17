@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -16,8 +17,10 @@ import (
 
 // DB wraps a SQLite database connection configured in WAL mode.
 type DB struct {
-	sql     *sql.DB
-	readSQL *sql.DB
+	sql             *sql.DB
+	readSQL         *sql.DB
+	probeDimsCache  sync.Map // fileID (int64) -> cachedProbeDims
+	throughputCache sync.Map // cacheKey (string) -> cachedThroughputResult
 }
 
 // Open opens (or creates) the SQLite database at path, configures WAL mode, and runs migrations.
@@ -892,6 +895,11 @@ func scanMediaFileRow(row rowScanner) (*MediaFile, error) {
 
 // UpsertMediaFile inserts or updates a MediaFile by its unique path.
 func (d *DB) UpsertMediaFile(f *MediaFile) error {
+	defer func() {
+		if f != nil && f.ID > 0 {
+			d.probeDimsCache.Delete(f.ID)
+		}
+	}()
 	now := time.Now().UTC()
 	if f.Status == "" {
 		f.Status = FileStatusPending
@@ -1044,6 +1052,7 @@ func (d *DB) UpdateJobExecutionDetails(jobID string, originalSizeBytes int64, ta
 
 // UpdateJobCompletion updates a job's execution outcome, verification, and log metadata.
 func (d *DB) UpdateJobCompletion(j *Job) error {
+	d.throughputCache.Clear()
 	_, err := d.sql.Exec(
 		`UPDATE jobs SET
 			status = ?, exit_code = ?, error_summary = ?, original_size_bytes = CASE WHEN ? > 0 THEN ? ELSE original_size_bytes END, output_size_bytes = ?,
