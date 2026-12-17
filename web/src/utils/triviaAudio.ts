@@ -63,9 +63,35 @@ export const triviaAudio = {
   },
   clap(muted: boolean) {
     if (muted) return;
-    // Crisp clapperboard snap synced with the closing clapstick.
-    playTone(1150, 0.045, 'square', 0.16, 0.12, 340);
-    playTone(290, 0.09, 'triangle', 0.18, 0.13, 110);
+    const ctx = getCtx();
+    if (!ctx) return;
+    const now = ctx.currentTime + 0.16; // synced with clapperSnap closing impact
+
+    // Loud percussive noise burst for the wooden clapperboard slap.
+    const dur = 0.09;
+    const buf = ctx.createBuffer(1, Math.floor(ctx.sampleRate * dur), ctx.sampleRate);
+    const data = buf.getChannelData(0);
+    for (let i = 0; i < data.length; i++) {
+      const env = Math.pow(1 - i / data.length, 3.2);
+      data[i] = (Math.random() * 2 - 1) * env;
+    }
+    const noise = ctx.createBufferSource();
+    noise.buffer = buf;
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'bandpass';
+    filter.frequency.setValueAtTime(1900, now);
+    filter.Q.setValueAtTime(1.1, now);
+    const noiseGain = ctx.createGain();
+    noiseGain.gain.setValueAtTime(0.95, now);
+    noiseGain.gain.exponentialRampToValueAtTime(0.001, now + dur);
+    noise.connect(filter);
+    filter.connect(noiseGain);
+    noiseGain.connect(ctx.destination);
+    noise.start(now);
+
+    // Sharp wooden crack + low body thud.
+    playTone(1100, 0.06, 'square', 0.45, 0.16, 280);
+    playTone(260, 0.11, 'triangle', 0.55, 0.16, 95);
   },
   fanfare(muted: boolean) {
     if (muted) return;

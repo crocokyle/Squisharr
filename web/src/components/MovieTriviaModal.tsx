@@ -272,7 +272,6 @@ export function MovieTriviaModal({ open, onClose }: MovieTriviaModalProps) {
       const isOutOfFrames = currentIdx + 1 >= questions.length;
       const isGameOver = nextStrikes >= MAX_STRIKES || isOutOfFrames;
       setStrikes(nextStrikes);
-      triviaAudio.wrong(muted);
       triviaAudio.clap(muted);
       setStrikeClapper({
         strikeNum: nextStrikes,
@@ -293,7 +292,7 @@ export function MovieTriviaModal({ open, onClose }: MovieTriviaModalProps) {
           setSelectedIdx(null);
           setRevealed(false);
         }
-      }, 2100);
+      }, 3800);
       return;
     }
 
