@@ -35,7 +35,7 @@ const GAME_MODES = [
     desc: 'Play until 3 strikes or you run out of frames · Beat your all-time high score',
     accent: 'border-rose-500/40 bg-rose-500/10 text-rose-200',
     ring: 'ring-rose-500/40',
-    badge: 'Default',
+    badge: '',
   },
   {
     id: 'classic' as const,
