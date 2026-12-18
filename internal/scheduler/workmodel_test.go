@@ -1030,7 +1030,10 @@ func TestPerClassAndCPUOverflowProbing(t *testing.T) {
 		t.Fatalf("expected ClassVideoGPU to remain capped at 2, got %d", got)
 	}
 
-	// When qg finishes, slot #3 opens back up—make sure ClassVideoGPU cannot steal slot #3 with allowCPUForGPU=false.
+	// When qg finishes, slot #3 opens back up—make sure ClassVideoGPU cannot steal slot #3 during refill settle.
+	bm.mu.Lock()
+	bm.active["qg"].LastSampleAt = tProbe.Add(probeSettleDuration + 2*time.Second)
+	bm.mu.Unlock()
 	bm.UnregisterJob("qg", true, 300)
 	tRefill := tProbe.Add(probeSettleDuration + 5*time.Second)
 	if _, _, _, _, ok := sched.SelectBestQueuedJob("node-mix", gpuQueued, true, slotAll, false, false, true, true, tRefill); ok {

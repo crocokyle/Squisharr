@@ -106,6 +106,8 @@ type BurnMeter struct {
 	failStreakByClass         map[string]map[WorkloadClass]int
 	nextExploreByClass        map[string]map[WorkloadClass]time.Time
 	exploreAfterFinishByClass map[string]map[WorkloadClass]bool
+	triedClassesAtCap         map[string]map[WorkloadClass]bool
+	untriedClassesCount       map[string]int
 	classCap                  map[string]map[WorkloadClass]int
 	scaleBackTarget           map[string]int
 	optimalCap             map[string]int
@@ -139,6 +141,8 @@ func NewBurnMeter(model *WorkModel) *BurnMeter {
 		failStreakByClass:         make(map[string]map[WorkloadClass]int),
 		nextExploreByClass:        make(map[string]map[WorkloadClass]time.Time),
 		exploreAfterFinishByClass: make(map[string]map[WorkloadClass]bool),
+		triedClassesAtCap:         make(map[string]map[WorkloadClass]bool),
+		untriedClassesCount:       make(map[string]int),
 		classCap:                  make(map[string]map[WorkloadClass]int),
 		scaleBackTarget:           make(map[string]int),
 		optimalCap:             make(map[string]int),
@@ -305,20 +309,10 @@ func (bm *BurnMeter) UnregisterJob(jobID string, completed bool, actualDurSec fl
 			}
 		}
 		if completed {
-			nowTS := st.LastSampleAt
-			if nowTS.IsZero() {
-				nowTS = time.Now()
-			}
-			if bm.exploreAfterNextFinish[st.NodeID] {
-				delete(bm.exploreAfterNextFinish, st.NodeID)
-				minNext := bm.lastExplore[st.NodeID].Add(exploreBackoffDuration(bm.failStreak[st.NodeID]))
-				if minNext.After(nowTS) {
-					bm.nextExploreAt[st.NodeID] = minNext
-				} else {
-					bm.nextExploreAt[st.NodeID] = nowTS
-				}
-			}
+			delete(bm.exploreAfterNextFinish, st.NodeID)
 			delete(bm.exploreAfterFinishByClass, st.NodeID)
+			delete(bm.triedClassesAtCap, st.NodeID)
+			delete(bm.untriedClassesCount, st.NodeID)
 		}
 		if completed && st.BurnEMA > 0 && bm.exitProbes[st.NodeID] == nil {
 			hasAdmissionProbe := false
@@ -509,6 +503,23 @@ func (bm *BurnMeter) ShouldExploreAny(nodeID string, now time.Time) bool {
 	return true
 }
 
+// SetUntriedClassesCount records how many distinct untried WorkloadClasses remain in queued for nodeID.
+func (bm *BurnMeter) SetUntriedClassesCount(nodeID string, count int) {
+	bm.mu.Lock()
+	bm.untriedClassesCount[nodeID] = count
+	bm.mu.Unlock()
+}
+
+// IsClassTriedAtCap reports whether cls has already been tested and failed at the current cap/mix on nodeID.
+func (bm *BurnMeter) IsClassTriedAtCap(nodeID string, cls WorkloadClass) bool {
+	if cls == "" {
+		return false
+	}
+	bm.mu.Lock()
+	defer bm.mu.Unlock()
+	return bm.triedClassesAtCap[nodeID][cls]
+}
+
 // ShouldExploreClass reports whether a specific WorkloadClass may be probed as +1 (or above its classCap) on nodeID.
 func (bm *BurnMeter) ShouldExploreClass(nodeID string, cls WorkloadClass, now time.Time) bool {
 	bm.mu.Lock()
@@ -528,29 +539,10 @@ func (bm *BurnMeter) ShouldExploreClass(nodeID string, cls WorkloadClass, now ti
 	if entered, ok := bm.concurrencyEnteredAt[nodeID]; ok && now.Sub(entered) < refillSettleDuration {
 		return false
 	}
-	if cls != "" && bm.exploreAfterFinishByClass[nodeID][cls] {
-		return false
-	}
 	if cls != "" {
-		if nextAt, ok := bm.nextExploreByClass[nodeID][cls]; ok && !nextAt.IsZero() {
-			return !now.Before(nextAt)
-		}
-		if _, hasPerClass := bm.failStreakByClass[nodeID][cls]; !hasPerClass {
-			// Class has never failed a +1 probe at this cap; allow testing it immediately after settle.
-			return true
-		}
+		return !bm.triedClassesAtCap[nodeID][cls]
 	}
-	if bm.exploreAfterNextFinish[nodeID] {
-		return false
-	}
-	if nextAt, ok := bm.nextExploreAt[nodeID]; ok && !nextAt.IsZero() {
-		return !now.Before(nextAt)
-	}
-	last, ok := bm.lastExplore[nodeID]
-	if !ok {
-		return true
-	}
-	return now.Sub(last) >= exploreBackoffDuration(bm.failStreak[nodeID])
+	return !bm.exploreAfterNextFinish[nodeID]
 }
 
 // ClassCap returns the learned max concurrency for cls on nodeID (0 if uncapped).
@@ -573,8 +565,8 @@ func (bm *BurnMeter) ActiveCountByClass(nodeID string) map[WorkloadClass]int {
 	return counts
 }
 
-// ShouldExplore reports whether the node's backoff timer has elapsed to
-// test +1 worker (AIMD additive increase probe) above optimalCap.
+// ShouldExplore reports whether nodeID is past its settle/exit/scale-back gates
+// and still has untried queued task types (or hasn't exhausted them yet).
 func (bm *BurnMeter) ShouldExplore(nodeID string, now time.Time) bool {
 	bm.mu.Lock()
 	defer bm.mu.Unlock()
@@ -590,27 +582,22 @@ func (bm *BurnMeter) ShouldExplore(nodeID string, now time.Time) bool {
 	if target, has := bm.scaleBackTarget[nodeID]; has && activeOnNode >= target {
 		return false
 	}
-	if bm.exploreAfterNextFinish[nodeID] {
-		return false
-	}
 	if entered, ok := bm.concurrencyEnteredAt[nodeID]; ok && now.Sub(entered) < refillSettleDuration {
 		return false
 	}
-	if nextAt, ok := bm.nextExploreAt[nodeID]; ok && !nextAt.IsZero() {
-		return !now.Before(nextAt)
+	if cnt, has := bm.untriedClassesCount[nodeID]; has && cnt == 0 {
+		return false
 	}
-	last, ok := bm.lastExplore[nodeID]
-	if !ok {
-		return true
+	if bm.exploreAfterNextFinish[nodeID] && len(bm.triedClassesAtCap[nodeID]) == 0 {
+		return false
 	}
-	return now.Sub(last) >= exploreBackoffDuration(bm.failStreak[nodeID])
+	return true
 }
 
 // MarkExplored records that an AIMD +1 probe was just dispatched on nodeID.
 func (bm *BurnMeter) MarkExplored(nodeID string, now time.Time) {
 	bm.mu.Lock()
 	bm.lastExplore[nodeID] = now
-	bm.nextExploreAt[nodeID] = now.Add(exploreBackoffDuration(bm.failStreak[nodeID]))
 	bm.mu.Unlock()
 }
 
@@ -618,13 +605,6 @@ func (bm *BurnMeter) MarkExplored(nodeID string, now time.Time) {
 func (bm *BurnMeter) MarkExploredClass(nodeID string, cls WorkloadClass, now time.Time) {
 	bm.mu.Lock()
 	bm.lastExplore[nodeID] = now
-	bm.nextExploreAt[nodeID] = now.Add(exploreBackoffDuration(bm.failStreak[nodeID]))
-	if cls != "" {
-		if bm.nextExploreByClass[nodeID] == nil {
-			bm.nextExploreByClass[nodeID] = make(map[WorkloadClass]time.Time)
-		}
-		bm.nextExploreByClass[nodeID][cls] = now.Add(exploreBackoffDuration(bm.failStreakByClass[nodeID][cls]))
-	}
 	bm.mu.Unlock()
 }
 
@@ -744,24 +724,12 @@ func (bm *BurnMeter) SampleAndEvaluateProbes(tracker *progress.Tracker, now time
 		if !improved {
 			bm.cooldownUntil[p.NodeID] = now.Add(probeFailCooldown)
 			bm.lastExplore[p.NodeID] = now
-			streak := bm.failStreak[p.NodeID] + 1
-			bm.failStreak[p.NodeID] = streak
-			bm.nextExploreAt[p.NodeID] = now.Add(exploreBackoffDuration(streak))
 			bm.exploreAfterNextFinish[p.NodeID] = true
 			if p.ProbeClass != "" {
-				if bm.failStreakByClass[p.NodeID] == nil {
-					bm.failStreakByClass[p.NodeID] = make(map[WorkloadClass]int)
+				if bm.triedClassesAtCap[p.NodeID] == nil {
+					bm.triedClassesAtCap[p.NodeID] = make(map[WorkloadClass]bool)
 				}
-				if bm.nextExploreByClass[p.NodeID] == nil {
-					bm.nextExploreByClass[p.NodeID] = make(map[WorkloadClass]time.Time)
-				}
-				if bm.exploreAfterFinishByClass[p.NodeID] == nil {
-					bm.exploreAfterFinishByClass[p.NodeID] = make(map[WorkloadClass]bool)
-				}
-				clsStreak := bm.failStreakByClass[p.NodeID][p.ProbeClass] + 1
-				bm.failStreakByClass[p.NodeID][p.ProbeClass] = clsStreak
-				bm.nextExploreByClass[p.NodeID][p.ProbeClass] = now.Add(exploreBackoffDuration(clsStreak))
-				bm.exploreAfterFinishByClass[p.NodeID][p.ProbeClass] = true
+				bm.triedClassesAtCap[p.NodeID][p.ProbeClass] = true
 				otherOfClass := 0
 				for jid, a := range bm.active {
 					if jid != jobID && a.NodeID == p.NodeID && a.Features.WorkloadClass == p.ProbeClass {
@@ -787,14 +755,9 @@ func (bm *BurnMeter) SampleAndEvaluateProbes(tracker *progress.Tracker, now time
 		} else {
 			delete(bm.cooldownUntil, p.NodeID)
 			delete(bm.scaleBackTarget, p.NodeID)
-			bm.failStreak[p.NodeID] = 0
-			bm.nextExploreAt[p.NodeID] = now.Add(probeExploreInterval)
+			delete(bm.exploreAfterNextFinish, p.NodeID)
 			if p.ProbeClass != "" {
-				if bm.failStreakByClass[p.NodeID] != nil {
-					bm.failStreakByClass[p.NodeID][p.ProbeClass] = 0
-				}
-				delete(bm.nextExploreByClass[p.NodeID], p.ProbeClass)
-				delete(bm.exploreAfterFinishByClass[p.NodeID], p.ProbeClass)
+				delete(bm.triedClassesAtCap[p.NodeID], p.ProbeClass)
 				activeOfProbeClass := 0
 				for _, a := range bm.active {
 					if a.NodeID == p.NodeID && a.Features.WorkloadClass == p.ProbeClass {
@@ -825,6 +788,8 @@ func (bm *BurnMeter) SampleAndEvaluateProbes(tracker *progress.Tracker, now time
 					}
 				}
 				bm.optimalCap[p.NodeID] = activeOnNode
+				delete(bm.triedClassesAtCap, p.NodeID)
+				delete(bm.untriedClassesCount, p.NodeID)
 				bm.dirty = true
 			}
 			bm.bestSteadyBurn[p.NodeID] = afterBurn
@@ -856,10 +821,13 @@ func (bm *BurnMeter) SampleAndEvaluateProbes(tracker *progress.Tracker, now time
 			bm.optimalCap[ep.NodeID] = remCount
 			bm.dirty = true
 			bm.lastExplore[ep.NodeID] = now
-			streak := bm.failStreak[ep.NodeID] + 1
-			bm.failStreak[ep.NodeID] = streak
-			bm.nextExploreAt[ep.NodeID] = now.Add(exploreBackoffDuration(streak))
 			bm.exploreAfterNextFinish[ep.NodeID] = true
+			if dom := bm.dominantClassLocked(ep.NodeID); dom != "" {
+				if bm.triedClassesAtCap[ep.NodeID] == nil {
+					bm.triedClassesAtCap[ep.NodeID] = make(map[WorkloadClass]bool)
+				}
+				bm.triedClassesAtCap[ep.NodeID][dom] = true
+			}
 			bm.bestSteadyBurn[ep.NodeID] = afterBurn
 		} else {
 			delete(bm.cooldownUntil, ep.NodeID)
@@ -921,10 +889,13 @@ func (bm *BurnMeter) SampleAndEvaluateProbes(tracker *progress.Tracker, now time
 			bm.bestSteadyBurn[nodeID] = 0
 			bm.cooldownUntil[nodeID] = now.Add(probeFailCooldown)
 			bm.lastExplore[nodeID] = now
-			streak := bm.failStreak[nodeID] + 1
-			bm.failStreak[nodeID] = streak
-			bm.nextExploreAt[nodeID] = now.Add(exploreBackoffDuration(streak))
 			bm.exploreAfterNextFinish[nodeID] = true
+			if dom := bm.dominantClassLocked(nodeID); dom != "" {
+				if bm.triedClassesAtCap[nodeID] == nil {
+					bm.triedClassesAtCap[nodeID] = make(map[WorkloadClass]bool)
+				}
+				bm.triedClassesAtCap[nodeID][dom] = true
+			}
 			if earlyID := bm.newestEarlyJobLocked(nodeID); earlyID != "" {
 				toRequeue = append(toRequeue, earlyID)
 			}
@@ -1194,9 +1165,6 @@ func (s *Scheduler) SelectBestQueuedJob(
 
 	activeMix, clusterIO := s.burnMeter.NodeContext(nodeID)
 	atOptCap := s.burnMeter.AtOptimalCap(nodeID, activeMix.TotalJobs)
-	if atOptCap && !s.burnMeter.ShouldExploreAny(nodeID, now) {
-		return zeroJob, "", zeroFeat, 0, false
-	}
 	activeByClass := s.burnMeter.ActiveCountByClass(nodeID)
 
 	srvPending := s.remoteDeliveryPending.Load()
@@ -1205,6 +1173,7 @@ func (s *Scheduler) SelectBestQueuedJob(
 
 	var best *jobCandidate
 	var slotBuf [2]db.WorkerType
+	untriedClasses := make(map[WorkloadClass]bool, 5)
 
 	for i := 0; i < limit; i++ {
 		j := queued[i]
@@ -1257,6 +1226,9 @@ func (s *Scheduler) SelectBestQueuedJob(
 			cc := s.burnMeter.ClassCap(nodeID, f.WorkloadClass)
 			atClassCap := cc > 0 && activeByClass[f.WorkloadClass] >= cc
 			isProbe := atOptCap || atClassCap
+			if f.WorkloadClass != "" && !s.burnMeter.IsClassTriedAtCap(nodeID, f.WorkloadClass) {
+				untriedClasses[f.WorkloadClass] = true
+			}
 			if isProbe && !s.burnMeter.ShouldExploreClass(nodeID, f.WorkloadClass, now) {
 				continue
 			}
@@ -1307,6 +1279,9 @@ func (s *Scheduler) SelectBestQueuedJob(
 		}
 	}
 
+	if atOptCap {
+		s.burnMeter.SetUntriedClassesCount(nodeID, len(untriedClasses))
+	}
 	if best == nil {
 		return zeroJob, "", zeroFeat, 0, false
 	}
@@ -1395,7 +1370,7 @@ func (s *Scheduler) NodeStatusReason(nodeID string, isRemote, paused bool, sched
 	exitProbe := s.burnMeter.exitProbes[nodeID]
 	optCap := s.burnMeter.optimalCap[nodeID]
 	atOptCap := optCap > 0 && mix.TotalJobs >= optCap
-	nextExplore := s.burnMeter.nextExploreAt[nodeID]
+	untriedCount, hasUntriedCount := s.burnMeter.untriedClassesCount[nodeID]
 	waitForFinish := s.burnMeter.exploreAfterNextFinish[nodeID]
 	enteredAt := s.burnMeter.concurrencyEnteredAt[nodeID]
 	until, hasCooldown := s.burnMeter.cooldownUntil[nodeID]
@@ -1435,22 +1410,18 @@ func (s *Scheduler) NodeStatusReason(nodeID string, isRemote, paused bool, sched
 	}
 
 	if atOptCap {
+		if hasUntriedCount && untriedCount == 0 {
+			return fmt.Sprintf("Holding at %d workers (best speed) · All queued task types tested (re-checks on finish)", optCap)
+		}
+		if !enteredAt.IsZero() && now.Sub(enteredAt) < refillSettleDuration {
+			remSec := max(1, int(math.Ceil(enteredAt.Add(refillSettleDuration).Sub(now).Seconds())))
+			return fmt.Sprintf("Holding at %d workers (best speed) · Re-checks +1 in ~%ds", optCap, remSec)
+		}
+		if hasUntriedCount && untriedCount > 0 {
+			return fmt.Sprintf("Holding at %d workers (best speed) · Ready to test +1 (%d task types left)", optCap, untriedCount)
+		}
 		if waitForFinish {
 			return fmt.Sprintf("Holding at %d workers (best speed) · Re-checks +1 after a job finishes", optCap)
-		}
-		readyAt := nextExplore
-		if !enteredAt.IsZero() {
-			settleAt := enteredAt.Add(refillSettleDuration)
-			if settleAt.After(readyAt) {
-				readyAt = settleAt
-			}
-		}
-		if !readyAt.IsZero() && readyAt.After(now) {
-			rem := readyAt.Sub(now)
-			if rem < time.Minute {
-				return fmt.Sprintf("Holding at %d workers (best speed) · Re-checks +1 in ~%ds", optCap, max(1, int(math.Ceil(rem.Seconds()))))
-			}
-			return fmt.Sprintf("Holding at %d workers (best speed) · Re-checks +1 in ~%dm", optCap, max(1, int(math.Ceil(rem.Minutes()))))
 		}
 		return fmt.Sprintf("Holding at %d workers (best speed) · Re-checking +1 soon", optCap)
 	}
@@ -1557,6 +1528,10 @@ func (bm *BurnMeter) ResetCaps() {
 	bm.failStreak = make(map[string]int)
 	bm.steadyBurnByCap = make(map[string]map[int]float64)
 	bm.nextExploreAt = make(map[string]time.Time)
+	bm.triedClassesAtCap = make(map[string]map[WorkloadClass]bool)
+	bm.untriedClassesCount = make(map[string]int)
+	bm.classCap = make(map[string]map[WorkloadClass]int)
+	bm.exploreAfterNextFinish = make(map[string]bool)
 	bm.bestSteadyBurn = make(map[string]float64)
 	bm.dirty = false
 	bm.mu.Unlock()
