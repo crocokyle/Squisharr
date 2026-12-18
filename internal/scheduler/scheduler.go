@@ -180,6 +180,9 @@ func New(store *db.DB, logStore *logs.Store, cfg config.Config, encoder compiler
 	}
 	s.workModel = NewWorkModel()
 	s.burnMeter = NewBurnMeter(s.workModel)
+	if store != nil {
+		s.burnMeter.onScaleDownRequeue = s.RequeueActiveJobSilently
+	}
 	s.loadAutoScaleState()
 	s.loadWorkModelState()
 	return s
@@ -214,6 +217,36 @@ func (s *Scheduler) CancelJob(jobID string) bool {
 		return true
 	}
 	return false
+}
+
+// RequeueActiveJobSilently returns an overshot running job back to the queue without counting it
+// as a failure, cancelling any local ffmpeg process (and letting remote nodes cancel via heartbeat).
+func (s *Scheduler) RequeueActiveJobSilently(jobID string) {
+	if s == nil || jobID == "" {
+		return
+	}
+	s.remoteStatusCache.Delete(jobID)
+	if s.store != nil {
+		if err := s.store.RequeueStuckNodeJob(jobID); err != nil {
+			return
+		}
+	}
+	if s.Tracker != nil {
+		s.Tracker.Delete(jobID)
+	}
+	if s.burnMeter != nil {
+		s.burnMeter.UnregisterJob(jobID, false, 0)
+	}
+	s.liveLogMu.Lock()
+	delete(s.liveLogs, jobID)
+	s.liveLogMu.Unlock()
+	s.cancelMu.Lock()
+	cancel, ok := s.activeCancels[jobID]
+	s.cancelMu.Unlock()
+	if ok && cancel != nil {
+		cancel()
+	}
+	log.Printf("AIMD scale-down: silently requeued job %s back to queue", jobID)
 }
 
 // SetWorkerCounts updates live worker concurrency limits and persists them in SQLite.
@@ -950,6 +983,9 @@ func (s *Scheduler) executeJob(ctx context.Context, job *db.Job, mf db.MediaFile
 
 	if jobCtx.Err() != nil && ctx.Err() == nil {
 		_ = os.Remove(tempOutPath)
+		if st, found, err := s.store.GetJobStatus(job.ID); err == nil && found && st == db.JobStatusQueued {
+			return nil
+		}
 		job.Status = db.JobStatusFailed
 		job.ErrorSummary = "cancelled by user"
 		_ = s.store.UpdateMediaFileStatus(mf.ID, db.FileStatusFailed, "")

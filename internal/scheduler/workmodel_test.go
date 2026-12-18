@@ -913,3 +913,36 @@ func TestBurnMeterPersistsCapsAcrossRestartsAndProgressiveGainBar(t *testing.T) 
 		t.Fatalf("expected persisted optimalCap=2 after restart, got %d", got)
 	}
 }
+
+func TestBurnMeterInstantRequeueOnFailedProbeAndEarlyStepDown(t *testing.T) {
+	bm := NewBurnMeter(nil)
+	var requeued []string
+	bm.onScaleDownRequeue = func(jobID string) {
+		requeued = append(requeued, jobID)
+		bm.UnregisterJob(jobID, false, 0)
+	}
+	now := time.Unix(60000, 0)
+	feat := JobFeatures{HasVideoTranscode: 1, Megapixels: 2.07, DurationSec: 1800, WorkloadClass: ClassVideoGPU}
+
+	bm.RegisterDispatch("j1", "node-r", feat, 300, true, now)
+	bm.mu.Lock()
+	bm.active["j1"].BurnEMA = 10.0
+	bm.mu.Unlock()
+	bm.SampleAndEvaluateProbes(nil, now.Add(5*time.Second))
+
+	// j2 fails +1 probe -> j2 is immediately requeued without waiting for j2 to finish.
+	t2 := now.Add(10 * time.Second)
+	bm.RegisterDispatch("j2", "node-r", feat, 300, true, t2)
+	bm.mu.Lock()
+	bm.active["j1"].BurnEMA = 3.0
+	bm.active["j2"].BurnEMA = 3.0
+	bm.mu.Unlock()
+	bm.SampleAndEvaluateProbes(nil, t2.Add(probeFastAbortAfter))
+
+	if len(requeued) != 1 || requeued[0] != "j2" {
+		t.Fatalf("expected immediate requeue of failed probe j2, got %v", requeued)
+	}
+	if bm.HasActiveJob("j2") {
+		t.Fatalf("expected j2 to be unregistered after immediate requeue")
+	}
+}

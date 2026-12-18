@@ -112,6 +112,7 @@ type BurnMeter struct {
 	concurrencyEnteredAt map[string]time.Time
 	nvencSessionCap      map[string]int
 	nvencCapUntil        map[string]time.Time
+	onScaleDownRequeue   func(jobID string)
 	dirty                bool
 }
 
@@ -559,6 +560,7 @@ func (bm *BurnMeter) SampleAndEvaluateProbes(tracker *progress.Tracker, now time
 		delta  float64
 	}
 	var toUpdate []resolved
+	var toRequeue []string
 
 	for jobID, p := range bm.probes {
 		elapsed := now.Sub(p.DispatchedAt)
@@ -605,6 +607,7 @@ func (bm *BurnMeter) SampleAndEvaluateProbes(tracker *progress.Tracker, now time
 			bm.optimalCap[p.NodeID] = target
 			bm.dirty = true
 			delete(bm.bestSteadyBurn, p.NodeID)
+			toRequeue = append(toRequeue, jobID)
 		} else {
 			delete(bm.cooldownUntil, p.NodeID)
 			delete(bm.scaleBackTarget, p.NodeID)
@@ -709,16 +712,44 @@ func (bm *BurnMeter) SampleAndEvaluateProbes(tracker *progress.Tracker, now time
 			streak := bm.failStreak[nodeID] + 1
 			bm.failStreak[nodeID] = streak
 			bm.nextExploreAt[nodeID] = now.Add(exploreBackoffDuration(streak))
+			if earlyID := bm.newestEarlyJobLocked(nodeID); earlyID != "" {
+				toRequeue = append(toRequeue, earlyID)
+			}
 		} else if best <= 0 || steadyBurn > best {
 			bm.bestSteadyBurn[nodeID] = steadyBurn
 		}
 	}
+	requeueFn := bm.onScaleDownRequeue
 	bm.mu.Unlock()
 
 	for _, r := range toUpdate {
 		bm.model.ObserveGain(r.nodeID, r.fv, r.delta)
 	}
+	for _, jid := range toRequeue {
+		if requeueFn != nil {
+			requeueFn(jid)
+		}
+	}
 	return clusterBurn
+}
+
+// newestEarlyJobLocked returns the most recently sampled active job on nodeID if it is still
+// early (<20% complete and not uploading), so steady-state scale-down never wastes major progress.
+func (bm *BurnMeter) newestEarlyJobLocked(nodeID string) string {
+	var bestID string
+	var bestPct float64
+	var bestTime time.Time
+	for jobID, st := range bm.active {
+		if st.NodeID != nodeID || st.InIOStage || st.LastPercent >= 20.0 {
+			continue
+		}
+		if bestID == "" || st.LastSampleAt.After(bestTime) || (st.LastSampleAt.Equal(bestTime) && st.LastPercent < bestPct) {
+			bestID = jobID
+			bestPct = st.LastPercent
+			bestTime = st.LastSampleAt
+		}
+	}
+	return bestID
 }
 
 func (bm *BurnMeter) clusterBurnLocked() float64 {
