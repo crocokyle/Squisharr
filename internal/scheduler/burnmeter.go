@@ -77,6 +77,8 @@ type admissionProbe struct {
 	BaselineBurn   float64
 	ExpectedActive int
 	DispatchedAt   time.Time
+	ProbeClass     WorkloadClass
+	WasAtOptCap    bool
 }
 
 type exitProbe struct {
@@ -100,8 +102,12 @@ type BurnMeter struct {
 	nextExploreAt          map[string]time.Time
 	exploreAfterNextFinish map[string]bool
 	lastExitProbeAt        map[string]time.Time
-	failStreak             map[string]int
-	scaleBackTarget        map[string]int
+	failStreak                map[string]int
+	failStreakByClass         map[string]map[WorkloadClass]int
+	nextExploreByClass        map[string]map[WorkloadClass]time.Time
+	exploreAfterFinishByClass map[string]map[WorkloadClass]bool
+	classCap                  map[string]map[WorkloadClass]int
+	scaleBackTarget           map[string]int
 	optimalCap             map[string]int
 	bestSteadyBurn         map[string]float64
 	steadyBurnByCap        map[string]map[int]float64
@@ -129,8 +135,12 @@ func NewBurnMeter(model *WorkModel) *BurnMeter {
 		nextExploreAt:          make(map[string]time.Time),
 		exploreAfterNextFinish: make(map[string]bool),
 		lastExitProbeAt:        make(map[string]time.Time),
-		failStreak:             make(map[string]int),
-		scaleBackTarget:        make(map[string]int),
+		failStreak:                make(map[string]int),
+		failStreakByClass:         make(map[string]map[WorkloadClass]int),
+		nextExploreByClass:        make(map[string]map[WorkloadClass]time.Time),
+		exploreAfterFinishByClass: make(map[string]map[WorkloadClass]bool),
+		classCap:                  make(map[string]map[WorkloadClass]int),
+		scaleBackTarget:           make(map[string]int),
 		optimalCap:             make(map[string]int),
 		bestSteadyBurn:         make(map[string]float64),
 		steadyBurnByCap:        make(map[string]map[int]float64),
@@ -164,7 +174,20 @@ func (bm *BurnMeter) RegisterDispatch(jobID, nodeID string, f JobFeatures, workS
 		if baselineBurn > 0 {
 			bm.steadyBurnByCap[nodeID][mix.TotalJobs] = baselineBurn
 		}
-		if opt := bm.optimalCap[nodeID]; opt == 0 || mix.TotalJobs+1 > opt {
+		opt := bm.optimalCap[nodeID]
+		atClassCap := false
+		if f.WorkloadClass != "" {
+			if cc := bm.classCap[nodeID][f.WorkloadClass]; cc > 0 {
+				activeCls := 0
+				for _, a := range bm.active {
+					if a.NodeID == nodeID && a.Features.WorkloadClass == f.WorkloadClass {
+						activeCls++
+					}
+				}
+				atClassCap = activeCls >= cc
+			}
+		}
+		if opt == 0 || mix.TotalJobs+1 > opt || atClassCap {
 			fv := BuildFeatureVector(f, mix, isRemote, clusterIO)
 			bm.probes[jobID] = &admissionProbe{
 				JobID:          jobID,
@@ -173,6 +196,8 @@ func (bm *BurnMeter) RegisterDispatch(jobID, nodeID string, f JobFeatures, workS
 				BaselineBurn:   baselineBurn,
 				ExpectedActive: mix.TotalJobs + 1,
 				DispatchedAt:   now,
+				ProbeClass:     f.WorkloadClass,
+				WasAtOptCap:    opt > 0 && mix.TotalJobs >= opt,
 			}
 		}
 	}
@@ -280,19 +305,20 @@ func (bm *BurnMeter) UnregisterJob(jobID string, completed bool, actualDurSec fl
 			}
 		}
 		if completed {
+			nowTS := st.LastSampleAt
+			if nowTS.IsZero() {
+				nowTS = time.Now()
+			}
 			if bm.exploreAfterNextFinish[st.NodeID] {
 				delete(bm.exploreAfterNextFinish, st.NodeID)
 				minNext := bm.lastExplore[st.NodeID].Add(exploreBackoffDuration(bm.failStreak[st.NodeID]))
-				nowTS := st.LastSampleAt
-				if nowTS.IsZero() {
-					nowTS = time.Now()
-				}
 				if minNext.After(nowTS) {
 					bm.nextExploreAt[st.NodeID] = minNext
 				} else {
 					bm.nextExploreAt[st.NodeID] = nowTS
 				}
 			}
+			delete(bm.exploreAfterFinishByClass, st.NodeID)
 		}
 		if completed && st.BurnEMA > 0 && bm.exitProbes[st.NodeID] == nil {
 			hasAdmissionProbe := false
@@ -460,7 +486,94 @@ func (bm *BurnMeter) OptimalCap(nodeID string) int {
 	return bm.optimalCap[nodeID]
 }
 
-// ShouldExplore reports whether the node's exponential backoff timer has elapsed to
+// ShouldExploreAny reports whether nodeID is past its settle/exit/scale-back gates to
+// test a +1 worker probe (possibly with an alternative task class that is not in backoff).
+func (bm *BurnMeter) ShouldExploreAny(nodeID string, now time.Time) bool {
+	bm.mu.Lock()
+	defer bm.mu.Unlock()
+	if bm.exitProbes[nodeID] != nil {
+		return false
+	}
+	activeOnNode := 0
+	for _, a := range bm.active {
+		if a.NodeID == nodeID {
+			activeOnNode++
+		}
+	}
+	if target, has := bm.scaleBackTarget[nodeID]; has && activeOnNode >= target {
+		return false
+	}
+	if entered, ok := bm.concurrencyEnteredAt[nodeID]; ok && now.Sub(entered) < refillSettleDuration {
+		return false
+	}
+	return true
+}
+
+// ShouldExploreClass reports whether a specific WorkloadClass may be probed as +1 (or above its classCap) on nodeID.
+func (bm *BurnMeter) ShouldExploreClass(nodeID string, cls WorkloadClass, now time.Time) bool {
+	bm.mu.Lock()
+	defer bm.mu.Unlock()
+	if bm.exitProbes[nodeID] != nil {
+		return false
+	}
+	activeOnNode := 0
+	for _, a := range bm.active {
+		if a.NodeID == nodeID {
+			activeOnNode++
+		}
+	}
+	if target, has := bm.scaleBackTarget[nodeID]; has && activeOnNode >= target {
+		return false
+	}
+	if entered, ok := bm.concurrencyEnteredAt[nodeID]; ok && now.Sub(entered) < refillSettleDuration {
+		return false
+	}
+	if cls != "" && bm.exploreAfterFinishByClass[nodeID][cls] {
+		return false
+	}
+	if cls != "" {
+		if nextAt, ok := bm.nextExploreByClass[nodeID][cls]; ok && !nextAt.IsZero() {
+			return !now.Before(nextAt)
+		}
+		if _, hasPerClass := bm.failStreakByClass[nodeID][cls]; !hasPerClass {
+			// Class has never failed a +1 probe at this cap; allow testing it immediately after settle.
+			return true
+		}
+	}
+	if bm.exploreAfterNextFinish[nodeID] {
+		return false
+	}
+	if nextAt, ok := bm.nextExploreAt[nodeID]; ok && !nextAt.IsZero() {
+		return !now.Before(nextAt)
+	}
+	last, ok := bm.lastExplore[nodeID]
+	if !ok {
+		return true
+	}
+	return now.Sub(last) >= exploreBackoffDuration(bm.failStreak[nodeID])
+}
+
+// ClassCap returns the learned max concurrency for cls on nodeID (0 if uncapped).
+func (bm *BurnMeter) ClassCap(nodeID string, cls WorkloadClass) int {
+	bm.mu.Lock()
+	defer bm.mu.Unlock()
+	return bm.classCap[nodeID][cls]
+}
+
+// ActiveCountByClass returns how many active jobs on nodeID have each WorkloadClass.
+func (bm *BurnMeter) ActiveCountByClass(nodeID string) map[WorkloadClass]int {
+	bm.mu.Lock()
+	defer bm.mu.Unlock()
+	counts := make(map[WorkloadClass]int, 4)
+	for _, a := range bm.active {
+		if a.NodeID == nodeID && a.Features.WorkloadClass != "" {
+			counts[a.Features.WorkloadClass]++
+		}
+	}
+	return counts
+}
+
+// ShouldExplore reports whether the node's backoff timer has elapsed to
 // test +1 worker (AIMD additive increase probe) above optimalCap.
 func (bm *BurnMeter) ShouldExplore(nodeID string, now time.Time) bool {
 	bm.mu.Lock()
@@ -498,6 +611,20 @@ func (bm *BurnMeter) MarkExplored(nodeID string, now time.Time) {
 	bm.mu.Lock()
 	bm.lastExplore[nodeID] = now
 	bm.nextExploreAt[nodeID] = now.Add(exploreBackoffDuration(bm.failStreak[nodeID]))
+	bm.mu.Unlock()
+}
+
+// MarkExploredClass records that an AIMD +1 probe for cls was just dispatched on nodeID.
+func (bm *BurnMeter) MarkExploredClass(nodeID string, cls WorkloadClass, now time.Time) {
+	bm.mu.Lock()
+	bm.lastExplore[nodeID] = now
+	bm.nextExploreAt[nodeID] = now.Add(exploreBackoffDuration(bm.failStreak[nodeID]))
+	if cls != "" {
+		if bm.nextExploreByClass[nodeID] == nil {
+			bm.nextExploreByClass[nodeID] = make(map[WorkloadClass]time.Time)
+		}
+		bm.nextExploreByClass[nodeID][cls] = now.Add(exploreBackoffDuration(bm.failStreakByClass[nodeID][cls]))
+	}
 	bm.mu.Unlock()
 }
 
@@ -621,6 +748,33 @@ func (bm *BurnMeter) SampleAndEvaluateProbes(tracker *progress.Tracker, now time
 			bm.failStreak[p.NodeID] = streak
 			bm.nextExploreAt[p.NodeID] = now.Add(exploreBackoffDuration(streak))
 			bm.exploreAfterNextFinish[p.NodeID] = true
+			if p.ProbeClass != "" {
+				if bm.failStreakByClass[p.NodeID] == nil {
+					bm.failStreakByClass[p.NodeID] = make(map[WorkloadClass]int)
+				}
+				if bm.nextExploreByClass[p.NodeID] == nil {
+					bm.nextExploreByClass[p.NodeID] = make(map[WorkloadClass]time.Time)
+				}
+				if bm.exploreAfterFinishByClass[p.NodeID] == nil {
+					bm.exploreAfterFinishByClass[p.NodeID] = make(map[WorkloadClass]bool)
+				}
+				clsStreak := bm.failStreakByClass[p.NodeID][p.ProbeClass] + 1
+				bm.failStreakByClass[p.NodeID][p.ProbeClass] = clsStreak
+				bm.nextExploreByClass[p.NodeID][p.ProbeClass] = now.Add(exploreBackoffDuration(clsStreak))
+				bm.exploreAfterFinishByClass[p.NodeID][p.ProbeClass] = true
+				otherOfClass := 0
+				for jid, a := range bm.active {
+					if jid != jobID && a.NodeID == p.NodeID && a.Features.WorkloadClass == p.ProbeClass {
+						otherOfClass++
+					}
+				}
+				if otherOfClass >= 1 {
+					if bm.classCap[p.NodeID] == nil {
+						bm.classCap[p.NodeID] = make(map[WorkloadClass]int)
+					}
+					bm.classCap[p.NodeID][p.ProbeClass] = otherOfClass
+				}
+			}
 			target := activeOnNode - 1
 			if target < 1 {
 				target = 1
@@ -635,7 +789,41 @@ func (bm *BurnMeter) SampleAndEvaluateProbes(tracker *progress.Tracker, now time
 			delete(bm.scaleBackTarget, p.NodeID)
 			bm.failStreak[p.NodeID] = 0
 			bm.nextExploreAt[p.NodeID] = now.Add(probeExploreInterval)
+			if p.ProbeClass != "" {
+				if bm.failStreakByClass[p.NodeID] != nil {
+					bm.failStreakByClass[p.NodeID][p.ProbeClass] = 0
+				}
+				delete(bm.nextExploreByClass[p.NodeID], p.ProbeClass)
+				delete(bm.exploreAfterFinishByClass[p.NodeID], p.ProbeClass)
+				activeOfProbeClass := 0
+				for _, a := range bm.active {
+					if a.NodeID == p.NodeID && a.Features.WorkloadClass == p.ProbeClass {
+						activeOfProbeClass++
+					}
+				}
+				if curCC := bm.classCap[p.NodeID][p.ProbeClass]; curCC > 0 && activeOfProbeClass > curCC {
+					bm.classCap[p.NodeID][p.ProbeClass] = activeOfProbeClass
+				}
+			}
 			if curCap := bm.optimalCap[p.NodeID]; curCap > 0 && activeOnNode > curCap {
+				// If a complementary class succeeded at +1, keep the previously saturated class capped
+				// so it doesn't backfill the new slot when the complementary job finishes.
+				if p.WasAtOptCap && p.ProbeClass != "" {
+					if dom := bm.dominantClassLocked(p.NodeID); dom != "" && dom != p.ProbeClass && bm.classCap[p.NodeID][dom] == 0 {
+						domCount := 0
+						for _, a := range bm.active {
+							if a.NodeID == p.NodeID && a.Features.WorkloadClass == dom {
+								domCount++
+							}
+						}
+						if domCount >= 1 {
+							if bm.classCap[p.NodeID] == nil {
+								bm.classCap[p.NodeID] = make(map[WorkloadClass]int)
+							}
+							bm.classCap[p.NodeID][dom] = domCount
+						}
+					}
+				}
 				bm.optimalCap[p.NodeID] = activeOnNode
 				bm.dirty = true
 			}
@@ -946,11 +1134,12 @@ func (s *Scheduler) nodeHasOpenCLTonemap(nodeID string) bool {
 }
 
 type jobCandidate struct {
-	job     db.Job
-	slot    db.WorkerType
-	feat    JobFeatures
-	workSec float64
-	score   float64
+	job      db.Job
+	slot     db.WorkerType
+	feat     JobFeatures
+	workSec  float64
+	score    float64
+	isProbe  bool
 }
 
 // SelectBestQueuedJob picks the candidate job from queued that maximizes predicted
@@ -1005,108 +1194,124 @@ func (s *Scheduler) SelectBestQueuedJob(
 
 	activeMix, clusterIO := s.burnMeter.NodeContext(nodeID)
 	atOptCap := s.burnMeter.AtOptimalCap(nodeID, activeMix.TotalJobs)
-	if atOptCap && !s.burnMeter.ShouldExplore(nodeID, now) {
+	if atOptCap && !s.burnMeter.ShouldExploreAny(nodeID, now) {
 		return zeroJob, "", zeroFeat, 0, false
 	}
+	activeByClass := s.burnMeter.ActiveCountByClass(nodeID)
 
 	srvPending := s.remoteDeliveryPending.Load()
 	srvIOWait := s.GetServerIOWait()
 	serverIOBusy := srvPending >= 1 || srvIOWait >= 40 || clusterIO >= 3
 
 	var best *jobCandidate
+	var slotBuf [2]db.WorkerType
 
 	for i := 0; i < limit; i++ {
 		j := queued[i]
 		if profile.IsSubtitleRemovalTaskJSON(j.TaskDiffJSON) {
 			continue
 		}
-		var slot db.WorkerType
+		slots := slotBuf[:0]
 		switch j.WorkerType {
 		case db.WorkerGPU:
 			if slotAvailable(db.WorkerGPU) {
-				slot = db.WorkerGPU
-			} else if allowCPUForGPU && slotAvailable(db.WorkerCPU) {
-				slot = db.WorkerCPU
+				slots = append(slots, db.WorkerGPU)
+			}
+			if allowCPUForGPU && slotAvailable(db.WorkerCPU) {
+				slots = append(slots, db.WorkerCPU)
 			}
 		case db.WorkerCPU:
 			if slotAvailable(db.WorkerCPU) {
-				slot = db.WorkerCPU
-			} else if allowGPUForCPU && slotAvailable(db.WorkerGPU) {
-				slot = db.WorkerGPU
+				slots = append(slots, db.WorkerCPU)
+			}
+			if allowGPUForCPU && slotAvailable(db.WorkerGPU) {
+				slots = append(slots, db.WorkerGPU)
 			}
 		case db.WorkerIO:
 			if slotAvailable(db.WorkerIO) {
-				slot = db.WorkerIO
+				slots = append(slots, db.WorkerIO)
 			}
 		}
-		if slot == "" {
+		if len(slots) == 0 {
 			continue
 		}
 
-		f := feats[i]
-		usesCPUTonemap := f.HasTonemap > 0 && (!f.HasOpenCLTonemap || f.IsDV5 > 0 || slot == db.WorkerCPU)
-		if !cpuHardwareAllowed && (j.WorkerType == db.WorkerCPU || slot == db.WorkerCPU || usesCPUTonemap || f.AudioEncodeCount > 0) {
-			continue
-		}
-		if !gpuHardwareAllowed && slot == db.WorkerGPU {
-			continue
-		}
-		w := works[i]
-		if j.WorkerType == db.WorkerGPU && slot == db.WorkerCPU && f.HasVideoTranscode > 0 {
-			f.OnCPUOverflow = true
-			if f.HasTonemap == 0 {
-				f.WorkloadClass = ClassVideoCPU
+		for _, slot := range slots {
+			f := feats[i]
+			usesCPUTonemap := f.HasTonemap > 0 && (!f.HasOpenCLTonemap || f.IsDV5 > 0 || slot == db.WorkerCPU)
+			if !cpuHardwareAllowed && (j.WorkerType == db.WorkerCPU || slot == db.WorkerCPU || usesCPUTonemap || f.AudioEncodeCount > 0) {
+				continue
 			}
-			w = s.workModel.EstimateSoloWorkSec(nodeID, f)
-		}
+			if !gpuHardwareAllowed && slot == db.WorkerGPU {
+				continue
+			}
+			w := works[i]
+			if j.WorkerType == db.WorkerGPU && slot == db.WorkerCPU && f.HasVideoTranscode > 0 {
+				f.OnCPUOverflow = true
+				if f.HasTonemap == 0 {
+					f.WorkloadClass = ClassVideoCPU
+				}
+				w = s.workModel.EstimateSoloWorkSec(nodeID, f)
+			}
 
-		// Pure heuristic scoring: complementary hardware mix + server I/O staggering + queue age.
-		mixScore := 0.5
-		if f.HasTonemap > 0 && activeMix.ActiveTonemap > 0 {
-			mixScore -= 0.35 * math.Min(2.0, activeMix.ActiveTonemap)
-		}
-		if f.HasVideoTranscode > 0 && !f.OnCPUOverflow && activeMix.ActiveVideo > 0 {
-			mixScore -= 0.15 * math.Min(3.0, activeMix.ActiveVideo)
-		}
-		if (f.AudioEncodeCount > 0 || f.IsIOOnly > 0) && activeMix.ActiveVideo > 0 {
-			// Complementary light CPU/IO job alongside active GPU video
-			mixScore += 0.25
-		}
-		ioStaggerPenalty := 0.0
-		if serverIOBusy && f.FileSizeGB > 6.0 {
-			ioStaggerPenalty = math.Min(0.45, ((f.FileSizeGB-6.0)/20.0)*0.30+float64(srvPending)*0.08)
-		}
+			cc := s.burnMeter.ClassCap(nodeID, f.WorkloadClass)
+			atClassCap := cc > 0 && activeByClass[f.WorkloadClass] >= cc
+			isProbe := atOptCap || atClassCap
+			if isProbe && !s.burnMeter.ShouldExploreClass(nodeID, f.WorkloadClass, now) {
+				continue
+			}
 
-		bucketShare := bucketWork[f.WorkloadClass] / totalWork
-		ageBoost := math.Min(0.20, (now.Sub(j.QueuedAt).Minutes()/120.0)*0.20)
-		var sizeWeight float64
-		if slot != j.WorkerType {
-			// Comparative advantage: overflow slots should pick the lightest jobs
-			// so heavy 4K/HDR jobs are preserved for native GPU/CPU hardware.
-			sizeWeight = -math.Min(0.85, (f.Megapixels/8.29)*0.35+(f.FileSizeGB/20.0)*0.25+(w/3600.0)*0.15)
-		} else {
-			// Native slots use LPT anchoring so heavy jobs start early and don't pile up at the end.
-			sizeWeight = math.Min(0.25, (w/3600.0)*0.15)
-		}
-		score := mixScore + 0.15*bucketShare + sizeWeight + ageBoost - ioStaggerPenalty
-		cand := &jobCandidate{
-			job:     j,
-			slot:    slot,
-			feat:    f,
-			workSec: w,
-			score:   score,
-		}
+			// Pure heuristic scoring: complementary hardware mix + server I/O staggering + queue age.
+			mixScore := 0.5
+			if f.HasTonemap > 0 && activeMix.ActiveTonemap > 0 {
+				mixScore -= 0.35 * math.Min(2.0, activeMix.ActiveTonemap)
+			}
+			if f.HasVideoTranscode > 0 && !f.OnCPUOverflow && activeMix.ActiveVideo > 0 {
+				mixScore -= 0.15 * math.Min(3.0, activeMix.ActiveVideo)
+			}
+			if (f.AudioEncodeCount > 0 || f.IsIOOnly > 0) && activeMix.ActiveVideo > 0 {
+				// Complementary light CPU/IO job alongside active GPU video
+				mixScore += 0.25
+			}
+			ioStaggerPenalty := 0.0
+			if serverIOBusy && f.FileSizeGB > 6.0 {
+				ioStaggerPenalty = math.Min(0.45, ((f.FileSizeGB-6.0)/20.0)*0.30+float64(srvPending)*0.08)
+			}
 
-		if best == nil || j.Priority > best.job.Priority || (j.Priority == best.job.Priority && score > best.score) {
-			best = cand
+			bucketShare := bucketWork[f.WorkloadClass] / totalWork
+			ageBoost := math.Min(0.20, (now.Sub(j.QueuedAt).Minutes()/120.0)*0.20)
+			var sizeWeight float64
+			overflowPenalty := 0.0
+			if slot != j.WorkerType {
+				// Comparative advantage: overflow slots should pick the lightest jobs
+				// so heavy 4K/HDR jobs are preserved for native GPU/CPU hardware.
+				sizeWeight = -math.Min(0.85, (f.Megapixels/8.29)*0.35+(f.FileSizeGB/20.0)*0.25+(w/3600.0)*0.15)
+				overflowPenalty = 0.30
+			} else {
+				// Native slots use LPT anchoring so heavy jobs start early and don't pile up at the end.
+				sizeWeight = math.Min(0.25, (w/3600.0)*0.15)
+			}
+			score := mixScore + 0.15*bucketShare + sizeWeight + ageBoost - ioStaggerPenalty - overflowPenalty
+			cand := &jobCandidate{
+				job:     j,
+				slot:    slot,
+				feat:    f,
+				workSec: w,
+				score:   score,
+				isProbe: isProbe,
+			}
+
+			if best == nil || j.Priority > best.job.Priority || (j.Priority == best.job.Priority && score > best.score) {
+				best = cand
+			}
 		}
 	}
 
 	if best == nil {
 		return zeroJob, "", zeroFeat, 0, false
 	}
-	if atOptCap {
-		s.burnMeter.MarkExplored(nodeID, now)
+	if best.isProbe {
+		s.burnMeter.MarkExploredClass(nodeID, best.feat.WorkloadClass, now)
 	}
 	return best.job, best.slot, best.feat, best.workSec, true
 }

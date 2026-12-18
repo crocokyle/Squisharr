@@ -961,3 +961,79 @@ func TestBurnMeterInstantRequeueOnFailedProbeAndEarlyStepDown(t *testing.T) {
 		t.Fatalf("expected j2 to be unregistered after immediate requeue")
 	}
 }
+
+func TestPerClassAndCPUOverflowProbing(t *testing.T) {
+	sched := New(nil, nil, config.Config{}, compiler.NVENCProvider{}, "nonexistent-ffmpeg", "nonexistent-ffprobe")
+	bm := sched.burnMeter
+	now := time.Unix(20000, 0)
+	gpuFeat := JobFeatures{HasVideoTranscode: 1, Megapixels: 2.07, DurationSec: 1800, WorkloadClass: ClassVideoGPU}
+	slotAll := func(st db.WorkerType) bool { return st == db.WorkerGPU || st == db.WorkerCPU }
+
+	// Establish baseline at N=2 GPU video jobs with 2.0 work/s.
+	bm.RegisterDispatch("g1", "node-mix", gpuFeat, 300, true, now)
+	bm.RegisterDispatch("g2", "node-mix", gpuFeat, 300, true, now.Add(time.Second))
+	bm.mu.Lock()
+	bm.active["g1"].BurnEMA = 1.0
+	bm.active["g2"].BurnEMA = 1.0
+	bm.active["g2"].Samples = 5
+	bm.mu.Unlock()
+	for i := 0; i <= 30; i += 5 {
+		bm.SampleAndEvaluateProbes(nil, now.Add(time.Duration(2+i)*time.Second))
+	}
+
+	// Probe N=3 with another GPU video job -> fast-abort at 18s -> optimalCap=2, ClassVideoGPU capped at 2.
+	t3 := now.Add(40 * time.Second)
+	bm.RegisterDispatch("g3", "node-mix", gpuFeat, 300, true, t3)
+	bm.mu.Lock()
+	bm.active["g1"].BurnEMA = 0.4
+	bm.active["g2"].BurnEMA = 0.4
+	bm.active["g3"].BurnEMA = 0.4
+	bm.active["g3"].Samples = 5
+	bm.mu.Unlock()
+	bm.SampleAndEvaluateProbes(nil, t3.Add(probeFastAbortAfter))
+	bm.UnregisterJob("g3", false, 18)
+
+	if got := bm.ClassCap("node-mix", ClassVideoGPU); got != 2 {
+		t.Fatalf("expected ClassVideoGPU cap=2 after +1 failure, got %d", got)
+	}
+
+	// After 45s settle, queued has only a GPU job, but allowCPUForGPU=true lets it probe on CPU overflow!
+	tProbe := t3.Add(probeFastAbortAfter + refillSettleDuration + 2*time.Second)
+	gpuQueued := []db.Job{{ID: "qg", WorkerType: db.WorkerGPU, TaskDiffJSON: `[{"type":"video_transcode"}]`, QueuedAt: now}}
+
+	// With allowCPUForGPU=false, GPU job stays blocked by ClassVideoGPU backoff.
+	if _, _, _, _, ok := sched.SelectBestQueuedJob("node-mix", gpuQueued, true, slotAll, false, false, true, true, tProbe); ok {
+		t.Fatal("expected ClassVideoGPU to remain blocked when allowCPUForGPU=false")
+	}
+
+	// With allowCPUForGPU=true, SelectBestQueuedJob picks the GPU job on WorkerCPU (OnCPUOverflow / ClassVideoCPU).
+	best, slot, feat, _, ok := sched.SelectBestQueuedJob("node-mix", gpuQueued, true, slotAll, true, false, true, true, tProbe)
+	if !ok || best.ID != "qg" || slot != db.WorkerCPU || !feat.OnCPUOverflow || feat.WorkloadClass != ClassVideoCPU {
+		t.Fatalf("expected CPU overflow probe (ClassVideoCPU on WorkerCPU), got ok=%v id=%s slot=%s overflow=%v class=%s",
+			ok, best.ID, slot, feat.OnCPUOverflow, feat.WorkloadClass)
+	}
+
+	// Simulate that CPU overflow probe improving total work/s (2.0 -> 2.6)!
+	bm.RegisterDispatch("qg", "node-mix", feat, 600, true, tProbe)
+	bm.mu.Lock()
+	bm.active["g1"].BurnEMA = 1.0
+	bm.active["g2"].BurnEMA = 1.0
+	bm.active["qg"].BurnEMA = 0.6
+	bm.active["qg"].Samples = 5
+	bm.mu.Unlock()
+	bm.SampleAndEvaluateProbes(nil, tProbe.Add(probeSettleDuration+2*time.Second))
+
+	if got := bm.OptimalCap("node-mix"); got != 3 {
+		t.Fatalf("expected optimalCap=3 after complementary CPU overflow succeeded, got %d", got)
+	}
+	if got := bm.ClassCap("node-mix", ClassVideoGPU); got != 2 {
+		t.Fatalf("expected ClassVideoGPU to remain capped at 2, got %d", got)
+	}
+
+	// When qg finishes, slot #3 opens back up—make sure ClassVideoGPU cannot steal slot #3 with allowCPUForGPU=false.
+	bm.UnregisterJob("qg", true, 300)
+	tRefill := tProbe.Add(probeSettleDuration + 5*time.Second)
+	if _, _, _, _, ok := sched.SelectBestQueuedJob("node-mix", gpuQueued, true, slotAll, false, false, true, true, tRefill); ok {
+		t.Fatal("expected ClassVideoGPU to stay capped at 2 during refill so it doesn't steal the complementary slot")
+	}
+}
