@@ -829,3 +829,43 @@ func TestBurnMeterFastAbortOnSevereThroughputDrop(t *testing.T) {
 		t.Fatalf("expected fast-abort to lock optimalCap=1 at %v, got %d", probeFastAbortAfter, got)
 	}
 }
+
+func TestBurnMeterThermalTaperBelowPrevBaselineStepsDown(t *testing.T) {
+	sched := New(nil, nil, config.Config{}, compiler.NVENCProvider{}, "nonexistent-ffmpeg", "nonexistent-ffprobe")
+	bm := sched.burnMeter
+	now := time.Unix(40000, 0)
+	feat := JobFeatures{HasVideoTranscode: 1, Megapixels: 2.07, DurationSec: 1800, WorkloadClass: ClassVideoGPU}
+
+	// N=1 steady at 10.0 work/s.
+	bm.RegisterDispatch("j1", "node-th", feat, 300, true, now)
+	bm.mu.Lock()
+	bm.active["j1"].BurnEMA = 10.0
+	bm.mu.Unlock()
+	for i := 5; i <= 25; i += 5 {
+		bm.SampleAndEvaluateProbes(nil, now.Add(time.Duration(i)*time.Second))
+	}
+
+	// N=2 initially boosts to 11.0 work/s at 30s (+10% > +5%), so +1 probe passes.
+	t2 := now.Add(30 * time.Second)
+	bm.RegisterDispatch("j2", "node-th", feat, 300, true, t2)
+	bm.mu.Lock()
+	bm.active["j1"].BurnEMA = 5.5
+	bm.active["j2"].BurnEMA = 5.5
+	bm.active["j2"].Samples = 5
+	bm.optimalCap["node-th"] = 2
+	bm.mu.Unlock()
+	bm.SampleAndEvaluateProbes(nil, t2.Add(probeSettleDuration+time.Second))
+
+	// After 65s at N=2, GPU thermally tapers from 11.0 down to 9.2 work/s (< 10.0 * 1.02).
+	// Even though 9.2 is not >22% below 11.0, it is below N=1's 10.0 baseline -> steps down to optimalCap=1!
+	bm.mu.Lock()
+	bm.active["j1"].BurnEMA = 4.6
+	bm.active["j2"].BurnEMA = 4.6
+	bm.mu.Unlock()
+	for i := 45; i <= 75; i += 5 {
+		bm.SampleAndEvaluateProbes(nil, t2.Add(time.Duration(i)*time.Second))
+	}
+	if got := bm.OptimalCap("node-th"); got != 1 {
+		t.Fatalf("expected thermal taper below N=1 baseline to step optimalCap down to 1, got %d", got)
+	}
+}

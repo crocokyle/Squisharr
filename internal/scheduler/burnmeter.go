@@ -61,11 +61,12 @@ type activeBurnJob struct {
 }
 
 type admissionProbe struct {
-	JobID        string
-	NodeID       string
-	FeatureVec   [featureVecLen]float64
-	BaselineBurn float64
-	DispatchedAt time.Time
+	JobID          string
+	NodeID         string
+	FeatureVec     [featureVecLen]float64
+	BaselineBurn   float64
+	ExpectedActive int
+	DispatchedAt   time.Time
 }
 
 type exitProbe struct {
@@ -92,6 +93,7 @@ type BurnMeter struct {
 	scaleBackTarget      map[string]int
 	optimalCap           map[string]int
 	bestSteadyBurn       map[string]float64
+	steadyBurnByCap      map[string]map[int]float64
 	lastDominantClass    map[string]WorkloadClass
 	nodeSamples          map[string][]burnSample
 	lastActiveCount      map[string]int
@@ -117,6 +119,7 @@ func NewBurnMeter(model *WorkModel) *BurnMeter {
 		scaleBackTarget:      make(map[string]int),
 		optimalCap:           make(map[string]int),
 		bestSteadyBurn:       make(map[string]float64),
+		steadyBurnByCap:      make(map[string]map[int]float64),
 		lastDominantClass:    make(map[string]WorkloadClass),
 		nodeSamples:          make(map[string][]burnSample),
 		lastActiveCount:      make(map[string]int),
@@ -141,13 +144,20 @@ func (bm *BurnMeter) RegisterDispatch(jobID, nodeID string, f JobFeatures, workS
 		delete(bm.exitProbes, nodeID)
 	} else {
 		delete(bm.exitProbes, nodeID)
+		if bm.steadyBurnByCap[nodeID] == nil {
+			bm.steadyBurnByCap[nodeID] = make(map[int]float64)
+		}
+		if baselineBurn > 0 {
+			bm.steadyBurnByCap[nodeID][mix.TotalJobs] = baselineBurn
+		}
 		fv := BuildFeatureVector(f, mix, isRemote, clusterIO)
 		bm.probes[jobID] = &admissionProbe{
-			JobID:        jobID,
-			NodeID:       nodeID,
-			FeatureVec:   fv,
-			BaselineBurn: baselineBurn,
-			DispatchedAt: now,
+			JobID:          jobID,
+			NodeID:         nodeID,
+			FeatureVec:     fv,
+			BaselineBurn:   baselineBurn,
+			ExpectedActive: mix.TotalJobs + 1,
+			DispatchedAt:   now,
 		}
 	}
 
@@ -234,6 +244,13 @@ func (bm *BurnMeter) UnregisterJob(jobID string, completed bool, actualDurSec fl
 	delete(bm.active, jobID)
 	delete(bm.probes, jobID)
 	if ok {
+		// Concurrency shifted mid-probe: void any in-flight admission probes on this node
+		// so we never judge a probe against mixed worker counts.
+		for pid, p := range bm.probes {
+			if p.NodeID == st.NodeID {
+				delete(bm.probes, pid)
+			}
+		}
 		if target, has := bm.scaleBackTarget[st.NodeID]; has {
 			rem := 0
 			for _, a := range bm.active {
@@ -308,6 +325,11 @@ func (bm *BurnMeter) PruneInactive(runningIDs map[string]struct{}, now time.Time
 		}
 		delete(bm.active, jobID)
 		delete(bm.probes, jobID)
+		for pid, p := range bm.probes {
+			if p.NodeID == st.NodeID {
+				delete(bm.probes, pid)
+			}
+		}
 		if target, has := bm.scaleBackTarget[st.NodeID]; has {
 			rem := 0
 			for _, a := range bm.active {
@@ -528,6 +550,10 @@ func (bm *BurnMeter) SampleAndEvaluateProbes(tracker *progress.Tracker, now time
 	for jobID, p := range bm.probes {
 		elapsed := now.Sub(p.DispatchedAt)
 		activeOnNode := activeByNode[p.NodeID]
+		if p.ExpectedActive > 0 && activeOnNode != p.ExpectedActive {
+			delete(bm.probes, jobID)
+			continue
+		}
 		afterBurn, stdErr, _ := bm.rollingNodeBurnStatsLocked(p.NodeID, activeOnNode, probeWarmupDuration, now)
 		fastAbort := elapsed >= probeFastAbortAfter && p.BaselineBurn > 0 && afterBurn < p.BaselineBurn*0.85
 		if !fastAbort {
@@ -637,14 +663,35 @@ func (bm *BurnMeter) SampleAndEvaluateProbes(tracker *progress.Tracker, now time
 		if cnt < 4 || steadyBurn <= 0 {
 			continue
 		}
-		if best := bm.bestSteadyBurn[nodeID]; best <= 0 || steadyBurn > best {
-			bm.bestSteadyBurn[nodeID] = steadyBurn
-		} else if steadyBurn < best*steadyDropRatio {
+		if bm.steadyBurnByCap[nodeID] == nil {
+			bm.steadyBurnByCap[nodeID] = make(map[int]float64)
+		}
+		if prev := bm.steadyBurnByCap[nodeID][activeN]; prev <= 0 {
+			bm.steadyBurnByCap[nodeID][activeN] = steadyBurn
+		} else {
+			bm.steadyBurnByCap[nodeID][activeN] = 0.7*prev + 0.3*steadyBurn
+		}
+
+		// Thermal/boost taper check: if after >=60s at activeN, steady throughput tapers down
+		// below what activeN-1 achieved (+2% margin), step optimalCap back down to activeN-1.
+		taperedBelowPrev := false
+		if entered, ok := bm.concurrencyEnteredAt[nodeID]; ok && now.Sub(entered) >= 60*time.Second {
+			if prevCapBurn := bm.steadyBurnByCap[nodeID][activeN-1]; prevCapBurn > 0 && steadyBurn < prevCapBurn*1.02 {
+				taperedBelowPrev = true
+			}
+		}
+		best := bm.bestSteadyBurn[nodeID]
+		if taperedBelowPrev || (best > 0 && steadyBurn < best*steadyDropRatio) {
 			newCap := capVal - 1
 			bm.optimalCap[nodeID] = newCap
 			bm.scaleBackTarget[nodeID] = newCap
 			bm.bestSteadyBurn[nodeID] = 0
 			bm.cooldownUntil[nodeID] = now.Add(probeFailCooldown)
+			streak := bm.failStreak[nodeID] + 1
+			bm.failStreak[nodeID] = streak
+			bm.nextExploreAt[nodeID] = now.Add(exploreBackoffDuration(streak))
+		} else if best <= 0 || steadyBurn > best {
+			bm.bestSteadyBurn[nodeID] = steadyBurn
 		}
 	}
 	bm.mu.Unlock()
