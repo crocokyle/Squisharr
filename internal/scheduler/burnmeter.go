@@ -45,11 +45,10 @@ func exploreBackoffDuration(failStreak int) time.Duration {
 	if failStreak <= 0 {
 		return probeExploreInterval // 2m
 	}
-	d := probeExploreInterval + time.Duration(failStreak)*time.Minute
-	if d > 5*time.Minute {
-		return 5 * time.Minute
+	if failStreak >= 4 {
+		return 10 * time.Minute
 	}
-	return d
+	return probeExploreInterval + time.Duration(failStreak)*time.Minute // 3m, 4m, 5m
 }
 
 type burnSample struct {
