@@ -728,14 +728,14 @@ export function Dashboard({
   })();
 
   const nodeUtilCard = mode === 'live' && (
-    <div className="flex h-full min-h-0 flex-col gap-3">
+    <div className="flex h-full min-h-0 flex-col rounded-xl border border-neutral-800/80 bg-neutral-950 p-5">
       <div className={`grid min-h-0 flex-1 auto-rows-fr gap-3 ${util.nodes.length >= 2 ? 'grid-cols-2' : 'grid-cols-1'}`}>
       {util.nodes.map((n, idx) => {
         const spanFullRow = util.nodes.length >= 3 && util.nodes.length % 2 === 1 && idx === 0;
         return (
           <div
             key={n.node_id}
-            className={`flex h-full min-h-0 flex-col rounded-xl border border-neutral-800/80 bg-neutral-950 p-3 ${
+            className={`flex h-full min-h-0 flex-col rounded-lg border border-neutral-800/60 bg-black/25 p-3 ${
               spanFullRow ? 'col-span-2' : ''
             }`}
           >
@@ -826,7 +826,7 @@ export function Dashboard({
         );
       })}
       </div>
-      <div className="flex justify-center">
+      <div className="mt-3 flex justify-center">
         <div className="inline-flex rounded-lg border border-neutral-800 bg-black p-0.5 text-xs" aria-label="Node metrics window">
           {(['5m', '15m', '1h', '3h', '1d'] as const).map((w) => (
             <button
