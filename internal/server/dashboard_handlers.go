@@ -456,6 +456,32 @@ func (s *Server) handleNodesUtilization(w http.ResponseWriter, r *http.Request) 
 			}
 			series = append(series, formatUtilPoint(m.minute.Format("15:04"), m.sums, m.counts))
 		}
+	case "3h":
+		cutoff := now.Add(-3 * time.Hour).Truncate(time.Minute)
+		var curBucket time.Time
+		var sums map[string]float64
+		var counts map[string]int
+		for _, m := range s.utilMinute {
+			if m.minute.Before(cutoff) {
+				continue
+			}
+			b := m.minute.Truncate(3 * time.Minute)
+			if !b.Equal(curBucket) {
+				if sums != nil {
+					series = append(series, formatUtilPoint(curBucket.Format("15:04"), sums, counts))
+				}
+				curBucket = b
+				sums = make(map[string]float64, len(m.sums))
+				counts = make(map[string]int, len(m.counts))
+			}
+			for k, sum := range m.sums {
+				sums[k] += sum
+				counts[k] += m.counts[k]
+			}
+		}
+		if sums != nil {
+			series = append(series, formatUtilPoint(curBucket.Format("15:04"), sums, counts))
+		}
 	case "1d":
 		cutoff := now.Add(-24 * time.Hour).Truncate(time.Minute)
 		var curBucket time.Time
@@ -482,8 +508,8 @@ func (s *Server) handleNodesUtilization(w http.ResponseWriter, r *http.Request) 
 		if sums != nil {
 			series = append(series, formatUtilPoint(curBucket.Format("15:04"), sums, counts))
 		}
-	default: // "1m"
-		cutoff := now.Add(-1 * time.Minute)
+	default: // "5m"
+		cutoff := now.Add(-5 * time.Minute)
 		for _, sample := range s.utilRaw {
 			if sample.ts.Before(cutoff) {
 				continue

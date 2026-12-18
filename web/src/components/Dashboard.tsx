@@ -47,14 +47,14 @@ export function Dashboard({
   jobTabsNode,
 }: DashboardProps) {
   const [granularity, setGranularity] = useState<'hourly' | 'daily' | 'weekly'>('hourly');
-  const [utilWindow, setUtilWindow] = useState<'1m' | '15m' | '1h' | '1d'>(() => {
+  const [utilWindow, setUtilWindow] = useState<'5m' | '15m' | '1h' | '3h' | '1d'>(() => {
     try {
       const saved = localStorage.getItem('squisharr_node_util_window');
-      if (saved === '1m' || saved === '15m' || saved === '1h' || saved === '1d') return saved;
+      if (saved === '5m' || saved === '15m' || saved === '1h' || saved === '3h' || saved === '1d') return saved;
     } catch {
       // ignore
     }
-    return '1m';
+    return '5m';
   });
   const [hiddenHistorySeries, setHiddenHistorySeries] = useState<Record<string, boolean>>({ saved_gb: true });
   const [hiddenNodeSeries, setHiddenNodeSeries] = useState<Record<string, boolean>>({});
@@ -828,7 +828,7 @@ export function Dashboard({
       </div>
       <div className="flex justify-center">
         <div className="inline-flex rounded-lg border border-neutral-800 bg-black p-0.5 text-xs" aria-label="Node metrics window">
-          {(['1m', '15m', '1h', '1d'] as const).map((w) => (
+          {(['5m', '15m', '1h', '3h', '1d'] as const).map((w) => (
             <button
               key={w}
               type="button"
