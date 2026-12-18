@@ -14,15 +14,17 @@ import (
 )
 
 const (
-	probeSettleDuration  = 25 * time.Second
-	probeMaxWait         = 35 * time.Second
+	probeWarmupDuration  = 10 * time.Second
+	probeFastAbortAfter  = 18 * time.Second
+	probeSettleDuration  = 35 * time.Second
+	probeMaxWait         = 60 * time.Second
 	probeFailCooldown    = 12 * time.Second
 	probeExploreInterval = 2 * time.Minute
 	nvencCapTTL          = 15 * time.Minute
-	rollingBurnWindow    = 60 * time.Second
+	rollingBurnWindow    = 45 * time.Second
 	minAdmissionGain     = 0.05
-	minGainRatio         = 1.03 // Require >=3% total node work-rate gain to justify +1 worker
-	downKeepRatio        = 0.97 // Scale down if N-1 retains >=97% of N's 1m rolling work rate
+	minGainRatio         = 1.05 // Require >=5% total node work-rate gain to justify +1 worker
+	downKeepRatio        = 0.96 // Scale down if N-1 retains >=96% of N's steady-state work rate
 )
 
 type burnSample struct {
@@ -113,7 +115,7 @@ func (bm *BurnMeter) RegisterDispatch(jobID, nodeID string, f JobFeatures, workS
 	defer bm.mu.Unlock()
 
 	mix, clusterIO := bm.nodeMixLocked(nodeID)
-	baselineBurn, _ := bm.rollingNodeBurnLocked(nodeID, mix.TotalJobs, now)
+	baselineBurn, _, _ := bm.rollingNodeBurnStatsLocked(nodeID, mix.TotalJobs, 0, now)
 
 	if mix.TotalJobs == 0 {
 		bm.lastExplore[nodeID] = now
@@ -203,7 +205,7 @@ func (bm *BurnMeter) UnregisterJob(jobID string, completed bool, actualDurSec fl
 				activeN++
 			}
 		}
-		baselineBurn, _ = bm.rollingNodeBurnLocked(st.NodeID, activeN, now)
+		baselineBurn, _, _ = bm.rollingNodeBurnStatsLocked(st.NodeID, activeN, 0, now)
 	}
 	delete(bm.active, jobID)
 	delete(bm.probes, jobID)
@@ -511,23 +513,27 @@ func (bm *BurnMeter) SampleAndEvaluateProbes(tracker *progress.Tracker, now time
 
 	for jobID, p := range bm.probes {
 		elapsed := now.Sub(p.DispatchedAt)
-		if elapsed < probeSettleDuration {
-			continue
-		}
-		st := bm.active[jobID]
-		settled := st != nil && (st.Samples >= 5 || elapsed >= probeMaxWait)
-		if !settled {
-			continue
-		}
 		activeOnNode := activeByNode[p.NodeID]
-		afterBurn, _ := bm.rollingNodeBurnLocked(p.NodeID, activeOnNode, now)
+		afterBurn, stdErr, _ := bm.rollingNodeBurnStatsLocked(p.NodeID, activeOnNode, probeWarmupDuration, now)
+		fastAbort := elapsed >= probeFastAbortAfter && p.BaselineBurn > 0 && afterBurn < p.BaselineBurn*0.85
+		if !fastAbort {
+			if elapsed < probeSettleDuration {
+				continue
+			}
+			st := bm.active[jobID]
+			settled := st != nil && (st.Samples >= 5 || elapsed >= probeMaxWait)
+			if !settled {
+				continue
+			}
+		}
 		delta := afterBurn - p.BaselineBurn
 		toUpdate = append(toUpdate, resolved{
 			nodeID: p.NodeID,
 			fv:     p.FeatureVec,
 			delta:  delta,
 		})
-		improved := delta > minAdmissionGain && (p.BaselineBurn <= 0 || afterBurn >= p.BaselineBurn*minGainRatio)
+		reqGain := math.Max(minAdmissionGain, stdErr)
+		improved := !fastAbort && delta > reqGain && (p.BaselineBurn <= 0 || afterBurn >= p.BaselineBurn*minGainRatio)
 		if !improved {
 			bm.cooldownUntil[p.NodeID] = now.Add(probeFailCooldown)
 			bm.lastExplore[p.NodeID] = now
@@ -558,7 +564,7 @@ func (bm *BurnMeter) SampleAndEvaluateProbes(tracker *progress.Tracker, now time
 		if elapsed < probeSettleDuration {
 			continue
 		}
-		afterBurn, _ := bm.rollingNodeBurnLocked(ep.NodeID, remCount, now)
+		afterBurn, _, _ := bm.rollingNodeBurnStatsLocked(ep.NodeID, remCount, probeWarmupDuration, now)
 		delta := ep.BaselineBurn - afterBurn
 		toUpdate = append(toUpdate, resolved{
 			nodeID: ep.NodeID,
@@ -628,29 +634,51 @@ func (bm *BurnMeter) recordNodeSampleLocked(nodeID string, activeN int, now time
 	bm.nodeSamples[nodeID] = samples
 }
 
-// rollingNodeBurnLocked returns the 1-minute rolling average node burn rate for activeN
-// since concurrency last changed (falling back to instantaneous nodeBurnLocked if no samples exist).
-func (bm *BurnMeter) rollingNodeBurnLocked(nodeID string, activeN int, now time.Time) (float64, int) {
+// rollingNodeBurnStatsLocked returns the steady-state rolling average node burn rate and standard error
+// for activeN over rollingBurnWindow (skipping skipWarmup after concurrencyEnteredAt when enough samples exist).
+func (bm *BurnMeter) rollingNodeBurnStatsLocked(nodeID string, activeN int, skipWarmup time.Duration, now time.Time) (float64, float64, int) {
 	samples := bm.nodeSamples[nodeID]
 	if len(samples) == 0 || activeN <= 0 {
-		return bm.nodeBurnLocked(nodeID), 0
+		return bm.nodeBurnLocked(nodeID), 0, 0
 	}
-	cutoff := now.Add(-rollingBurnWindow)
-	if entered, ok := bm.concurrencyEnteredAt[nodeID]; ok && entered.After(cutoff) {
-		cutoff = entered
+	collect := func(warmup time.Duration) []float64 {
+		cutoff := now.Add(-rollingBurnWindow)
+		if entered, ok := bm.concurrencyEnteredAt[nodeID]; ok {
+			start := entered.Add(warmup)
+			if start.After(cutoff) {
+				cutoff = start
+			}
+		}
+		var vals []float64
+		for _, s := range samples {
+			if s.active == activeN && !s.at.Before(cutoff) {
+				vals = append(vals, s.burn)
+			}
+		}
+		return vals
+	}
+	vals := collect(skipWarmup)
+	if len(vals) < 2 && skipWarmup > 0 {
+		vals = collect(0)
+	}
+	if len(vals) == 0 {
+		return bm.nodeBurnLocked(nodeID), 0, 0
 	}
 	var sum float64
-	var count int
-	for _, s := range samples {
-		if s.active == activeN && !s.at.Before(cutoff) {
-			sum += s.burn
-			count++
-		}
+	for _, v := range vals {
+		sum += v
 	}
-	if count == 0 {
-		return bm.nodeBurnLocked(nodeID), 0
+	mean := sum / float64(len(vals))
+	if len(vals) < 2 {
+		return mean, 0, len(vals)
 	}
-	return sum / float64(count), count
+	var sqDiff float64
+	for _, v := range vals {
+		d := v - mean
+		sqDiff += d * d
+	}
+	stdErr := math.Sqrt((sqDiff / float64(len(vals)-1)) / float64(len(vals)))
+	return mean, stdErr, len(vals)
 }
 
 func (bm *BurnMeter) nodeMixLocked(nodeID string) (ActiveMix, float64) {
@@ -884,12 +912,13 @@ func (s *Scheduler) ClusterStatusReason(paused bool) string {
 	}
 
 	var clusterBurn float64
-	var activeCount, probingNodes int
+	var activeCount, probingUp, probingDown int
 	if s.burnMeter != nil {
 		s.burnMeter.mu.Lock()
 		clusterBurn = s.burnMeter.clusterBurnLocked()
 		activeCount = len(s.burnMeter.active)
-		probingNodes = len(s.burnMeter.probes)
+		probingUp = len(s.burnMeter.probes)
+		probingDown = len(s.burnMeter.exitProbes) + len(s.burnMeter.downExplorePending)
 		s.burnMeter.mu.Unlock()
 	}
 
@@ -899,8 +928,11 @@ func (s *Scheduler) ClusterStatusReason(paused bool) string {
 		}
 		return "Manual mode · Idle"
 	}
-	if probingNodes > 0 {
+	if probingUp > 0 {
 		return fmt.Sprintf("Testing +1 worker (%.2f work/s · %d active)", clusterBurn, activeCount)
+	}
+	if probingDown > 0 {
+		return fmt.Sprintf("Testing fewer workers (%.2f work/s · %d active)", clusterBurn, activeCount)
 	}
 	if activeCount > 0 {
 		return fmt.Sprintf("Running at %.2f work/s · %d active jobs", clusterBurn, activeCount)
@@ -941,6 +973,8 @@ func (s *Scheduler) NodeStatusReason(nodeID string, isRemote, paused bool, sched
 			break
 		}
 	}
+	hasExitProbe := s.burnMeter.exitProbes[nodeID] != nil
+	downPending := s.burnMeter.downExplorePending[nodeID]
 	until, hasCooldown := s.burnMeter.cooldownUntil[nodeID]
 	inCooldown := hasCooldown && now.Before(until)
 	target, hasScaleBack := s.burnMeter.scaleBackTarget[nodeID]
@@ -951,6 +985,12 @@ func (s *Scheduler) NodeStatusReason(nodeID string, isRemote, paused bool, sched
 
 	if hasProbe {
 		return "Testing +1 worker to check speed"
+	}
+	if hasExitProbe {
+		return "Testing fewer workers to check speed"
+	}
+	if downPending {
+		return "Testing fewer workers · Waiting for a job to finish"
 	}
 	if atNVENCCap {
 		return fmt.Sprintf("GPU session limit reached · Holding at %d GPU jobs", nvencCap)

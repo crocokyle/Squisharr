@@ -781,7 +781,7 @@ func TestBurnMeterBidirectionalExplorationAndOptimalCapScaleDown(t *testing.T) {
 	bm.mu.Lock()
 	bm.active["j1"].BurnEMA = 2.5
 	bm.mu.Unlock()
-	for i := 5; i <= 30; i += 5 {
+	for i := 5; i <= 40; i += 5 {
 		bm.SampleAndEvaluateProbes(nil, tExplore.Add(time.Duration(i)*time.Second))
 	}
 	if got := bm.OptimalCap("node-x"); got != 1 {
@@ -809,5 +809,31 @@ func TestAdoptRunningJobTracksWorkRateWithoutFakeSpike(t *testing.T) {
 	burn := bm.SampleAndEvaluateProbes(tr, t0.Add(10*time.Second))
 	if burn < 0.9 || burn > 1.1 {
 		t.Fatalf("expected adopted job burn rate ~1.0 work/s, got %v", burn)
+	}
+}
+
+func TestBurnMeterFastAbortOnSevereThroughputDrop(t *testing.T) {
+	sched := New(nil, nil, config.Config{}, compiler.NVENCProvider{}, "nonexistent-ffmpeg", "nonexistent-ffprobe")
+	bm := sched.burnMeter
+	now := time.Unix(30000, 0)
+	feat := JobFeatures{HasVideoTranscode: 1, Megapixels: 2.07, DurationSec: 1800, WorkloadClass: ClassVideoGPU}
+
+	bm.RegisterDispatch("j1", "node-fast", feat, 300, true, now)
+	bm.mu.Lock()
+	bm.active["j1"].BurnEMA = 10.0
+	bm.mu.Unlock()
+	bm.SampleAndEvaluateProbes(nil, now.Add(5*time.Second))
+
+	// Add j2, causing severe thrashing (10.0 -> 4.0 work/s). Should fast-abort at 18s without waiting 35s.
+	t2 := now.Add(10 * time.Second)
+	bm.RegisterDispatch("j2", "node-fast", feat, 300, true, t2)
+	bm.mu.Lock()
+	bm.active["j1"].BurnEMA = 2.0
+	bm.active["j2"].BurnEMA = 2.0
+	bm.mu.Unlock()
+	bm.SampleAndEvaluateProbes(nil, t2.Add(probeFastAbortAfter))
+
+	if got := bm.OptimalCap("node-fast"); got != 1 {
+		t.Fatalf("expected fast-abort to lock optimalCap=1 at %v, got %d", probeFastAbortAfter, got)
 	}
 }
