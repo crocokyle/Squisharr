@@ -1040,3 +1040,49 @@ func TestPerClassAndCPUOverflowProbing(t *testing.T) {
 		t.Fatal("expected ClassVideoGPU to stay capped at 2 during refill so it doesn't steal the complementary slot")
 	}
 }
+
+func TestBurnShiftAndSafetyReprobeAtOptCapOne(t *testing.T) {
+	sched := New(nil, nil, config.Config{}, compiler.NVENCProvider{}, "nonexistent-ffmpeg", "nonexistent-ffprobe")
+	bm := sched.burnMeter
+	now := time.Unix(30000, 0)
+	gpuFeat := JobFeatures{HasVideoTranscode: 1, Megapixels: 2.07, DurationSec: 1800, WorkloadClass: ClassVideoGPU}
+	slotGPU := func(st db.WorkerType) bool { return st == db.WorkerGPU }
+	gpuQueued := []db.Job{{ID: "qg2", WorkerType: db.WorkerGPU, TaskDiffJSON: `[{"type":"video_transcode"}]`, QueuedAt: now}}
+
+	// Node settles at N=1 with optimalCap=1 and ClassVideoGPU marked tried at burn=1.0.
+	bm.RegisterDispatch("j1", "node-1", gpuFeat, 300, true, now)
+	bm.mu.Lock()
+	bm.optimalCap["node-1"] = 1
+	bm.triedClassesAtCap["node-1"] = map[WorkloadClass]bool{ClassVideoGPU: true}
+	bm.triedAtBurn["node-1"] = 1.0
+	bm.triedExhaustedAt["node-1"] = now
+	bm.active["j1"].BurnEMA = 0.5 // Work/s dropped 50% (>22% drop)!
+	bm.mu.Unlock()
+
+	// Before steady-state samples accumulate, ClassVideoGPU is blocked.
+	if _, _, _, _, ok := sched.SelectBestQueuedJob("node-1", gpuQueued, true, slotGPU, false, false, true, true, now.Add(refillSettleDuration+2*time.Second)); ok {
+		t.Fatal("expected ClassVideoGPU to stay blocked before steady-state shift is sampled")
+	}
+
+	// Sample steady state after 45s at 0.5 work/s -> workShifted triggers and resets triedClassesAtCap!
+	tSample := now.Add(probeSettleDuration + 5*time.Second)
+	for i := 0; i < 4; i++ {
+		bm.SampleAndEvaluateProbes(nil, tSample.Add(time.Duration(i*5)*time.Second))
+	}
+	if _, slot, _, _, ok := sched.SelectBestQueuedJob("node-1", gpuQueued, true, slotGPU, false, false, true, true, tSample.Add(20*time.Second)); !ok || slot != db.WorkerGPU {
+		t.Fatal("expected +1 probe to unlock at optimalCap=1 after work/s dropped >22%")
+	}
+
+	// Now test 10m safety reprobe when work/s stays flat (1.0 == 1.0).
+	tFlat := tSample.Add(30 * time.Second)
+	bm.mu.Lock()
+	bm.triedClassesAtCap["node-1"] = map[WorkloadClass]bool{ClassVideoGPU: true}
+	bm.triedAtBurn["node-1"] = 0.5
+	bm.triedExhaustedAt["node-1"] = tFlat
+	bm.mu.Unlock()
+	tSafety := tFlat.Add(safetyReprobeInterval + time.Second)
+	bm.SampleAndEvaluateProbes(nil, tSafety)
+	if _, slot, _, _, ok := sched.SelectBestQueuedJob("node-1", gpuQueued, true, slotGPU, false, false, true, true, tSafety.Add(time.Second)); !ok || slot != db.WorkerGPU {
+		t.Fatal("expected +1 probe to unlock after 10m safetyReprobeInterval")
+	}
+}

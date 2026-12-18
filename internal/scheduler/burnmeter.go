@@ -21,7 +21,8 @@ const (
 	refillSettleDuration = 45 * time.Second
 	probeMaxWait         = 60 * time.Second
 	probeFailCooldown    = 12 * time.Second
-	probeExploreInterval = 2 * time.Minute
+	probeExploreInterval  = 2 * time.Minute
+	safetyReprobeInterval = 10 * time.Minute
 	nvencCapTTL          = 15 * time.Minute
 	rollingBurnWindow    = 30 * time.Second
 	minAdmissionGain     = 0.05
@@ -108,6 +109,8 @@ type BurnMeter struct {
 	exploreAfterFinishByClass map[string]map[WorkloadClass]bool
 	triedClassesAtCap         map[string]map[WorkloadClass]bool
 	untriedClassesCount       map[string]int
+	triedAtBurn               map[string]float64
+	triedExhaustedAt          map[string]time.Time
 	classCap                  map[string]map[WorkloadClass]int
 	scaleBackTarget           map[string]int
 	optimalCap             map[string]int
@@ -143,6 +146,8 @@ func NewBurnMeter(model *WorkModel) *BurnMeter {
 		exploreAfterFinishByClass: make(map[string]map[WorkloadClass]bool),
 		triedClassesAtCap:         make(map[string]map[WorkloadClass]bool),
 		untriedClassesCount:       make(map[string]int),
+		triedAtBurn:               make(map[string]float64),
+		triedExhaustedAt:          make(map[string]time.Time),
 		classCap:                  make(map[string]map[WorkloadClass]int),
 		scaleBackTarget:           make(map[string]int),
 		optimalCap:             make(map[string]int),
@@ -313,6 +318,8 @@ func (bm *BurnMeter) UnregisterJob(jobID string, completed bool, actualDurSec fl
 			delete(bm.exploreAfterFinishByClass, st.NodeID)
 			delete(bm.triedClassesAtCap, st.NodeID)
 			delete(bm.untriedClassesCount, st.NodeID)
+			delete(bm.triedAtBurn, st.NodeID)
+			delete(bm.triedExhaustedAt, st.NodeID)
 		}
 		if completed && st.BurnEMA > 0 && bm.exitProbes[st.NodeID] == nil {
 			hasAdmissionProbe := false
@@ -725,6 +732,10 @@ func (bm *BurnMeter) SampleAndEvaluateProbes(tracker *progress.Tracker, now time
 			bm.cooldownUntil[p.NodeID] = now.Add(probeFailCooldown)
 			bm.lastExplore[p.NodeID] = now
 			bm.exploreAfterNextFinish[p.NodeID] = true
+			if afterBurn > 0 {
+				bm.triedAtBurn[p.NodeID] = afterBurn
+			}
+			bm.triedExhaustedAt[p.NodeID] = now
 			if p.ProbeClass != "" {
 				if bm.triedClassesAtCap[p.NodeID] == nil {
 					bm.triedClassesAtCap[p.NodeID] = make(map[WorkloadClass]bool)
@@ -790,6 +801,8 @@ func (bm *BurnMeter) SampleAndEvaluateProbes(tracker *progress.Tracker, now time
 				bm.optimalCap[p.NodeID] = activeOnNode
 				delete(bm.triedClassesAtCap, p.NodeID)
 				delete(bm.untriedClassesCount, p.NodeID)
+				delete(bm.triedAtBurn, p.NodeID)
+				delete(bm.triedExhaustedAt, p.NodeID)
 				bm.dirty = true
 			}
 			bm.bestSteadyBurn[p.NodeID] = afterBurn
@@ -822,6 +835,10 @@ func (bm *BurnMeter) SampleAndEvaluateProbes(tracker *progress.Tracker, now time
 			bm.dirty = true
 			bm.lastExplore[ep.NodeID] = now
 			bm.exploreAfterNextFinish[ep.NodeID] = true
+			if afterBurn > 0 {
+				bm.triedAtBurn[ep.NodeID] = afterBurn
+			}
+			bm.triedExhaustedAt[ep.NodeID] = now
 			if dom := bm.dominantClassLocked(ep.NodeID); dom != "" {
 				if bm.triedClassesAtCap[ep.NodeID] == nil {
 					bm.triedClassesAtCap[ep.NodeID] = make(map[WorkloadClass]bool)
@@ -839,11 +856,13 @@ func (bm *BurnMeter) SampleAndEvaluateProbes(tracker *progress.Tracker, now time
 		delete(bm.exitProbes, nodeID)
 	}
 
-	// AIMD steady-state step-down: if a node running at optimalCap >= 2 loses >22% of its
-	// best steady-state 30s work/s (e.g. heavier 4K jobs replaced 1080p jobs), step optimalCap down by 1.
+	// AIMD steady-state monitoring:
+	// 1. If steady work/s drops >22% from when task types were marked tried (even at optimalCap=1),
+	//    or after safetyReprobeInterval (10m), reset triedClassesAtCap so the node can re-test +1.
+	// 2. If optimalCap >= 2 and steady work/s drops >22% (or tapers below N-1), step optimalCap down by 1.
 	for nodeID, activeN := range activeByNode {
 		capVal := bm.optimalCap[nodeID]
-		if capVal < 2 || activeN < capVal || bm.exitProbes[nodeID] != nil {
+		if capVal < 1 || activeN < capVal || bm.exitProbes[nodeID] != nil {
 			continue
 		}
 		hasProbe := false
@@ -859,8 +878,29 @@ func (bm *BurnMeter) SampleAndEvaluateProbes(tracker *progress.Tracker, now time
 		if entered, ok := bm.concurrencyEnteredAt[nodeID]; !ok || now.Sub(entered) < probeSettleDuration {
 			continue
 		}
+		if len(bm.triedClassesAtCap[nodeID]) > 0 {
+			if exAt := bm.triedExhaustedAt[nodeID]; !exAt.IsZero() && now.Sub(exAt) >= safetyReprobeInterval {
+				delete(bm.triedClassesAtCap, nodeID)
+				delete(bm.untriedClassesCount, nodeID)
+				delete(bm.triedAtBurn, nodeID)
+				delete(bm.triedExhaustedAt, nodeID)
+				delete(bm.exploreAfterNextFinish, nodeID)
+			}
+		}
 		steadyBurn, _, cnt := bm.rollingNodeBurnStatsLocked(nodeID, activeN, probeWarmupDuration, now)
 		if cnt < 4 || steadyBurn <= 0 {
+			continue
+		}
+		if len(bm.triedClassesAtCap[nodeID]) > 0 {
+			if refBurn := bm.triedAtBurn[nodeID]; refBurn > 0 && steadyBurn < refBurn*steadyDropRatio {
+				delete(bm.triedClassesAtCap, nodeID)
+				delete(bm.untriedClassesCount, nodeID)
+				delete(bm.triedAtBurn, nodeID)
+				delete(bm.triedExhaustedAt, nodeID)
+				delete(bm.exploreAfterNextFinish, nodeID)
+			}
+		}
+		if capVal < 2 {
 			continue
 		}
 		if bm.steadyBurnByCap[nodeID] == nil {
@@ -890,6 +930,8 @@ func (bm *BurnMeter) SampleAndEvaluateProbes(tracker *progress.Tracker, now time
 			bm.cooldownUntil[nodeID] = now.Add(probeFailCooldown)
 			bm.lastExplore[nodeID] = now
 			bm.exploreAfterNextFinish[nodeID] = true
+			bm.triedAtBurn[nodeID] = steadyBurn
+			bm.triedExhaustedAt[nodeID] = now
 			if dom := bm.dominantClassLocked(nodeID); dom != "" {
 				if bm.triedClassesAtCap[nodeID] == nil {
 					bm.triedClassesAtCap[nodeID] = make(map[WorkloadClass]bool)
@@ -1264,6 +1306,11 @@ func (s *Scheduler) SelectBestQueuedJob(
 				sizeWeight = math.Min(0.25, (w/3600.0)*0.15)
 			}
 			score := mixScore + 0.15*bucketShare + sizeWeight + ageBoost - ioStaggerPenalty - overflowPenalty
+			if isProbe {
+				fv := BuildFeatureVector(f, activeMix, isRemote, clusterIO)
+				predGain := s.workModel.PredictGain(nodeID, fv)
+				score += 0.45 * math.Max(-0.5, math.Min(0.8, predGain))
+			}
 			cand := &jobCandidate{
 				job:     j,
 				slot:    slot,
@@ -1371,6 +1418,7 @@ func (s *Scheduler) NodeStatusReason(nodeID string, isRemote, paused bool, sched
 	optCap := s.burnMeter.optimalCap[nodeID]
 	atOptCap := optCap > 0 && mix.TotalJobs >= optCap
 	untriedCount, hasUntriedCount := s.burnMeter.untriedClassesCount[nodeID]
+	exhaustedAt := s.burnMeter.triedExhaustedAt[nodeID]
 	waitForFinish := s.burnMeter.exploreAfterNextFinish[nodeID]
 	enteredAt := s.burnMeter.concurrencyEnteredAt[nodeID]
 	until, hasCooldown := s.burnMeter.cooldownUntil[nodeID]
@@ -1411,6 +1459,10 @@ func (s *Scheduler) NodeStatusReason(nodeID string, isRemote, paused bool, sched
 
 	if atOptCap {
 		if hasUntriedCount && untriedCount == 0 {
+			if !exhaustedAt.IsZero() {
+				remMin := max(1, int(math.Ceil(exhaustedAt.Add(safetyReprobeInterval).Sub(now).Minutes())))
+				return fmt.Sprintf("Holding at %d workers (best speed) · All task types tested (re-checks in ~%dm or on finish)", optCap, remMin)
+			}
 			return fmt.Sprintf("Holding at %d workers (best speed) · All queued task types tested (re-checks on finish)", optCap)
 		}
 		if !enteredAt.IsZero() && now.Sub(enteredAt) < refillSettleDuration {
@@ -1530,6 +1582,8 @@ func (bm *BurnMeter) ResetCaps() {
 	bm.nextExploreAt = make(map[string]time.Time)
 	bm.triedClassesAtCap = make(map[string]map[WorkloadClass]bool)
 	bm.untriedClassesCount = make(map[string]int)
+	bm.triedAtBurn = make(map[string]float64)
+	bm.triedExhaustedAt = make(map[string]time.Time)
 	bm.classCap = make(map[string]map[WorkloadClass]int)
 	bm.exploreAfterNextFinish = make(map[string]bool)
 	bm.bestSteadyBurn = make(map[string]float64)
