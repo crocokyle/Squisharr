@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
-import { AlertTriangle, ArrowUpCircle, FolderOpen, Trash2, X } from 'lucide-react';
+import { AlertTriangle, ArrowUpCircle, Download, FolderOpen, Trash2, X } from 'lucide-react';
 import { api, NodeSchedule, RemoteNode } from '../api';
+import { downloadTextEndpoint } from '../utils/download';
 import { FileBrowserModal } from './FileBrowserModal';
 import { NodeScheduleGrid, normalizeSchedule } from './NodeScheduleGrid';
 
@@ -35,6 +36,7 @@ export function NodeSettingsModal({
   const [browsingCache, setBrowsingCache] = useState(false);
   const [settingsErr, setSettingsErr] = useState('');
   const [pushingUpdate, setPushingUpdate] = useState(false);
+  const [downloadingLogs, setDownloadingLogs] = useState(false);
   const [updateStatus, setUpdateStatus] = useState('');
   const [updatePendingLocal, setUpdatePendingLocal] = useState(false);
   const [vsrEnabledLocal, setVsrEnabledLocal] = useState(false);
@@ -99,6 +101,7 @@ export function NodeSettingsModal({
     setScheduleDraft(normalizeSchedule(node.schedule));
     setBrowsingCache(false);
     setSettingsErr('');
+    setDownloadingLogs(false);
     setUpdateStatus('');
     setUpdatePendingLocal(Boolean(node.update_pending));
     setVsrEnabledLocal(Boolean(node.vsr_enabled));
@@ -113,6 +116,7 @@ export function NodeSettingsModal({
   const handlePushUpdate = async () => {
     if (node.is_local) return;
     setSettingsErr('');
+    setDownloadingLogs(false);
     setUpdateStatus('');
     setPushingUpdate(true);
     try {
@@ -124,6 +128,22 @@ export function NodeSettingsModal({
       setSettingsErr(err instanceof Error ? err.message : 'Failed to push node update');
     } finally {
       setPushingUpdate(false);
+    }
+  };
+
+  const handleDownloadLogs = async () => {
+    setSettingsErr('');
+    setDownloadingLogs(true);
+    try {
+      const nodeId = node.node_id || 'local';
+      await downloadTextEndpoint(
+        `/api/logs/node/export?node_id=${encodeURIComponent(nodeId)}`,
+        `squisharr-node-${nodeId}-logs.txt`,
+      );
+    } catch (err) {
+      setSettingsErr(err instanceof Error ? err.message : 'Failed to download node logs');
+    } finally {
+      setDownloadingLogs(false);
     }
   };
 
@@ -566,8 +586,17 @@ export function NodeSettingsModal({
           />
           {updateStatus && <p className="rounded-lg bg-emerald-500/15 px-3 py-2 text-xs text-emerald-300">{updateStatus}</p>}
           {settingsErr && <p className="rounded-lg bg-rose-500/15 px-3 py-2 text-xs text-rose-300">{settingsErr}</p>}
-          <div className="flex items-center justify-between pt-2">
-            <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={downloadingLogs || (!node.is_local && !node.online)}
+                onClick={handleDownloadLogs}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-teal-500/15 px-3 py-2 text-xs font-medium text-teal-300 hover:bg-teal-500/25 disabled:opacity-40"
+              >
+                <Download className="h-3.5 w-3.5" />
+                {downloadingLogs ? 'Downloading...' : 'Download Logs'}
+              </button>
               {!node.is_local && (
                 <>
                   <button
