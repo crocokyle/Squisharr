@@ -395,7 +395,7 @@ export default function App() {
                   onMouseLeave={() => setIqTooltipHover(false)}
                   className="absolute left-0 top-full z-50 mt-2 w-80 rounded-xl border border-neutral-800 bg-neutral-950/95 p-3 text-xs leading-relaxed text-neutral-300 shadow-2xl ring-1 ring-white/5 backdrop-blur-sm"
                 >
-                  Intelligent hardware queuing empirically measures total cluster queue-work burn rate, mixes complementary jobs across nodes, and automatically scales concurrency up to each node's max worker caps. Disable for static worker counts and manual queue sorting. Work units are a universal way to measure effort across different codecs, resolutions, and file types.
+                  Automatically tunes each node&apos;s active workers to finish your queue as fast as possible. Squisharr watches live encoding speed, scales up when your hardware has headroom, scales back if adding a job slows things down, and mixes different task types — including CPU/GPU overflow — to keep every node busy without overloading your server. Turn off for fixed worker limits and manual queue sorting.
                 </div>
               )}
             </div>

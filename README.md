@@ -47,6 +47,9 @@ Open **Storage Map** on any library to see which shows, movies, and codecs are t
 
 ![Squisharr Library Storage Map](docs/storage-map.png)
 
+### Intelligent Hardware Queueing
+Instead of guessing how many workers each machine can handle, Squisharr watches live encoding speed across your server and remote nodes and automatically finds each machine's sweet spot. It tests adding more work when there's headroom, scales back immediately if a machine slows down, mixes different task types (including CPU/GPU overflow) to keep your hardware busy without bottlenecks, and keeps your server's disk and network from getting overloaded. Turn it off anytime to use fixed worker limits and manual queue sorting.
+
 ### Node Scheduling & Remote Workers
 Pair extra Linux or Windows machines with `squisharr-node` to share the workload, and set a 7×24 schedule per node (**Active**, **Off**, or **Custom Worker Limits**).
 

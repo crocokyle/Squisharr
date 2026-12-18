@@ -426,7 +426,7 @@ test.describe('Squisharr Web UI', () => {
     const tooltip = page.getByRole('tooltip');
     await expect(tooltip).toBeVisible();
     await expect(tooltip).toHaveText(
-      "Intelligent hardware queuing empirically measures total cluster queue-work burn rate, mixes complementary jobs across nodes, and automatically scales concurrency up to each node's max worker caps. Disable for static worker counts and manual queue sorting. Work units are a universal way to measure effort across different codecs, resolutions, and file types.",
+      "Automatically tunes each node's active workers to finish your queue as fast as possible. Squisharr watches live encoding speed, scales up when your hardware has headroom, scales back if adding a job slows things down, and mixes different task types — including CPU/GPU overflow — to keep every node busy without overloading your server. Turn off for fixed worker limits and manual queue sorting.",
     );
 
     await iqSwitch.click();
