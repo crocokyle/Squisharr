@@ -872,15 +872,15 @@ func (s *Scheduler) SelectBestQueuedJob(
 // ClusterStatusReason returns a concise human-readable summary of global cluster scheduling state.
 func (s *Scheduler) ClusterStatusReason(paused bool) string {
 	if paused {
-		return "Taking a breather. Queue paused"
+		return "Queue paused"
 	}
 	srvPending := s.remoteDeliveryPending.Load()
 	srvIOWait := s.GetServerIOWait()
 	if srvIOWait >= 70 || srvPending >= 4 {
-		return fmt.Sprintf("Disks are sweating! (%.0f%% I/O wait · %d deliveries queued)", srvIOWait, srvPending)
+		return fmt.Sprintf("Server disk busy (%.0f%% I/O wait · %d uploads waiting)", srvIOWait, srvPending)
 	}
 	if srvIOWait >= 55 || srvPending >= 2 {
-		return fmt.Sprintf("Giving the disks a sec. Pacing streams (%d deliveries queued)", srvPending)
+		return fmt.Sprintf("Slowing new jobs while %d uploads finish", srvPending)
 	}
 
 	var clusterBurn float64
@@ -895,41 +895,41 @@ func (s *Scheduler) ClusterStatusReason(paused bool) string {
 
 	if !s.GetIntelligentQueuing() {
 		if activeCount > 0 {
-			return fmt.Sprintf("Manual mode. %d active jobs", activeCount)
+			return fmt.Sprintf("Manual mode · %d active jobs", activeCount)
 		}
-		return "Manual mode. Chilling"
+		return "Manual mode · Idle"
 	}
 	if probingNodes > 0 {
-		return fmt.Sprintf("Testing +1 job. (%.2f work/s · %d active)", clusterBurn, activeCount)
+		return fmt.Sprintf("Testing +1 worker (%.2f work/s · %d active)", clusterBurn, activeCount)
 	}
 	if activeCount > 0 {
-		return fmt.Sprintf("Cruising at %.2f work/s · %d active jobs", clusterBurn, activeCount)
+		return fmt.Sprintf("Running at %.2f work/s · %d active jobs", clusterBurn, activeCount)
 	}
-	return "All quiet. Waiting for more media to squish"
+	return "Idle · Waiting for jobs"
 }
 
 // NodeStatusReason returns a finite, interpretable reason for nodeID's current concurrency and job mix.
 func (s *Scheduler) NodeStatusReason(nodeID string, isRemote, paused bool, schedState string, caps WorkerCounts, now time.Time) string {
 	if paused {
-		return "On a coffee break (paused)"
+		return "Paused"
 	}
 	if schedState == "scheduled_off" {
-		return "Off the clock. Finishing current jobs only"
+		return "Off schedule · Finishing current jobs"
 	}
 	active := s.countRunningJobsForNode(nodeID)
 	totalActive := active.GPU + active.CPU + active.IO
 	if !s.GetIntelligentQueuing() {
 		if totalActive > 0 {
-			return "Manual mode. Running fixed worker limits"
+			return "Manual mode · Fixed worker limits"
 		}
-		return "Manual mode. Standing by"
+		return "Manual mode · Idle"
 	}
 
 	if s.burnMeter == nil || s.workModel == nil {
 		if totalActive > 0 {
-			return "Squishing away"
+			return "Processing jobs"
 		}
-		return "Being lazy. Nothing for me to do"
+		return "Idle · Waiting for jobs"
 	}
 
 	s.burnMeter.mu.Lock()
@@ -950,25 +950,25 @@ func (s *Scheduler) NodeStatusReason(nodeID string, isRemote, paused bool, sched
 	s.burnMeter.mu.Unlock()
 
 	if hasProbe {
-		return "Testing +1 job to see if burn rate climbs"
+		return "Testing +1 worker to check speed"
 	}
 	if atNVENCCap {
-		return fmt.Sprintf("Hit GPU NVENC session limit. Holding at %d GPU jobs", nvencCap)
+		return fmt.Sprintf("GPU session limit reached · Holding at %d GPU jobs", nvencCap)
 	}
 	if inCooldown {
-		return "Burn rate stalled on +1. Cooling down & scaling back"
+		return "Extra worker didn't improve speed · Scaling down"
 	}
 	if scalingBack {
-		return "Model learned we're overloaded. Scaling back as jobs finish"
+		return "Scaling down as current jobs finish"
 	}
 	if mix.TotalJobs == 0 && totalActive == 0 {
 		if isRemote && (s.GetServerIOWait() >= 55 || s.remoteDeliveryPending.Load() >= 2) {
-			return "Holding off. Waiting for server disk I/O to clear"
+			return "Waiting for server disk I/O to clear"
 		}
 		if schedState == "throttled" {
-			return "Taking it easy on schedule"
+			return "Reduced limits on schedule"
 		}
-		return "Being lazy. Nothing for me to do"
+		return "Idle · Waiting for jobs"
 	}
 
 	// Check dominant learned contention term if adding another similar job is gated.
@@ -992,10 +992,7 @@ func (s *Scheduler) NodeStatusReason(nodeID string, isRemote, paused bool, sched
 	predGain := s.workModel.PredictGain(nodeID, fv)
 	if mix.TotalJobs > 0 && predGain < minAdmissionGain {
 		if mix.TotalJobs == 1 && (mix.ActiveTonemap >= 1 || mix.ActiveCPUVideo >= 1) {
-			if (now.Unix()/20)%2 == 1 {
-				return "This is heavy man. Do not disturb"
-			}
-			return "Model says 1 heavy job is plenty. Holding steady"
+			return "Running 1 heavy job · Holding steady"
 		}
 		s.workModel.mu.RLock()
 		w, ok := s.workModel.weights[nodeID]
@@ -1015,34 +1012,34 @@ func (s *Scheduler) NodeStatusReason(nodeID string, isRemote, paused bool, sched
 		switch worstIdx {
 		case 8:
 			if mix.ActiveCPUTonemap > 0 {
-				return "Model sees CPU tone-mapping at cap. Holding steady"
+				return "CPU tone-mapping at limit · Holding steady"
 			}
-			return "Model sees GPU tone-mapping at cap. Holding steady"
+			return "GPU tone-mapping at limit · Holding steady"
 		case 9:
-			return "Model sees GPU encode at cap. Holding steady"
+			return "GPU encoder at limit · Holding steady"
 		case 10:
-			return "Model sees CPU threads at cap. Holding steady"
+			return "CPU threads at limit · Holding steady"
 		case 11:
-			return "Model sees server disk/network I/O at cap. Holding"
+			return "Server disk/network at limit · Holding steady"
 		default:
-			return "Model predicts no gain from +1. Holding steady"
+			return "At optimal worker count · Holding steady"
 		}
 	}
 
 	if mix.TotalJobs >= 2 && ((active.GPU > 0 && active.CPU > 0) || (mix.ActiveVideo > 0 && (mix.ActiveCPUVideo > 0 || mix.ActiveCPUTonemap > 0))) {
-		return "Balancing GPU & CPU mix. Room for more work"
+		return "Running GPU & CPU jobs · Room for more"
 	}
 	if mix.ActiveCPUVideo > 0 {
-		return "Backfilling GPU work on CPU. Looking for headroom"
+		return "Running video job on CPU · Room for more"
 	}
 	if mix.ActiveTonemap > 0 {
-		return "Headroom looks good. Cruising on HDR tone-mapping"
+		return "Processing HDR tone-mapping · Room for more"
 	}
 	if mix.ActiveVideo > 0 || active.GPU > 0 {
-		return "Headroom looks good. Ready to scale if queue allows"
+		return "Processing GPU video · Room for more"
 	}
 	if mix.ActiveAudio > 0 || active.CPU > 0 {
-		return "Light CPU load. Plenty of room to scale"
+		return "Processing CPU audio · Room for more"
 	}
-	return "Light I/O remux. Plenty of room to scale"
+	return "Processing remux/copy · Room for more"
 }
