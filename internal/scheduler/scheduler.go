@@ -606,6 +606,11 @@ func (s *Scheduler) loadWorkModelState() {
 	if raw, err := s.store.GetAppSetting(workModelSettingKey); err == nil && raw != "" {
 		_ = s.workModel.UnmarshalState(raw)
 	}
+	if s.burnMeter != nil {
+		if raw, err := s.store.GetAppSetting(burnMeterSettingKey); err == nil && raw != "" {
+			_ = s.burnMeter.UnmarshalState(raw)
+		}
+	}
 }
 
 func (s *Scheduler) saveWorkModelState(force bool, now time.Time) {
@@ -616,6 +621,20 @@ func (s *Scheduler) saveWorkModelState(force bool, now time.Time) {
 	dirty := s.workModel.dirty
 	lastSaved := s.workModel.lastSaved
 	s.workModel.mu.RUnlock()
+	if s.burnMeter != nil {
+		s.burnMeter.mu.Lock()
+		bmDirty := s.burnMeter.dirty
+		s.burnMeter.mu.Unlock()
+		if bmDirty || force {
+			if raw, err := s.burnMeter.MarshalState(); err == nil {
+				if err := s.store.SetAppSetting(burnMeterSettingKey, raw); err == nil {
+					s.burnMeter.mu.Lock()
+					s.burnMeter.dirty = false
+					s.burnMeter.mu.Unlock()
+				}
+			}
+		}
+	}
 	if !dirty {
 		return
 	}

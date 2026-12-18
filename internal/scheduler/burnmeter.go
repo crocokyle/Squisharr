@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"strings"
 	"sync"
 	"time"
 
@@ -23,10 +24,21 @@ const (
 	nvencCapTTL          = 15 * time.Minute
 	rollingBurnWindow    = 30 * time.Second
 	minAdmissionGain     = 0.05
-	minGainRatio         = 1.05 // AIMD: require >=5% aggregate work/s gain to keep +1 worker
+	minGainRatio         = 1.05 // Base AIMD: require >=5% gain for 1->2, >=8% for 2->3, >=10% for 3->4+
 	downKeepRatio        = 0.96 // Exit probe: scale down if N-1 retains >=96% of N's work/s
 	steadyDropRatio      = 0.78 // AIMD step-down: if steady work/s at cap drops >22%, step cap down by 1
 )
+
+func requiredGainRatio(targetActive int) float64 {
+	switch {
+	case targetActive <= 2:
+		return 1.05
+	case targetActive == 3:
+		return 1.08
+	default:
+		return 1.10
+	}
+}
 
 func exploreBackoffDuration(failStreak int) time.Duration {
 	switch {
@@ -100,6 +112,7 @@ type BurnMeter struct {
 	concurrencyEnteredAt map[string]time.Time
 	nvencSessionCap      map[string]int
 	nvencCapUntil        map[string]time.Time
+	dirty                bool
 }
 
 func NewBurnMeter(model *WorkModel) *BurnMeter {
@@ -573,7 +586,8 @@ func (bm *BurnMeter) SampleAndEvaluateProbes(tracker *progress.Tracker, now time
 			delta:  delta,
 		})
 		reqGain := math.Max(minAdmissionGain, stdErr)
-		improved := !fastAbort && delta > reqGain && (p.BaselineBurn <= 0 || afterBurn >= p.BaselineBurn*minGainRatio)
+		gainRatio := requiredGainRatio(activeOnNode)
+		improved := !fastAbort && delta > reqGain && (p.BaselineBurn <= 0 || afterBurn >= p.BaselineBurn*gainRatio)
 		if !improved {
 			bm.cooldownUntil[p.NodeID] = now.Add(probeFailCooldown)
 			bm.lastExplore[p.NodeID] = now
@@ -589,6 +603,7 @@ func (bm *BurnMeter) SampleAndEvaluateProbes(tracker *progress.Tracker, now time
 			}
 			bm.scaleBackTarget[p.NodeID] = target
 			bm.optimalCap[p.NodeID] = target
+			bm.dirty = true
 			delete(bm.bestSteadyBurn, p.NodeID)
 		} else {
 			delete(bm.cooldownUntil, p.NodeID)
@@ -597,6 +612,7 @@ func (bm *BurnMeter) SampleAndEvaluateProbes(tracker *progress.Tracker, now time
 			bm.nextExploreAt[p.NodeID] = now.Add(probeExploreInterval)
 			if curCap := bm.optimalCap[p.NodeID]; curCap > 0 && activeOnNode > curCap {
 				bm.optimalCap[p.NodeID] = activeOnNode
+				bm.dirty = true
 			}
 			bm.bestSteadyBurn[p.NodeID] = afterBurn
 		}
@@ -625,6 +641,7 @@ func (bm *BurnMeter) SampleAndEvaluateProbes(tracker *progress.Tracker, now time
 		if keepScaledDown {
 			bm.cooldownUntil[ep.NodeID] = now.Add(probeFailCooldown)
 			bm.optimalCap[ep.NodeID] = remCount
+			bm.dirty = true
 			bm.lastExplore[ep.NodeID] = now
 			streak := bm.failStreak[ep.NodeID] + 1
 			bm.failStreak[ep.NodeID] = streak
@@ -634,6 +651,7 @@ func (bm *BurnMeter) SampleAndEvaluateProbes(tracker *progress.Tracker, now time
 			delete(bm.cooldownUntil, ep.NodeID)
 			if curCap := bm.optimalCap[ep.NodeID]; curCap > 0 && curCap <= remCount {
 				bm.optimalCap[ep.NodeID] = remCount + 1
+				bm.dirty = true
 			}
 		}
 		delete(bm.exitProbes, nodeID)
@@ -684,6 +702,7 @@ func (bm *BurnMeter) SampleAndEvaluateProbes(tracker *progress.Tracker, now time
 		if taperedBelowPrev || (best > 0 && steadyBurn < best*steadyDropRatio) {
 			newCap := capVal - 1
 			bm.optimalCap[nodeID] = newCap
+			bm.dirty = true
 			bm.scaleBackTarget[nodeID] = newCap
 			bm.bestSteadyBurn[nodeID] = 0
 			bm.cooldownUntil[nodeID] = now.Add(probeFailCooldown)
@@ -1149,28 +1168,13 @@ func (s *Scheduler) NodeStatusReason(nodeID string, isRemote, paused bool, sched
 	}
 
 	if atOptCap {
-		if mix.TotalJobs == 1 && (mix.ActiveTonemap >= 1 || mix.ActiveCPUVideo >= 1) {
-			return "Running 1 heavy job · Holding steady"
+		if optCap == 1 {
+			return "Optimal at 1 worker"
 		}
-		return fmt.Sprintf("Optimal at %d workers · Holding steady", optCap)
+		return fmt.Sprintf("Optimal at %d workers", optCap)
 	}
 
-	if mix.TotalJobs >= 2 && ((active.GPU > 0 && active.CPU > 0) || (mix.ActiveVideo > 0 && (mix.ActiveCPUVideo > 0 || mix.ActiveCPUTonemap > 0))) {
-		return "Running GPU & CPU jobs · Room for more"
-	}
-	if mix.ActiveCPUVideo > 0 {
-		return "Running video job on CPU · Room for more"
-	}
-	if mix.ActiveTonemap > 0 {
-		return "Processing HDR tone-mapping · Room for more"
-	}
-	if mix.ActiveVideo > 0 || active.GPU > 0 {
-		return "Processing GPU video · Room for more"
-	}
-	if mix.ActiveAudio > 0 || active.CPU > 0 {
-		return "Processing CPU audio · Room for more"
-	}
-	return "Processing remux/copy · Room for more"
+	return fmt.Sprintf("Scaling up · %d active", max(1, mix.TotalJobs))
 }
 
 func (s *Scheduler) setNodeHeadroom(nodeID string, hr NodeHeadroom) {
@@ -1183,6 +1187,84 @@ func (s *Scheduler) setNodeHeadroom(nodeID string, hr NodeHeadroom) {
 	}
 	s.lastNodeHW[nodeID] = hr
 	s.telemetryMu.Unlock()
+}
+
+const burnMeterSettingKey = "burn_meter_v1"
+
+type persistedBurnMeterState struct {
+	OptimalCap      map[string]int             `json:"optimal_cap,omitempty"`
+	FailStreak      map[string]int             `json:"fail_streak,omitempty"`
+	SteadyBurnByCap map[string]map[int]float64 `json:"steady_burn_by_cap,omitempty"`
+}
+
+func (bm *BurnMeter) MarshalState() (string, error) {
+	bm.mu.Lock()
+	defer bm.mu.Unlock()
+	snap := persistedBurnMeterState{
+		OptimalCap:      make(map[string]int, len(bm.optimalCap)),
+		FailStreak:      make(map[string]int, len(bm.failStreak)),
+		SteadyBurnByCap: make(map[string]map[int]float64, len(bm.steadyBurnByCap)),
+	}
+	for k, v := range bm.optimalCap {
+		if v > 0 {
+			snap.OptimalCap[k] = v
+		}
+	}
+	for k, v := range bm.failStreak {
+		if v > 0 {
+			snap.FailStreak[k] = v
+		}
+	}
+	for nid, byCap := range bm.steadyBurnByCap {
+		cp := make(map[int]float64, len(byCap))
+		for c, b := range byCap {
+			if b > 0 {
+				cp[c] = b
+			}
+		}
+		if len(cp) > 0 {
+			snap.SteadyBurnByCap[nid] = cp
+		}
+	}
+	b, err := json.Marshal(snap)
+	if err != nil {
+		return "", err
+	}
+	return string(b), nil
+}
+
+func (bm *BurnMeter) UnmarshalState(raw string) error {
+	if strings.TrimSpace(raw) == "" {
+		return nil
+	}
+	var snap persistedBurnMeterState
+	if err := json.Unmarshal([]byte(raw), &snap); err != nil {
+		return err
+	}
+	bm.mu.Lock()
+	defer bm.mu.Unlock()
+	if snap.OptimalCap != nil {
+		bm.optimalCap = snap.OptimalCap
+	}
+	if snap.FailStreak != nil {
+		bm.failStreak = snap.FailStreak
+	}
+	if snap.SteadyBurnByCap != nil {
+		bm.steadyBurnByCap = snap.SteadyBurnByCap
+	}
+	bm.dirty = false
+	return nil
+}
+
+func (bm *BurnMeter) ResetCaps() {
+	bm.mu.Lock()
+	bm.optimalCap = make(map[string]int)
+	bm.failStreak = make(map[string]int)
+	bm.steadyBurnByCap = make(map[string]map[int]float64)
+	bm.nextExploreAt = make(map[string]time.Time)
+	bm.bestSteadyBurn = make(map[string]float64)
+	bm.dirty = false
+	bm.mu.Unlock()
 }
 
 func (s *Scheduler) recordTelemetrySnapshots(now time.Time) {

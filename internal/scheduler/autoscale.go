@@ -502,8 +502,12 @@ func (s *Scheduler) ResetAutoScaleState() error {
 	if s.workModel != nil {
 		s.workModel.Reset()
 	}
+	if s.burnMeter != nil {
+		s.burnMeter.ResetCaps()
+	}
 	if s.store != nil {
 		_ = s.store.SetAppSetting(workModelSettingKey, "{}")
+		_ = s.store.SetAppSetting(burnMeterSettingKey, "{}")
 		return s.store.SetAppSetting(autoScaleSettingKey, "{}")
 	}
 	return nil

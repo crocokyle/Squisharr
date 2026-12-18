@@ -153,8 +153,8 @@ func TestClusterAndNodeStatusReasons(t *testing.T) {
 	sched.burnMeter.optimalCap["local"] = 1
 	sched.burnMeter.mu.Unlock()
 
-	if got := sched.NodeStatusReason("local", false, false, "active", WorkerCounts{GPU: 4, CPU: 4, IO: 4}, time.Unix(0, 0)); got != "Running 1 heavy job · Holding steady" {
-		t.Fatalf("expected single heavy task reason, got %q", got)
+	if got := sched.NodeStatusReason("local", false, false, "active", WorkerCounts{GPU: 4, CPU: 4, IO: 4}, time.Unix(0, 0)); got != "Optimal at 1 worker" {
+		t.Fatalf("expected optimal 1 worker reason, got %q", got)
 	}
 
 	// Pending 10s probe on remote node.
@@ -337,7 +337,7 @@ func TestOpenCLTonemapModelAndStatusReasons(t *testing.T) {
 	sched.burnMeter.mu.Lock()
 	sched.burnMeter.optimalCap["gpu-node"] = 2
 	sched.burnMeter.mu.Unlock()
-	if got := sched.NodeStatusReason("gpu-node", true, false, "active", WorkerCounts{GPU: 4, CPU: 4, IO: 2}, now); got != "Optimal at 2 workers · Holding steady" {
+	if got := sched.NodeStatusReason("gpu-node", true, false, "active", WorkerCounts{GPU: 4, CPU: 4, IO: 2}, now); got != "Optimal at 2 workers" {
 		t.Fatalf("expected optimal cap status reason, got %q", got)
 	}
 
@@ -349,16 +349,16 @@ func TestOpenCLTonemapModelAndStatusReasons(t *testing.T) {
 	schedCPU.burnMeter.mu.Lock()
 	schedCPU.burnMeter.optimalCap["cpu-node"] = 2
 	schedCPU.burnMeter.mu.Unlock()
-	if got := schedCPU.NodeStatusReason("cpu-node", true, false, "active", WorkerCounts{GPU: 4, CPU: 4, IO: 2}, now); got != "Optimal at 2 workers · Holding steady" {
+	if got := schedCPU.NodeStatusReason("cpu-node", true, false, "active", WorkerCounts{GPU: 4, CPU: 4, IO: 2}, now); got != "Optimal at 2 workers" {
 		t.Fatalf("expected optimal cap status reason, got %q", got)
 	}
 
-	// Single local OpenCL tonemap when not saturated reports GPU HDR processing.
+	// Single local OpenCL tonemap below cap reports scaling up.
 	sched2 := New(nil, nil, config.Config{}, compiler.NVENCProvider{}, "nonexistent-ffmpeg", "ffprobe")
 	sched2.SetNodeOpenCLTonemap("gpu-node", true)
 	sched2.burnMeter.RegisterDispatch("j-local-tm", "gpu-node", gpuTM, 400, false, now)
-	if got := sched2.NodeStatusReason("gpu-node", false, false, "active", WorkerCounts{GPU: 4, CPU: 4, IO: 2}, now); got != "Processing HDR tone-mapping · Room for more" {
-		t.Fatalf("expected GPU HDR processing status reason, got %q", got)
+	if got := sched2.NodeStatusReason("gpu-node", false, false, "active", WorkerCounts{GPU: 4, CPU: 4, IO: 2}, now); got != "Scaling up · 1 active" {
+		t.Fatalf("expected scaling up status reason, got %q", got)
 	}
 }
 
@@ -867,5 +867,49 @@ func TestBurnMeterThermalTaperBelowPrevBaselineStepsDown(t *testing.T) {
 	}
 	if got := bm.OptimalCap("node-th"); got != 1 {
 		t.Fatalf("expected thermal taper below N=1 baseline to step optimalCap down to 1, got %d", got)
+	}
+}
+
+func TestBurnMeterPersistsCapsAcrossRestartsAndProgressiveGainBar(t *testing.T) {
+	store, err := db.Open(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatalf("db.Open: %v", err)
+	}
+	defer store.Close()
+
+	s1 := New(store, nil, config.Config{}, compiler.NVENCProvider{}, "nonexistent-ffmpeg", "nonexistent-ffprobe")
+	now := time.Unix(50000, 0)
+	feat := JobFeatures{HasVideoTranscode: 1, Megapixels: 2.07, DurationSec: 1800, WorkloadClass: ClassVideoGPU}
+
+	// N=2 steady at 10.0, N=3 only gains +6% (10.6 < 10.8 required 8% bar at 3 workers) -> optimalCap=2.
+	s1.burnMeter.RegisterDispatch("j1", "anuhea", feat, 300, true, now)
+	s1.burnMeter.RegisterDispatch("j2", "anuhea", feat, 300, true, now.Add(time.Second))
+	s1.burnMeter.mu.Lock()
+	s1.burnMeter.active["j1"].BurnEMA = 5.0
+	s1.burnMeter.active["j2"].BurnEMA = 5.0
+	s1.burnMeter.active["j2"].Samples = 5
+	s1.burnMeter.mu.Unlock()
+	for i := 0; i <= 30; i += 5 {
+		s1.burnMeter.SampleAndEvaluateProbes(nil, now.Add(time.Duration(2+i)*time.Second))
+	}
+	t3 := now.Add(40 * time.Second)
+	s1.burnMeter.RegisterDispatch("j3", "anuhea", feat, 300, true, t3)
+	s1.burnMeter.mu.Lock()
+	s1.burnMeter.active["j1"].BurnEMA = 3.53
+	s1.burnMeter.active["j2"].BurnEMA = 3.53
+	s1.burnMeter.active["j3"].BurnEMA = 3.54
+	s1.burnMeter.active["j3"].Samples = 5
+	s1.burnMeter.mu.Unlock()
+	s1.burnMeter.SampleAndEvaluateProbes(nil, t3.Add(probeSettleDuration+2*time.Second))
+	if got := s1.burnMeter.OptimalCap("anuhea"); got != 2 {
+		t.Fatalf("expected +6%% gain at 3 workers to be rejected by +8%% bar (optimalCap=2), got %d", got)
+	}
+
+	s1.saveWorkModelState(true, t3.Add(40*time.Second))
+
+	// New scheduler instance loads persisted optimalCap=2 immediately.
+	s2 := New(store, nil, config.Config{}, compiler.NVENCProvider{}, "nonexistent-ffmpeg", "nonexistent-ffprobe")
+	if got := s2.burnMeter.OptimalCap("anuhea"); got != 2 {
+		t.Fatalf("expected persisted optimalCap=2 after restart, got %d", got)
 	}
 }
