@@ -1205,7 +1205,21 @@ func (s *Scheduler) NodeStatusReason(nodeID string, isRemote, paused bool, sched
 		return fmt.Sprintf("Optimal at %d workers", optCap)
 	}
 
-	return fmt.Sprintf("Scaling up · %d active", max(1, mix.TotalJobs))
+	maxTotal := caps.GPU + caps.CPU + caps.IO
+	if maxTotal > 0 && totalActive >= maxTotal {
+		return fmt.Sprintf("At max worker limit (%d)", maxTotal)
+	}
+	if caps.GPU > 0 && active.GPU >= caps.GPU && active.CPU == 0 && caps.CPU == 0 {
+		return fmt.Sprintf("At max GPU limit (%d)", caps.GPU)
+	}
+	if isRemote && (s.GetServerIOWait() >= 55 || s.remoteDeliveryPending.Load() >= 2) {
+		return "Waiting for server disk I/O"
+	}
+	n := max(1, mix.TotalJobs)
+	if n == 1 {
+		return "Running 1 job"
+	}
+	return fmt.Sprintf("Running %d jobs", n)
 }
 
 func (s *Scheduler) setNodeHeadroom(nodeID string, hr NodeHeadroom) {

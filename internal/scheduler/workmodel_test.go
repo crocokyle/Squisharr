@@ -353,12 +353,12 @@ func TestOpenCLTonemapModelAndStatusReasons(t *testing.T) {
 		t.Fatalf("expected optimal cap status reason, got %q", got)
 	}
 
-	// Single local OpenCL tonemap below cap reports scaling up.
+	// Single local OpenCL tonemap below cap reports running 1 job.
 	sched2 := New(nil, nil, config.Config{}, compiler.NVENCProvider{}, "nonexistent-ffmpeg", "ffprobe")
 	sched2.SetNodeOpenCLTonemap("gpu-node", true)
 	sched2.burnMeter.RegisterDispatch("j-local-tm", "gpu-node", gpuTM, 400, false, now)
-	if got := sched2.NodeStatusReason("gpu-node", false, false, "active", WorkerCounts{GPU: 4, CPU: 4, IO: 2}, now); got != "Scaling up · 1 active" {
-		t.Fatalf("expected scaling up status reason, got %q", got)
+	if got := sched2.NodeStatusReason("gpu-node", false, false, "active", WorkerCounts{GPU: 4, CPU: 4, IO: 2}, now); got != "Running 1 job" {
+		t.Fatalf("expected running 1 job status reason, got %q", got)
 	}
 }
 
