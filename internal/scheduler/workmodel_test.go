@@ -728,3 +728,70 @@ func TestRequeueAfterSubtitleRemovalQueuesRemainingProfileTasks(t *testing.T) {
 		t.Fatalf("expected normal profile transcode task, got subtitle removal: %s", queued[0].TaskDiffJSON)
 	}
 }
+
+func TestBurnMeterBidirectionalExplorationAndOptimalCapScaleDown(t *testing.T) {
+	sched := New(nil, nil, config.Config{}, compiler.NVENCProvider{}, "nonexistent-ffmpeg", "nonexistent-ffprobe")
+	bm := sched.burnMeter
+	now := time.Unix(10000, 0)
+	feat := JobFeatures{HasVideoTranscode: 1, Megapixels: 2.07, DurationSec: 1800, WorkloadClass: ClassVideoGPU}
+	slotOK := func(st db.WorkerType) bool { return st == db.WorkerGPU }
+	queued := []db.Job{{ID: "q1", WorkerType: db.WorkerGPU, TaskDiffJSON: `[{"type":"video_transcode"}]`, QueuedAt: now}}
+
+	// Start at N=2 with 1-minute rolling burn rate = 2.0 work/s.
+	bm.RegisterDispatch("j1", "node-x", feat, 300, true, now)
+	bm.RegisterDispatch("j2", "node-x", feat, 300, true, now.Add(time.Second))
+	bm.mu.Lock()
+	bm.active["j1"].BurnEMA = 1.0
+	bm.active["j2"].BurnEMA = 1.0
+	bm.active["j2"].Samples = 5
+	bm.mu.Unlock()
+	// Settle j2 admission probe (2.0 > 0) and accumulate rolling 1m samples at N=2.
+	for i := 0; i <= 30; i += 5 {
+		bm.SampleAndEvaluateProbes(nil, now.Add(time.Duration(2+i)*time.Second))
+	}
+
+	// Probe N=3: total burn rate drops to 1.2 (< 2.0) -> optimalCap locks at 2.
+	t3 := now.Add(40 * time.Second)
+	bm.RegisterDispatch("j3", "node-x", feat, 300, true, t3)
+	bm.mu.Lock()
+	bm.active["j1"].BurnEMA = 0.4
+	bm.active["j2"].BurnEMA = 0.4
+	bm.active["j3"].BurnEMA = 0.4
+	bm.active["j3"].Samples = 5
+	bm.mu.Unlock()
+	bm.SampleAndEvaluateProbes(nil, t3.Add(probeSettleDuration+2*time.Second))
+	if got := bm.OptimalCap("node-x"); got != 2 {
+		t.Fatalf("expected optimalCap=2 after N=3 regressed burn rate, got %d", got)
+	}
+
+	// j3 finishes -> N returns to 2. Even after cooldown expires, optimalCap=2 blocks admitting a 3rd job.
+	bm.UnregisterJob("j3", false, 30)
+	if _, _, _, _, ok := sched.SelectBestQueuedJob("node-x", queued, true, slotOK, false, false, true, true, t3.Add(probeSettleDuration+20*time.Second)); ok {
+		t.Fatal("expected SelectBestQueuedJob to hold at optimalCap=2 before explore interval")
+	}
+
+	// After probeExploreInterval, bidirectional exploration picks -1 (down-explore) instead of +1.
+	tExplore := t3.Add(probeExploreInterval + 10*time.Second)
+	if _, _, _, _, ok := sched.SelectBestQueuedJob("node-x", queued, true, slotOK, false, false, true, true, tExplore); ok {
+		t.Fatal("expected down-exploration (-1) to hold admissions instead of admitting +1")
+	}
+
+	// Simulate j2 finishing during down-explore (N=2 -> N=1), and N=1 burning at 2.5 work/s (> 2.0 at N=2).
+	bm.mu.Lock()
+	bm.active["j2"].LastSampleAt = tExplore
+	bm.mu.Unlock()
+	bm.UnregisterJob("j2", true, 120)
+	bm.mu.Lock()
+	bm.active["j1"].BurnEMA = 2.5
+	bm.mu.Unlock()
+	for i := 5; i <= 30; i += 5 {
+		bm.SampleAndEvaluateProbes(nil, tExplore.Add(time.Duration(i)*time.Second))
+	}
+	if got := bm.OptimalCap("node-x"); got != 1 {
+		t.Fatalf("expected optimalCap to scale down to 1 after -1 probe showed N=1 faster (2.5 vs 2.0), got %d", got)
+	}
+	// Even after cooldown expires, optimalCap=1 holds concurrency at 1.
+	if _, _, _, _, ok := sched.SelectBestQueuedJob("node-x", queued, true, slotOK, false, false, true, true, tExplore.Add(probeSettleDuration+30*time.Second)); ok {
+		t.Fatal("expected SelectBestQueuedJob to stay scaled down at optimalCap=1")
+	}
+}
