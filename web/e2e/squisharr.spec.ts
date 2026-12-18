@@ -277,7 +277,7 @@ test.describe('Squisharr Web UI', () => {
   test('Dashboard renders per-node utilization charts and Active Jobs bottleneck icon column', async ({ page }) => {
     const errors = trackErrors(page);
 
-    await page.route('**/api/nodes/utilization', async (route) => {
+    await page.route('**/api/nodes/utilization*', async (route) => {
       await route.fulfill({
         status: 200,
         contentType: 'application/json',
