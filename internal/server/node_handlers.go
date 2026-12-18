@@ -130,7 +130,11 @@ func (s *Server) handleListNodes(w http.ResponseWriter, r *http.Request) {
 			}
 			rn.Schedule = &rSched
 			rn.ScheduleState = rSchedDec.State
-			rn.StatusReason = s.sched.NodeStatusReason(rn.NodeID, true, rn.Paused, rSchedDec.State, rSchedDec.Caps, now)
+			if rn.UpdatePending || rn.Incompatible {
+				rn.StatusReason = "Draining active jobs now · Pending update applies when finished"
+			} else {
+				rn.StatusReason = s.sched.NodeStatusReason(rn.NodeID, true, rn.Paused, rSchedDec.State, rSchedDec.Caps, now)
+			}
 			nodes = append(nodes, rn)
 		}
 	}
