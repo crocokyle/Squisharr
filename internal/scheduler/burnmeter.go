@@ -975,6 +975,8 @@ func (s *Scheduler) NodeStatusReason(nodeID string, isRemote, paused bool, sched
 	}
 	hasExitProbe := s.burnMeter.exitProbes[nodeID] != nil
 	downPending := s.burnMeter.downExplorePending[nodeID]
+	optCap := s.burnMeter.optimalCap[nodeID]
+	atOptCap := optCap > 0 && mix.TotalJobs >= optCap
 	until, hasCooldown := s.burnMeter.cooldownUntil[nodeID]
 	inCooldown := hasCooldown && now.Before(until)
 	target, hasScaleBack := s.burnMeter.scaleBackTarget[nodeID]
@@ -1030,7 +1032,7 @@ func (s *Scheduler) NodeStatusReason(nodeID string, isRemote, paused bool, sched
 	}
 	fv := BuildFeatureVector(probeFeat, mix, isRemote, clusterIO)
 	predGain := s.workModel.PredictGain(nodeID, fv)
-	if mix.TotalJobs > 0 && predGain < minAdmissionGain {
+	if mix.TotalJobs > 0 && (predGain < minAdmissionGain || atOptCap) {
 		if mix.TotalJobs == 1 && (mix.ActiveTonemap >= 1 || mix.ActiveCPUVideo >= 1) {
 			return "Running 1 heavy job · Holding steady"
 		}
@@ -1040,9 +1042,13 @@ func (s *Scheduler) NodeStatusReason(nodeID string, isRemote, paused bool, sched
 		if !ok {
 			w = defaultGainWeights()
 		}
+		serverIOBusy := s.GetServerIOWait() >= 50 || s.remoteDeliveryPending.Load() >= 2
 		worstIdx := -1
 		worstContrib := 0.0
 		for _, idx := range []int{8, 9, 10, 11} {
+			if idx == 11 && !serverIOBusy {
+				continue
+			}
 			c := w[idx] * fv[idx]
 			if c < worstContrib {
 				worstContrib = c
@@ -1062,6 +1068,9 @@ func (s *Scheduler) NodeStatusReason(nodeID string, isRemote, paused bool, sched
 		case 11:
 			return "Server disk/network at limit · Holding steady"
 		default:
+			if atOptCap {
+				return fmt.Sprintf("At optimal worker count (%d) · Holding steady", optCap)
+			}
 			return "At optimal worker count · Holding steady"
 		}
 	}
