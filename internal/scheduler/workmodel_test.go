@@ -146,15 +146,12 @@ func TestClusterAndNodeStatusReasons(t *testing.T) {
 		t.Fatalf("expected scheduled off reason, got %q", got)
 	}
 
-	// Single heavy 4K tonemap running with negative predicted gain for a 2nd tonemap.
+	// Single heavy 4K tonemap running at optimalCap=1.
 	tm := JobFeatures{HasVideoTranscode: 1, HasTonemap: 1, Megapixels: 8.29, DurationSec: 1800, WorkloadClass: ClassTonemap}
 	sched.burnMeter.RegisterDispatch("j-tm", "local", tm, 1800, false, now.Add(-30*time.Second))
-	// Bias weight[8] strongly negative so 2nd tonemap predGain < 0.05
-	sched.workModel.ObserveGain("local", BuildFeatureVector(tm, ActiveMix{TotalJobs: 1, ActiveVideo: 1, ActiveTonemap: 1}, false, 0), -1.0)
-	sched.workModel.ObserveGain("local", BuildFeatureVector(tm, ActiveMix{TotalJobs: 1, ActiveVideo: 1, ActiveTonemap: 1}, false, 0), -1.0)
-	sched.workModel.ObserveGain("local", BuildFeatureVector(tm, ActiveMix{TotalJobs: 1, ActiveVideo: 1, ActiveTonemap: 1}, false, 0), -1.0)
-	sched.workModel.ObserveGain("local", BuildFeatureVector(tm, ActiveMix{TotalJobs: 1, ActiveVideo: 1, ActiveTonemap: 1}, false, 0), -1.0)
-	sched.workModel.ObserveGain("local", BuildFeatureVector(tm, ActiveMix{TotalJobs: 1, ActiveVideo: 1, ActiveTonemap: 1}, false, 0), -1.0)
+	sched.burnMeter.mu.Lock()
+	sched.burnMeter.optimalCap["local"] = 1
+	sched.burnMeter.mu.Unlock()
 
 	if got := sched.NodeStatusReason("local", false, false, "active", WorkerCounts{GPU: 4, CPU: 4, IO: 4}, time.Unix(0, 0)); got != "Running 1 heavy job · Holding steady" {
 		t.Fatalf("expected single heavy task reason, got %q", got)
@@ -337,8 +334,11 @@ func TestOpenCLTonemapModelAndStatusReasons(t *testing.T) {
 	sched.burnMeter.RegisterDispatch("j-gpu-tm1", "gpu-node", gpuTM, 400, true, now)
 	sched.burnMeter.RegisterDispatch("j-gpu-tm2", "gpu-node", gpuTM, 400, true, now)
 	delete(sched.burnMeter.probes, "j-gpu-tm2")
-	if got := sched.NodeStatusReason("gpu-node", true, false, "active", WorkerCounts{GPU: 4, CPU: 4, IO: 2}, now); got != "GPU tone-mapping at limit · Holding steady" {
-		t.Fatalf("expected GPU HDR limit status reason, got %q", got)
+	sched.burnMeter.mu.Lock()
+	sched.burnMeter.optimalCap["gpu-node"] = 2
+	sched.burnMeter.mu.Unlock()
+	if got := sched.NodeStatusReason("gpu-node", true, false, "active", WorkerCounts{GPU: 4, CPU: 4, IO: 2}, now); got != "Optimal at 2 workers · Holding steady" {
+		t.Fatalf("expected optimal cap status reason, got %q", got)
 	}
 
 	schedCPU := New(nil, nil, config.Config{}, compiler.NVENCProvider{}, "nonexistent-ffmpeg", "ffprobe")
@@ -346,8 +346,11 @@ func TestOpenCLTonemapModelAndStatusReasons(t *testing.T) {
 	schedCPU.burnMeter.RegisterDispatch("j-cpu-tm1", "cpu-node", cpuTM, 1800, true, now)
 	schedCPU.burnMeter.RegisterDispatch("j-cpu-tm2", "cpu-node", cpuTM, 1800, true, now)
 	delete(schedCPU.burnMeter.probes, "j-cpu-tm2")
-	if got := schedCPU.NodeStatusReason("cpu-node", true, false, "active", WorkerCounts{GPU: 4, CPU: 4, IO: 2}, now); got != "CPU tone-mapping at limit · Holding steady" {
-		t.Fatalf("expected CPU HDR limit status reason, got %q", got)
+	schedCPU.burnMeter.mu.Lock()
+	schedCPU.burnMeter.optimalCap["cpu-node"] = 2
+	schedCPU.burnMeter.mu.Unlock()
+	if got := schedCPU.NodeStatusReason("cpu-node", true, false, "active", WorkerCounts{GPU: 4, CPU: 4, IO: 2}, now); got != "Optimal at 2 workers · Holding steady" {
+		t.Fatalf("expected optimal cap status reason, got %q", got)
 	}
 
 	// Single local OpenCL tonemap when not saturated reports GPU HDR processing.
@@ -377,24 +380,24 @@ func TestBurnMeterExploresAfterExploreIntervalEvenWhenPredictedNegative(t *testi
 	now := time.Now()
 	gpuFeat := JobFeatures{HasVideoTranscode: 1, Megapixels: 2.07, DurationSec: 1800, WorkloadClass: ClassVideoGPU}
 	sched.burnMeter.RegisterDispatch("j1", "anuhea", gpuFeat, 300, true, now)
-	// Bias GPU stacking weight negative so predGain < minAdmissionGain.
-	fv := BuildFeatureVector(gpuFeat, ActiveMix{TotalJobs: 1, ActiveVideo: 1}, true, 1)
-	for i := 0; i < 6; i++ {
-		sched.workModel.ObserveGain("anuhea", fv, -0.8)
-	}
+	// Node is held at optimalCap=1 after a failed +1 probe.
+	sched.burnMeter.mu.Lock()
+	sched.burnMeter.optimalCap["anuhea"] = 1
+	sched.burnMeter.nextExploreAt["anuhea"] = now.Add(probeExploreInterval)
+	sched.burnMeter.mu.Unlock()
 
 	slotOK := func(st db.WorkerType) bool { return st == db.WorkerGPU }
 	queued := []db.Job{{ID: "j2", WorkerType: db.WorkerGPU, TaskDiffJSON: `[{"type":"video_transcode"}]`, QueuedAt: now}}
 
-	// Immediately after dispatch: blocked because predGain < minAdmissionGain and explore interval hasn't elapsed.
+	// Immediately after dispatch: blocked because optimalCap=1 and backoff hasn't elapsed.
 	if _, _, _, _, ok := sched.SelectBestQueuedJob("anuhea", queued, true, slotOK, false, false, true, true, now.Add(5*time.Second)); ok {
-		t.Fatal("expected immediate admission to be blocked when predGain < minAdmissionGain")
+		t.Fatal("expected immediate admission to be blocked while held at optimalCap=1")
 	}
 
-	// After probeExploreInterval: admits best candidate to run empirical +1 probe.
+	// After backoff elapses: admits best candidate to run AIMD +1 probe.
 	best, slot, _, _, ok := sched.SelectBestQueuedJob("anuhea", queued, true, slotOK, false, false, true, true, now.Add(probeExploreInterval+time.Second))
 	if !ok || best.ID != "j2" || slot != db.WorkerGPU {
-		t.Fatalf("expected empirical exploration probe after interval, got ok=%v id=%s slot=%s", ok, best.ID, slot)
+		t.Fatalf("expected AIMD +1 probe after backoff, got ok=%v id=%s slot=%s", ok, best.ID, slot)
 	}
 }
 
@@ -726,7 +729,7 @@ func TestRequeueAfterSubtitleRemovalQueuesRemainingProfileTasks(t *testing.T) {
 	}
 }
 
-func TestBurnMeterBidirectionalExplorationAndOptimalCapScaleDown(t *testing.T) {
+func TestBurnMeterAIMDExponentialBackoffAndSteadyStepDown(t *testing.T) {
 	sched := New(nil, nil, config.Config{}, compiler.NVENCProvider{}, "nonexistent-ffmpeg", "nonexistent-ffprobe")
 	bm := sched.burnMeter
 	now := time.Unix(10000, 0)
@@ -734,7 +737,7 @@ func TestBurnMeterBidirectionalExplorationAndOptimalCapScaleDown(t *testing.T) {
 	slotOK := func(st db.WorkerType) bool { return st == db.WorkerGPU }
 	queued := []db.Job{{ID: "q1", WorkerType: db.WorkerGPU, TaskDiffJSON: `[{"type":"video_transcode"}]`, QueuedAt: now}}
 
-	// Start at N=2 with 1-minute rolling burn rate = 2.0 work/s.
+	// Start at N=2 with 30s rolling burn rate = 2.0 work/s.
 	bm.RegisterDispatch("j1", "node-x", feat, 300, true, now)
 	bm.RegisterDispatch("j2", "node-x", feat, 300, true, now.Add(time.Second))
 	bm.mu.Lock()
@@ -742,12 +745,11 @@ func TestBurnMeterBidirectionalExplorationAndOptimalCapScaleDown(t *testing.T) {
 	bm.active["j2"].BurnEMA = 1.0
 	bm.active["j2"].Samples = 5
 	bm.mu.Unlock()
-	// Settle j2 admission probe (2.0 > 0) and accumulate rolling 1m samples at N=2.
 	for i := 0; i <= 30; i += 5 {
 		bm.SampleAndEvaluateProbes(nil, now.Add(time.Duration(2+i)*time.Second))
 	}
 
-	// Probe N=3: total burn rate drops to 1.2 (< 2.0) -> optimalCap locks at 2.
+	// Probe N=3: total burn rate drops to 1.2 (< 2.0, fast-abort at 18s) -> optimalCap=2, exponential backoff 15m.
 	t3 := now.Add(40 * time.Second)
 	bm.RegisterDispatch("j3", "node-x", feat, 300, true, t3)
 	bm.mu.Lock()
@@ -756,40 +758,30 @@ func TestBurnMeterBidirectionalExplorationAndOptimalCapScaleDown(t *testing.T) {
 	bm.active["j3"].BurnEMA = 0.4
 	bm.active["j3"].Samples = 5
 	bm.mu.Unlock()
-	bm.SampleAndEvaluateProbes(nil, t3.Add(probeSettleDuration+2*time.Second))
+	bm.SampleAndEvaluateProbes(nil, t3.Add(probeFastAbortAfter))
 	if got := bm.OptimalCap("node-x"); got != 2 {
-		t.Fatalf("expected optimalCap=2 after N=3 regressed burn rate, got %d", got)
+		t.Fatalf("expected optimalCap=2 after N=3 fast-abort, got %d", got)
 	}
 
-	// j3 finishes -> N returns to 2. Even after cooldown expires, optimalCap=2 blocks admitting a 3rd job.
+	// j3 finishes -> N returns to 2. Exponential backoff (15m) blocks re-probing at 3m!
 	bm.UnregisterJob("j3", false, 30)
-	if _, _, _, _, ok := sched.SelectBestQueuedJob("node-x", queued, true, slotOK, false, false, true, true, t3.Add(probeSettleDuration+20*time.Second)); ok {
-		t.Fatal("expected SelectBestQueuedJob to hold at optimalCap=2 before explore interval")
+	if _, _, _, _, ok := sched.SelectBestQueuedJob("node-x", queued, true, slotOK, false, false, true, true, t3.Add(3*time.Minute)); ok {
+		t.Fatal("expected exponential backoff to keep node-x at optimalCap=2 at 3m")
 	}
 
-	// After probeExploreInterval, bidirectional exploration picks -1 (down-explore) instead of +1.
-	tExplore := t3.Add(probeExploreInterval + 10*time.Second)
-	if _, _, _, _, ok := sched.SelectBestQueuedJob("node-x", queued, true, slotOK, false, false, true, true, tExplore); ok {
-		t.Fatal("expected down-exploration (-1) to hold admissions instead of admitting +1")
-	}
-
-	// Simulate j2 finishing during down-explore (N=2 -> N=1), and N=1 burning at 2.5 work/s (> 2.0 at N=2).
+	// Simulate steady-state throughput at N=2 dropping from 2.0 to 1.0 (>22% drop) -> AIMD steps optimalCap down to 1!
+	tSteady := t3.Add(4 * time.Minute)
 	bm.mu.Lock()
-	bm.active["j2"].LastSampleAt = tExplore
+	bm.concurrencyEnteredAt["node-x"] = tSteady
+	bm.bestSteadyBurn["node-x"] = 2.0
+	bm.active["j1"].BurnEMA = 0.5
+	bm.active["j2"].BurnEMA = 0.5
 	bm.mu.Unlock()
-	bm.UnregisterJob("j2", true, 120)
-	bm.mu.Lock()
-	bm.active["j1"].BurnEMA = 2.5
-	bm.mu.Unlock()
-	for i := 5; i <= 40; i += 5 {
-		bm.SampleAndEvaluateProbes(nil, tExplore.Add(time.Duration(i)*time.Second))
+	for i := 12; i <= 40; i += 4 {
+		bm.SampleAndEvaluateProbes(nil, tSteady.Add(time.Duration(i)*time.Second))
 	}
 	if got := bm.OptimalCap("node-x"); got != 1 {
-		t.Fatalf("expected optimalCap to scale down to 1 after -1 probe showed N=1 faster (2.5 vs 2.0), got %d", got)
-	}
-	// Even after cooldown expires, optimalCap=1 holds concurrency at 1.
-	if _, _, _, _, ok := sched.SelectBestQueuedJob("node-x", queued, true, slotOK, false, false, true, true, tExplore.Add(probeSettleDuration+30*time.Second)); ok {
-		t.Fatal("expected SelectBestQueuedJob to stay scaled down at optimalCap=1")
+		t.Fatalf("expected AIMD steady-state step-down to optimalCap=1, got %d", got)
 	}
 }
 

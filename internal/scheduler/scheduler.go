@@ -63,6 +63,9 @@ type Scheduler struct {
 	autoScaleMu           sync.Mutex
 	autoScale             map[string]*nodeAutoScaleState
 	lastAutoScaleSave     time.Time
+	telemetryMu           sync.Mutex
+	lastTelemetrySave     time.Time
+	lastNodeHW            map[string]NodeHeadroom
 	workModel             *WorkModel
 	burnMeter             *BurnMeter
 	cancelMu              sync.Mutex
@@ -1238,6 +1241,9 @@ func (s *Scheduler) Start(ctx context.Context) {
 			return
 		case <-purgeTicker.C:
 			s.PurgeOrphanedCacheFiles(time.Now())
+			if s.store != nil {
+				_ = s.store.PruneSchedulerTelemetry(time.Now().Add(-7 * 24 * time.Hour))
+			}
 		case <-ticker.C:
 			if s.burnMeter != nil {
 				nowTick := time.Now()
@@ -1266,6 +1272,7 @@ func (s *Scheduler) Start(ctx context.Context) {
 				}
 				s.burnMeter.SampleAndEvaluateProbes(s.Tracker, nowTick)
 				s.saveWorkModelState(false, nowTick)
+				s.recordTelemetrySnapshots(nowTick)
 			}
 			if s.IsPaused() {
 				continue
@@ -1321,6 +1328,7 @@ func (s *Scheduler) Start(ctx context.Context) {
 					CPUBurnRate:    bnCtx.CPUBurnRate,
 					IOBurnRate:     bnCtx.IOBurnRate,
 				}
+				s.setNodeHeadroom("local", localHR)
 				if !smart {
 					pool.mu.Lock()
 					activeCounts := WorkerCounts{

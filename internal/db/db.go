@@ -210,6 +210,22 @@ CREATE TABLE IF NOT EXISTS remote_nodes (
 	auto_workers INTEGER NOT NULL DEFAULT 1,
 	last_heartbeat DATETIME NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS scheduler_telemetry (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	ts DATETIME NOT NULL,
+	node_id TEXT NOT NULL,
+	active_gpu INTEGER NOT NULL DEFAULT 0,
+	active_cpu INTEGER NOT NULL DEFAULT 0,
+	active_io INTEGER NOT NULL DEFAULT 0,
+	agg_work_s REAL NOT NULL DEFAULT 0,
+	cpu_pct REAL NOT NULL DEFAULT 0,
+	gpu_pct REAL NOT NULL DEFAULT 0,
+	enc_pct REAL NOT NULL DEFAULT 0,
+	io_wait_pct REAL NOT NULL DEFAULT 0,
+	delivery_pending INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_scheduler_telemetry_ts ON scheduler_telemetry(ts);
 `
 	if _, err := d.sql.Exec(schema); err != nil {
 		return err
@@ -2291,4 +2307,42 @@ func boolToInt(b bool) int {
 		return 1
 	}
 	return 0
+}
+
+// SchedulerTelemetryRow represents one 30-second node telemetry snapshot for offline model training.
+type SchedulerTelemetryRow struct {
+	TS              time.Time
+	NodeID          string
+	ActiveGPU       int
+	ActiveCPU       int
+	ActiveIO        int
+	AggWorkS        float64
+	CPUPct          float64
+	GPUPct          float64
+	EncPct          float64
+	IOWaitPct       float64
+	DeliveryPending int
+}
+
+// InsertSchedulerTelemetry records a 30-second node telemetry snapshot.
+func (d *DB) InsertSchedulerTelemetry(row SchedulerTelemetryRow) error {
+	if d == nil || d.sql == nil {
+		return nil
+	}
+	_, err := d.sql.Exec(
+		`INSERT INTO scheduler_telemetry (ts, node_id, active_gpu, active_cpu, active_io, agg_work_s, cpu_pct, gpu_pct, enc_pct, io_wait_pct, delivery_pending)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		row.TS.UTC(), row.NodeID, row.ActiveGPU, row.ActiveCPU, row.ActiveIO, row.AggWorkS,
+		row.CPUPct, row.GPUPct, row.EncPct, row.IOWaitPct, row.DeliveryPending,
+	)
+	return err
+}
+
+// PruneSchedulerTelemetry deletes telemetry snapshots older than cutoff.
+func (d *DB) PruneSchedulerTelemetry(cutoff time.Time) error {
+	if d == nil || d.sql == nil {
+		return nil
+	}
+	_, err := d.sql.Exec(`DELETE FROM scheduler_telemetry WHERE ts < ?`, cutoff.UTC())
+	return err
 }

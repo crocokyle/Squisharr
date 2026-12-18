@@ -16,16 +16,30 @@ import (
 const (
 	probeWarmupDuration  = 10 * time.Second
 	probeFastAbortAfter  = 18 * time.Second
-	probeSettleDuration  = 35 * time.Second
-	probeMaxWait         = 60 * time.Second
+	probeSettleDuration  = 30 * time.Second
+	probeMaxWait         = 45 * time.Second
 	probeFailCooldown    = 12 * time.Second
 	probeExploreInterval = 2 * time.Minute
 	nvencCapTTL          = 15 * time.Minute
-	rollingBurnWindow    = 45 * time.Second
+	rollingBurnWindow    = 30 * time.Second
 	minAdmissionGain     = 0.05
-	minGainRatio         = 1.05 // Require >=5% total node work-rate gain to justify +1 worker
-	downKeepRatio        = 0.96 // Scale down if N-1 retains >=96% of N's steady-state work rate
+	minGainRatio         = 1.05 // AIMD: require >=5% aggregate work/s gain to keep +1 worker
+	downKeepRatio        = 0.96 // Exit probe: scale down if N-1 retains >=96% of N's work/s
+	steadyDropRatio      = 0.78 // AIMD step-down: if steady work/s at cap drops >22%, step cap down by 1
 )
+
+func exploreBackoffDuration(failStreak int) time.Duration {
+	switch {
+	case failStreak <= 0:
+		return probeExploreInterval // 2m
+	case failStreak == 1:
+		return 6 * time.Minute
+	case failStreak == 2:
+		return 15 * time.Minute
+	default:
+		return 30 * time.Minute
+	}
+}
 
 type burnSample struct {
 	at     time.Time
@@ -61,9 +75,9 @@ type exitProbe struct {
 	ExitedAt     time.Time
 }
 
-// BurnMeter tracks cluster-wide queue work burn rate (B_cluster) and runs
-// empirical before/after probes symmetrically when concurrency increases (+1) or decreases (-1)
-// using a 1-minute rolling average work rate per node.
+// BurnMeter tracks per-node aggregate work/s over a 30s rolling window and runs
+// AIMD (Additive Increase, Multiplicative/Step Decrease) with exponential backoff to find
+// each node's optimal concurrency cap.
 type BurnMeter struct {
 	mu                   sync.Mutex
 	model                *WorkModel
@@ -72,11 +86,13 @@ type BurnMeter struct {
 	exitProbes           map[string]*exitProbe
 	cooldownUntil        map[string]time.Time
 	lastExplore          map[string]time.Time
-	lastDownExplore      map[string]time.Time
-	lastExploreDir       map[string]int
-	downExplorePending   map[string]bool
+	nextExploreAt        map[string]time.Time
+	lastExitProbeAt      map[string]time.Time
+	failStreak           map[string]int
 	scaleBackTarget      map[string]int
 	optimalCap           map[string]int
+	bestSteadyBurn       map[string]float64
+	lastDominantClass    map[string]WorkloadClass
 	nodeSamples          map[string][]burnSample
 	lastActiveCount      map[string]int
 	concurrencyEnteredAt map[string]time.Time
@@ -95,11 +111,13 @@ func NewBurnMeter(model *WorkModel) *BurnMeter {
 		exitProbes:           make(map[string]*exitProbe),
 		cooldownUntil:        make(map[string]time.Time),
 		lastExplore:          make(map[string]time.Time),
-		lastDownExplore:      make(map[string]time.Time),
-		lastExploreDir:       make(map[string]int),
-		downExplorePending:   make(map[string]bool),
+		nextExploreAt:        make(map[string]time.Time),
+		lastExitProbeAt:      make(map[string]time.Time),
+		failStreak:           make(map[string]int),
 		scaleBackTarget:      make(map[string]int),
 		optimalCap:           make(map[string]int),
+		bestSteadyBurn:       make(map[string]float64),
+		lastDominantClass:    make(map[string]WorkloadClass),
 		nodeSamples:          make(map[string][]burnSample),
 		lastActiveCount:      make(map[string]int),
 		concurrencyEnteredAt: make(map[string]time.Time),
@@ -119,12 +137,10 @@ func (bm *BurnMeter) RegisterDispatch(jobID, nodeID string, f JobFeatures, workS
 
 	if mix.TotalJobs == 0 {
 		bm.lastExplore[nodeID] = now
-		bm.lastDownExplore[nodeID] = now
+		bm.lastExitProbeAt[nodeID] = now
 		delete(bm.exitProbes, nodeID)
-		delete(bm.downExplorePending, nodeID)
 	} else {
 		delete(bm.exitProbes, nodeID)
-		delete(bm.downExplorePending, nodeID)
 		fv := BuildFeatureVector(f, mix, isRemote, clusterIO)
 		bm.probes[jobID] = &admissionProbe{
 			JobID:        jobID,
@@ -145,6 +161,14 @@ func (bm *BurnMeter) RegisterDispatch(jobID, nodeID string, f JobFeatures, workS
 	}
 	bm.lastActiveCount[nodeID] = mix.TotalJobs + 1
 	bm.concurrencyEnteredAt[nodeID] = now
+	if dom := bm.dominantClassLocked(nodeID); dom != "" && bm.lastDominantClass[nodeID] != "" && bm.lastDominantClass[nodeID] != dom {
+		// Workload class shifted: reset exponential backoff so AIMD re-tunes for the new workload.
+		bm.failStreak[nodeID] = 0
+		bm.nextExploreAt[nodeID] = now
+		delete(bm.bestSteadyBurn, nodeID)
+	} else if bm.lastDominantClass[nodeID] == "" {
+		bm.lastDominantClass[nodeID] = f.WorkloadClass
+	}
 }
 
 // HasActiveJob reports whether jobID is currently tracked in BurnMeter's active set.
@@ -234,8 +258,8 @@ func (bm *BurnMeter) UnregisterJob(jobID string, completed bool, actualDurSec fl
 				if now.IsZero() {
 					now = time.Now()
 				}
-				lastDown, hasLastDown := bm.lastDownExplore[st.NodeID]
-				if bm.downExplorePending[st.NodeID] || !hasLastDown || now.Sub(lastDown) >= probeExploreInterval {
+				lastExit, hasLastExit := bm.lastExitProbeAt[st.NodeID]
+				if !hasLastExit || now.Sub(lastExit) >= probeExploreInterval {
 					remMix, remClusterIO := bm.nodeMixLocked(st.NodeID)
 					if remMix.TotalJobs >= 1 {
 						fv := BuildFeatureVector(st.Features, remMix, st.IsRemote, remClusterIO)
@@ -245,8 +269,7 @@ func (bm *BurnMeter) UnregisterJob(jobID string, completed bool, actualDurSec fl
 							BaselineBurn: baselineBurn,
 							ExitedAt:     now,
 						}
-						bm.lastDownExplore[st.NodeID] = now
-						delete(bm.downExplorePending, st.NodeID)
+						bm.lastExitProbeAt[st.NodeID] = now
 					}
 				}
 			}
@@ -313,9 +336,6 @@ func (bm *BurnMeter) CanAdmitAdditional(nodeID string, now time.Time) bool {
 	}
 	if activeCount == 0 {
 		return true
-	}
-	if bm.downExplorePending[nodeID] {
-		return false
 	}
 	if target, has := bm.scaleBackTarget[nodeID]; has && activeCount >= target {
 		return false
@@ -386,13 +406,12 @@ func (bm *BurnMeter) OptimalCap(nodeID string) int {
 	return bm.optimalCap[nodeID]
 }
 
-// ShouldExplore reports whether enough time has elapsed to empirically re-probe concurrency
-// symmetrically (+1 or -1). When activeCount >= 2 and the last exploration was not -1,
-// it schedules a -1 down-exploration hold instead of admitting +1 so the node explores both directions.
+// ShouldExplore reports whether the node's exponential backoff timer has elapsed to
+// test +1 worker (AIMD additive increase probe) above optimalCap.
 func (bm *BurnMeter) ShouldExplore(nodeID string, now time.Time) bool {
 	bm.mu.Lock()
 	defer bm.mu.Unlock()
-	if bm.exitProbes[nodeID] != nil || bm.downExplorePending[nodeID] {
+	if bm.exitProbes[nodeID] != nil {
 		return false
 	}
 	activeOnNode := 0
@@ -404,26 +423,21 @@ func (bm *BurnMeter) ShouldExplore(nodeID string, now time.Time) bool {
 	if target, has := bm.scaleBackTarget[nodeID]; has && activeOnNode >= target {
 		return false
 	}
+	if nextAt, ok := bm.nextExploreAt[nodeID]; ok && !nextAt.IsZero() {
+		return !now.Before(nextAt)
+	}
 	last, ok := bm.lastExplore[nodeID]
-	if ok && now.Sub(last) < probeExploreInterval {
-		return false
+	if !ok {
+		return true
 	}
-	if activeOnNode >= 2 && bm.lastExploreDir[nodeID] != -1 {
-		// Alternate direction: explore scaling down (-1) by holding admissions until 1 job exits.
-		bm.downExplorePending[nodeID] = true
-		bm.lastExploreDir[nodeID] = -1
-		bm.lastExplore[nodeID] = now
-		bm.scaleBackTarget[nodeID] = activeOnNode - 1
-		return false
-	}
-	return true
+	return now.Sub(last) >= exploreBackoffDuration(bm.failStreak[nodeID])
 }
 
-// MarkExplored records that an empirical +1 exploration probe was just dispatched on nodeID.
+// MarkExplored records that an AIMD +1 probe was just dispatched on nodeID.
 func (bm *BurnMeter) MarkExplored(nodeID string, now time.Time) {
 	bm.mu.Lock()
 	bm.lastExplore[nodeID] = now
-	bm.lastExploreDir[nodeID] = 1
+	bm.nextExploreAt[nodeID] = now.Add(exploreBackoffDuration(bm.failStreak[nodeID]))
 	bm.mu.Unlock()
 }
 
@@ -537,19 +551,28 @@ func (bm *BurnMeter) SampleAndEvaluateProbes(tracker *progress.Tracker, now time
 		if !improved {
 			bm.cooldownUntil[p.NodeID] = now.Add(probeFailCooldown)
 			bm.lastExplore[p.NodeID] = now
-			bm.lastExploreDir[p.NodeID] = 1
+			streak := bm.failStreak[p.NodeID] + 1
+			if fastAbort && streak < 2 {
+				streak = 2 // Jump straight to 15m backoff on severe thrashing
+			}
+			bm.failStreak[p.NodeID] = streak
+			bm.nextExploreAt[p.NodeID] = now.Add(exploreBackoffDuration(streak))
 			target := activeOnNode - 1
 			if target < 1 {
 				target = 1
 			}
 			bm.scaleBackTarget[p.NodeID] = target
 			bm.optimalCap[p.NodeID] = target
+			delete(bm.bestSteadyBurn, p.NodeID)
 		} else {
 			delete(bm.cooldownUntil, p.NodeID)
 			delete(bm.scaleBackTarget, p.NodeID)
+			bm.failStreak[p.NodeID] = 0
+			bm.nextExploreAt[p.NodeID] = now.Add(probeExploreInterval)
 			if curCap := bm.optimalCap[p.NodeID]; curCap > 0 && activeOnNode > curCap {
 				bm.optimalCap[p.NodeID] = activeOnNode
 			}
+			bm.bestSteadyBurn[p.NodeID] = afterBurn
 		}
 		delete(bm.probes, jobID)
 	}
@@ -571,13 +594,16 @@ func (bm *BurnMeter) SampleAndEvaluateProbes(tracker *progress.Tracker, now time
 			fv:     ep.FeatureVec,
 			delta:  delta,
 		})
-		// If N-1 workers retains >=97% (or beats) N workers' 1m rolling work rate, scale down and hold at N-1.
+		// If N-1 workers retains >=96% (or beats) N workers' 30s rolling work/s, scale down and hold at N-1.
 		keepScaledDown := afterBurn >= ep.BaselineBurn*downKeepRatio || delta <= minAdmissionGain
 		if keepScaledDown {
 			bm.cooldownUntil[ep.NodeID] = now.Add(probeFailCooldown)
 			bm.optimalCap[ep.NodeID] = remCount
 			bm.lastExplore[ep.NodeID] = now
-			bm.lastExploreDir[ep.NodeID] = -1
+			streak := bm.failStreak[ep.NodeID] + 1
+			bm.failStreak[ep.NodeID] = streak
+			bm.nextExploreAt[ep.NodeID] = now.Add(exploreBackoffDuration(streak))
+			bm.bestSteadyBurn[ep.NodeID] = afterBurn
 		} else {
 			delete(bm.cooldownUntil, ep.NodeID)
 			if curCap := bm.optimalCap[ep.NodeID]; curCap > 0 && curCap <= remCount {
@@ -585,6 +611,41 @@ func (bm *BurnMeter) SampleAndEvaluateProbes(tracker *progress.Tracker, now time
 			}
 		}
 		delete(bm.exitProbes, nodeID)
+	}
+
+	// AIMD steady-state step-down: if a node running at optimalCap >= 2 loses >22% of its
+	// best steady-state 30s work/s (e.g. heavier 4K jobs replaced 1080p jobs), step optimalCap down by 1.
+	for nodeID, activeN := range activeByNode {
+		capVal := bm.optimalCap[nodeID]
+		if capVal < 2 || activeN < capVal || bm.exitProbes[nodeID] != nil {
+			continue
+		}
+		hasProbe := false
+		for _, p := range bm.probes {
+			if p.NodeID == nodeID {
+				hasProbe = true
+				break
+			}
+		}
+		if hasProbe {
+			continue
+		}
+		if entered, ok := bm.concurrencyEnteredAt[nodeID]; !ok || now.Sub(entered) < probeSettleDuration {
+			continue
+		}
+		steadyBurn, _, cnt := bm.rollingNodeBurnStatsLocked(nodeID, activeN, probeWarmupDuration, now)
+		if cnt < 4 || steadyBurn <= 0 {
+			continue
+		}
+		if best := bm.bestSteadyBurn[nodeID]; best <= 0 || steadyBurn > best {
+			bm.bestSteadyBurn[nodeID] = steadyBurn
+		} else if steadyBurn < best*steadyDropRatio {
+			newCap := capVal - 1
+			bm.optimalCap[nodeID] = newCap
+			bm.scaleBackTarget[nodeID] = newCap
+			bm.bestSteadyBurn[nodeID] = 0
+			bm.cooldownUntil[nodeID] = now.Add(probeFailCooldown)
+		}
 	}
 	bm.mu.Unlock()
 
@@ -600,6 +661,23 @@ func (bm *BurnMeter) clusterBurnLocked() float64 {
 		total += st.BurnEMA
 	}
 	return total
+}
+
+func (bm *BurnMeter) dominantClassLocked(nodeID string) WorkloadClass {
+	counts := make(map[WorkloadClass]int, 4)
+	var bestClass WorkloadClass
+	bestCount := 0
+	for _, st := range bm.active {
+		if st.NodeID != nodeID {
+			continue
+		}
+		counts[st.Features.WorkloadClass]++
+		if counts[st.Features.WorkloadClass] > bestCount {
+			bestCount = counts[st.Features.WorkloadClass]
+			bestClass = st.Features.WorkloadClass
+		}
+	}
+	return bestClass
 }
 
 func (bm *BurnMeter) nodeBurnLocked(nodeID string) float64 {
@@ -804,8 +882,16 @@ func (s *Scheduler) SelectBestQueuedJob(
 	}
 
 	activeMix, clusterIO := s.burnMeter.NodeContext(nodeID)
+	atOptCap := s.burnMeter.AtOptimalCap(nodeID, activeMix.TotalJobs)
+	if atOptCap && !s.burnMeter.ShouldExplore(nodeID, now) {
+		return zeroJob, "", zeroFeat, 0, false
+	}
+
+	srvPending := s.remoteDeliveryPending.Load()
+	srvIOWait := s.GetServerIOWait()
+	serverIOBusy := srvPending >= 1 || srvIOWait >= 40 || clusterIO >= 3
+
 	var best *jobCandidate
-	var bestExplore *jobCandidate
 
 	for i := 0; i < limit; i++ {
 		j := queued[i]
@@ -851,8 +937,23 @@ func (s *Scheduler) SelectBestQueuedJob(
 			}
 			w = s.workModel.EstimateSoloWorkSec(nodeID, f)
 		}
-		fv := BuildFeatureVector(f, activeMix, isRemote, clusterIO)
-		predGain := s.workModel.PredictGain(nodeID, fv)
+
+		// Pure heuristic scoring: complementary hardware mix + server I/O staggering + queue age.
+		mixScore := 0.5
+		if f.HasTonemap > 0 && activeMix.ActiveTonemap > 0 {
+			mixScore -= 0.35 * math.Min(2.0, activeMix.ActiveTonemap)
+		}
+		if f.HasVideoTranscode > 0 && !f.OnCPUOverflow && activeMix.ActiveVideo > 0 {
+			mixScore -= 0.15 * math.Min(3.0, activeMix.ActiveVideo)
+		}
+		if (f.AudioEncodeCount > 0 || f.IsIOOnly > 0) && activeMix.ActiveVideo > 0 {
+			// Complementary light CPU/IO job alongside active GPU video
+			mixScore += 0.25
+		}
+		ioStaggerPenalty := 0.0
+		if serverIOBusy && f.FileSizeGB > 6.0 {
+			ioStaggerPenalty = math.Min(0.45, ((f.FileSizeGB-6.0)/20.0)*0.30+float64(srvPending)*0.08)
+		}
 
 		bucketShare := bucketWork[f.WorkloadClass] / totalWork
 		ageBoost := math.Min(0.20, (now.Sub(j.QueuedAt).Minutes()/120.0)*0.20)
@@ -865,7 +966,7 @@ func (s *Scheduler) SelectBestQueuedJob(
 			// Native slots use LPT anchoring so heavy jobs start early and don't pile up at the end.
 			sizeWeight = math.Min(0.25, (w/3600.0)*0.15)
 		}
-		score := predGain + 0.15*bucketShare + sizeWeight + ageBoost
+		score := mixScore + 0.15*bucketShare + sizeWeight + ageBoost - ioStaggerPenalty
 		cand := &jobCandidate{
 			job:     j,
 			slot:    slot,
@@ -874,25 +975,16 @@ func (s *Scheduler) SelectBestQueuedJob(
 			score:   score,
 		}
 
-		if activeMix.TotalJobs > 0 && (predGain < minAdmissionGain || s.burnMeter.AtOptimalCap(nodeID, activeMix.TotalJobs)) {
-			if bestExplore == nil || j.Priority > bestExplore.job.Priority || (j.Priority == bestExplore.job.Priority && score > bestExplore.score) {
-				bestExplore = cand
-			}
-			continue
-		}
-
 		if best == nil || j.Priority > best.job.Priority || (j.Priority == best.job.Priority && score > best.score) {
 			best = cand
 		}
 	}
 
-	if best == nil && activeMix.TotalJobs > 0 && bestExplore != nil && s.burnMeter.ShouldExplore(nodeID, now) {
-		s.burnMeter.MarkExplored(nodeID, now)
-		best = bestExplore
-	}
-
 	if best == nil {
 		return zeroJob, "", zeroFeat, 0, false
+	}
+	if atOptCap {
+		s.burnMeter.MarkExplored(nodeID, now)
 	}
 	return best.job, best.slot, best.feat, best.workSec, true
 }
@@ -912,13 +1004,13 @@ func (s *Scheduler) ClusterStatusReason(paused bool) string {
 	}
 
 	var clusterBurn float64
-	var activeCount, probingUp, probingDown int
+	var activeCount, probingUp, probingExit int
 	if s.burnMeter != nil {
 		s.burnMeter.mu.Lock()
 		clusterBurn = s.burnMeter.clusterBurnLocked()
 		activeCount = len(s.burnMeter.active)
 		probingUp = len(s.burnMeter.probes)
-		probingDown = len(s.burnMeter.exitProbes) + len(s.burnMeter.downExplorePending)
+		probingExit = len(s.burnMeter.exitProbes)
 		s.burnMeter.mu.Unlock()
 	}
 
@@ -931,8 +1023,8 @@ func (s *Scheduler) ClusterStatusReason(paused bool) string {
 	if probingUp > 0 {
 		return fmt.Sprintf("Testing +1 worker (%.2f work/s · %d active)", clusterBurn, activeCount)
 	}
-	if probingDown > 0 {
-		return fmt.Sprintf("Testing fewer workers (%.2f work/s · %d active)", clusterBurn, activeCount)
+	if probingExit > 0 {
+		return fmt.Sprintf("Checking speed at fewer workers (%.2f work/s · %d active)", clusterBurn, activeCount)
 	}
 	if activeCount > 0 {
 		return fmt.Sprintf("Running at %.2f work/s · %d active jobs", clusterBurn, activeCount)
@@ -965,7 +1057,7 @@ func (s *Scheduler) NodeStatusReason(nodeID string, isRemote, paused bool, sched
 	}
 
 	s.burnMeter.mu.Lock()
-	mix, clusterIO := s.burnMeter.nodeMixLocked(nodeID)
+	mix, _ := s.burnMeter.nodeMixLocked(nodeID)
 	hasProbe := false
 	for _, p := range s.burnMeter.probes {
 		if p.NodeID == nodeID {
@@ -974,7 +1066,6 @@ func (s *Scheduler) NodeStatusReason(nodeID string, isRemote, paused bool, sched
 		}
 	}
 	hasExitProbe := s.burnMeter.exitProbes[nodeID] != nil
-	downPending := s.burnMeter.downExplorePending[nodeID]
 	optCap := s.burnMeter.optimalCap[nodeID]
 	atOptCap := optCap > 0 && mix.TotalJobs >= optCap
 	until, hasCooldown := s.burnMeter.cooldownUntil[nodeID]
@@ -989,10 +1080,7 @@ func (s *Scheduler) NodeStatusReason(nodeID string, isRemote, paused bool, sched
 		return "Testing +1 worker to check speed"
 	}
 	if hasExitProbe {
-		return "Testing fewer workers to check speed"
-	}
-	if downPending {
-		return "Testing fewer workers · Waiting for a job to finish"
+		return "Checking speed at fewer workers"
 	}
 	if atNVENCCap {
 		return fmt.Sprintf("GPU session limit reached · Holding at %d GPU jobs", nvencCap)
@@ -1013,66 +1101,11 @@ func (s *Scheduler) NodeStatusReason(nodeID string, isRemote, paused bool, sched
 		return "Idle · Waiting for jobs"
 	}
 
-	// Check dominant learned contention term if adding another similar job is gated.
-	hasOpenCL := s.nodeHasOpenCLTonemap(nodeID)
-	probeFeat := JobFeatures{HasVideoTranscode: 1, Megapixels: 2.07}
-	if mix.ActiveTonemap > 0 {
-		probeFeat.HasTonemap = 1
-		probeFeat.HasOpenCLTonemap = hasOpenCL && mix.ActiveCPUTonemap == 0
-		probeFeat.Megapixels = 8.29
-	} else if mix.ActiveVideo == 0 && mix.ActiveCPUVideo > 0 {
-		probeFeat.OnCPUOverflow = true
-		probeFeat.Megapixels = 8.29
-	} else if mix.ActiveVideo == 0 && mix.ActiveAudio > 0 {
-		probeFeat.HasVideoTranscode = 0
-		probeFeat.AudioEncodeCount = 1
-	} else if mix.ActiveVideo == 0 && mix.ActiveIO > 0 {
-		probeFeat.HasVideoTranscode = 0
-		probeFeat.IsIOOnly = 1
-	}
-	fv := BuildFeatureVector(probeFeat, mix, isRemote, clusterIO)
-	predGain := s.workModel.PredictGain(nodeID, fv)
-	if mix.TotalJobs > 0 && (predGain < minAdmissionGain || atOptCap) {
+	if atOptCap {
 		if mix.TotalJobs == 1 && (mix.ActiveTonemap >= 1 || mix.ActiveCPUVideo >= 1) {
 			return "Running 1 heavy job · Holding steady"
 		}
-		s.workModel.mu.RLock()
-		w, ok := s.workModel.weights[nodeID]
-		s.workModel.mu.RUnlock()
-		if !ok {
-			w = defaultGainWeights()
-		}
-		serverIOBusy := s.GetServerIOWait() >= 50 || s.remoteDeliveryPending.Load() >= 2
-		worstIdx := -1
-		worstContrib := 0.0
-		for _, idx := range []int{8, 9, 10, 11} {
-			if idx == 11 && !serverIOBusy {
-				continue
-			}
-			c := w[idx] * fv[idx]
-			if c < worstContrib {
-				worstContrib = c
-				worstIdx = idx
-			}
-		}
-		switch worstIdx {
-		case 8:
-			if mix.ActiveCPUTonemap > 0 {
-				return "CPU tone-mapping at limit · Holding steady"
-			}
-			return "GPU tone-mapping at limit · Holding steady"
-		case 9:
-			return "GPU encoder at limit · Holding steady"
-		case 10:
-			return "CPU threads at limit · Holding steady"
-		case 11:
-			return "Server disk/network at limit · Holding steady"
-		default:
-			if atOptCap {
-				return fmt.Sprintf("At optimal worker count (%d) · Holding steady", optCap)
-			}
-			return "At optimal worker count · Holding steady"
-		}
+		return fmt.Sprintf("Optimal at %d workers · Holding steady", optCap)
 	}
 
 	if mix.TotalJobs >= 2 && ((active.GPU > 0 && active.CPU > 0) || (mix.ActiveVideo > 0 && (mix.ActiveCPUVideo > 0 || mix.ActiveCPUTonemap > 0))) {
@@ -1091,4 +1124,78 @@ func (s *Scheduler) NodeStatusReason(nodeID string, isRemote, paused bool, sched
 		return "Processing CPU audio · Room for more"
 	}
 	return "Processing remux/copy · Room for more"
+}
+
+func (s *Scheduler) setNodeHeadroom(nodeID string, hr NodeHeadroom) {
+	if s == nil || nodeID == "" {
+		return
+	}
+	s.telemetryMu.Lock()
+	if s.lastNodeHW == nil {
+		s.lastNodeHW = make(map[string]NodeHeadroom)
+	}
+	s.lastNodeHW[nodeID] = hr
+	s.telemetryMu.Unlock()
+}
+
+func (s *Scheduler) recordTelemetrySnapshots(now time.Time) {
+	if s == nil || s.store == nil || s.burnMeter == nil {
+		return
+	}
+	s.telemetryMu.Lock()
+	if !s.lastTelemetrySave.IsZero() && now.Sub(s.lastTelemetrySave) < 30*time.Second {
+		s.telemetryMu.Unlock()
+		return
+	}
+	s.lastTelemetrySave = now
+	hwCopy := make(map[string]NodeHeadroom, len(s.lastNodeHW))
+	for k, v := range s.lastNodeHW {
+		hwCopy[k] = v
+	}
+	s.telemetryMu.Unlock()
+
+	type nodeCounts struct {
+		gpu, cpu, io int
+		workS        float64
+	}
+	byNode := make(map[string]*nodeCounts)
+	s.burnMeter.mu.Lock()
+	for _, st := range s.burnMeter.active {
+		nid := st.NodeID
+		if nid == "" {
+			nid = "local"
+		}
+		nc := byNode[nid]
+		if nc == nil {
+			nc = &nodeCounts{}
+			byNode[nid] = nc
+		}
+		nc.workS += st.BurnEMA
+		if st.Features.IsIOOnly > 0 {
+			nc.io++
+		} else if st.Features.OnCPUOverflow || (st.Features.HasVideoTranscode == 0 && st.Features.AudioEncodeCount > 0) {
+			nc.cpu++
+		} else {
+			nc.gpu++
+		}
+	}
+	s.burnMeter.mu.Unlock()
+
+	delivPending := int(s.remoteDeliveryPending.Load())
+	for nid, nc := range byNode {
+		hr := hwCopy[nid]
+		_ = s.store.InsertSchedulerTelemetry(db.SchedulerTelemetryRow{
+			TS:              now,
+			NodeID:          nid,
+			ActiveGPU:       nc.gpu,
+			ActiveCPU:       nc.cpu,
+			ActiveIO:        nc.io,
+			AggWorkS:        nc.workS,
+			CPUPct:          hr.CPUPercent,
+			GPUPct:          hr.GPUPercent,
+			EncPct:          hr.EncoderPercent,
+			IOWaitPct:       hr.IOWaitPercent,
+			DeliveryPending: delivPending,
+		})
+	}
 }

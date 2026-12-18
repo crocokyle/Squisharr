@@ -267,6 +267,14 @@ func (s *Scheduler) ClaimRemoteJob(ctx context.Context, req *nodegrpc.ClaimJobRe
 			}
 		}
 	}
+	s.setNodeHeadroom(req.NodeID, NodeHeadroom{
+		CPUPercent:     req.CPUPercent,
+		GPUPercent:     req.GPUPercent,
+		EncoderPercent: req.EncoderPercent,
+		DecoderPercent: req.DecoderPercent,
+		IOWaitPercent:  req.IOWaitPercent,
+		HasNVENC:       req.HasNVENC,
+	})
 
 	slotAvailable := func(slot db.WorkerType) bool {
 		if slot == db.WorkerGPU && !req.HasNVENC {
