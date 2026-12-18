@@ -792,7 +792,7 @@ func TestBurnMeterAIMDExponentialBackoffAndSteadyStepDown(t *testing.T) {
 	bm.active["j1"].BurnEMA = 0.5
 	bm.active["j2"].BurnEMA = 0.5
 	bm.mu.Unlock()
-	for i := 12; i <= 40; i += 4 {
+	for i := 12; i <= 52; i += 4 {
 		bm.SampleAndEvaluateProbes(nil, tSteady.Add(time.Duration(i)*time.Second))
 	}
 	if got := bm.OptimalCap("node-x"); got != 1 {

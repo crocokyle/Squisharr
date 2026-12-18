@@ -17,9 +17,9 @@ import (
 const (
 	probeWarmupDuration  = 10 * time.Second
 	probeFastAbortAfter  = 18 * time.Second
-	probeSettleDuration  = 30 * time.Second
+	probeSettleDuration  = 45 * time.Second
 	refillSettleDuration = 45 * time.Second
-	probeMaxWait         = 45 * time.Second
+	probeMaxWait         = 60 * time.Second
 	probeFailCooldown    = 12 * time.Second
 	probeExploreInterval = 2 * time.Minute
 	nvencCapTTL          = 15 * time.Minute
