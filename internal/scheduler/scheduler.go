@@ -1246,6 +1246,20 @@ func (s *Scheduler) Start(ctx context.Context) {
 						activeIDs := make(map[string]struct{}, len(running))
 						for _, rj := range running {
 							activeIDs[rj.ID] = struct{}{}
+							if !s.burnMeter.HasActiveJob(rj.ID) {
+								nid := rj.NodeID
+								if nid == "" {
+									nid = "local"
+								}
+								var curPct float64
+								if s.Tracker != nil {
+									if info, ok := s.Tracker.Get(rj.ID); ok {
+										curPct = info.Percent
+									}
+								}
+								feat, workSec := s.loadJobFeaturesAndWork(nid, rj, rj.WorkerType == db.WorkerCPU)
+								s.burnMeter.AdoptRunningJob(rj.ID, nid, feat, workSec, nid != "local", curPct, nowTick)
+							}
 						}
 						s.burnMeter.PruneInactive(activeIDs, nowTick)
 					}

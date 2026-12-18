@@ -145,6 +145,47 @@ func (bm *BurnMeter) RegisterDispatch(jobID, nodeID string, f JobFeatures, workS
 	bm.concurrencyEnteredAt[nodeID] = now
 }
 
+// HasActiveJob reports whether jobID is currently tracked in BurnMeter's active set.
+func (bm *BurnMeter) HasActiveJob(jobID string) bool {
+	bm.mu.Lock()
+	defer bm.mu.Unlock()
+	_, ok := bm.active[jobID]
+	return ok
+}
+
+// AdoptRunningJob registers an already-running job (e.g. a remote job surviving a server restart)
+// into BurnMeter's active set without triggering an admission probe, initializing LastPercent to
+// its current progress so the next tick measures true incremental work/s.
+func (bm *BurnMeter) AdoptRunningJob(jobID, nodeID string, f JobFeatures, workSec float64, isRemote bool, curPercent float64, now time.Time) {
+	bm.mu.Lock()
+	defer bm.mu.Unlock()
+	if _, exists := bm.active[jobID]; exists {
+		return
+	}
+	if nodeID == "" {
+		nodeID = "local"
+	}
+	bm.active[jobID] = &activeBurnJob{
+		JobID:        jobID,
+		NodeID:       nodeID,
+		Features:     f,
+		WorkSec:      workSec,
+		IsRemote:     isRemote,
+		LastPercent:  curPercent,
+		LastSampleAt: now,
+	}
+	cnt := 0
+	for _, a := range bm.active {
+		if a.NodeID == nodeID {
+			cnt++
+		}
+	}
+	bm.lastActiveCount[nodeID] = cnt
+	if _, ok := bm.concurrencyEnteredAt[nodeID]; !ok {
+		bm.concurrencyEnteredAt[nodeID] = now
+	}
+}
+
 // UnregisterJob removes a finished/cancelled job, calibrates the solo work model, and
 // starts a symmetric -1 empirical exit probe when concurrency drops from N to N-1.
 func (bm *BurnMeter) UnregisterJob(jobID string, completed bool, actualDurSec float64) {

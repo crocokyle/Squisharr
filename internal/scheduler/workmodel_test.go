@@ -795,3 +795,22 @@ func TestBurnMeterBidirectionalExplorationAndOptimalCapScaleDown(t *testing.T) {
 		t.Fatal("expected SelectBestQueuedJob to stay scaled down at optimalCap=1")
 	}
 }
+
+func TestAdoptRunningJobTracksWorkRateWithoutFakeSpike(t *testing.T) {
+	wm := NewWorkModel()
+	bm := NewBurnMeter(wm)
+	tr := progress.NewTracker()
+	t0 := time.Unix(20000, 0)
+	feat := JobFeatures{HasVideoTranscode: 1, Megapixels: 2.07, DurationSec: 1000, WorkloadClass: ClassVideoGPU}
+
+	// Simulate an already-running remote job at 45% when the server restarts.
+	tr.Set("r-survive", progress.Info{Percent: 45.0, Stage: "Transcoding"})
+	bm.AdoptRunningJob("r-survive", "anuhea", feat, 1000, true, 45.0, t0)
+
+	// Next tick 10s later at 46% (+1% in 10s on 1000s work = 1.0 work/s, not a 45%->46% jump from 0%).
+	tr.Set("r-survive", progress.Info{Percent: 46.0, Stage: "Transcoding"})
+	burn := bm.SampleAndEvaluateProbes(tr, t0.Add(10*time.Second))
+	if burn < 0.9 || burn > 1.1 {
+		t.Fatalf("expected adopted job burn rate ~1.0 work/s, got %v", burn)
+	}
+}
