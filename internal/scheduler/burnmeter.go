@@ -1089,15 +1089,15 @@ func (s *Scheduler) SelectBestQueuedJob(
 // ClusterStatusReason returns a concise human-readable summary of global cluster scheduling state.
 func (s *Scheduler) ClusterStatusReason(paused bool) string {
 	if paused {
-		return "Queue paused"
+		return "Paused by user · No new jobs will start until resumed"
 	}
 	srvPending := s.remoteDeliveryPending.Load()
 	srvIOWait := s.GetServerIOWait()
 	if srvIOWait >= 70 || srvPending >= 4 {
-		return fmt.Sprintf("Server disk busy (%.0f%% I/O wait · %d uploads waiting)", srvIOWait, srvPending)
+		return fmt.Sprintf("Pausing new jobs now · Server disk busy (%.0f%% I/O · %d uploads) · Resumes when clear", srvIOWait, srvPending)
 	}
 	if srvIOWait >= 55 || srvPending >= 2 {
-		return fmt.Sprintf("Slowing new jobs while %d uploads finish", srvPending)
+		return fmt.Sprintf("Slowing new jobs now · %d uploads finishing · Resumes shortly", srvPending)
 	}
 
 	var clusterBurn float64
@@ -1113,58 +1113,59 @@ func (s *Scheduler) ClusterStatusReason(paused bool) string {
 
 	if !s.GetIntelligentQueuing() {
 		if activeCount > 0 {
-			return fmt.Sprintf("Manual mode · %d active jobs", activeCount)
+			return fmt.Sprintf("Manual mode · Running %d active jobs at fixed limits", activeCount)
 		}
-		return "Manual mode · Idle"
+		return "Manual mode · Idle until jobs are queued"
 	}
 	if probingUp > 0 {
-		return fmt.Sprintf("Testing +1 worker (%.2f work/s · %d active)", clusterBurn, activeCount)
+		return fmt.Sprintf("Testing +1 worker now · Measuring 30s speed (%.2f work/s · %d active)", clusterBurn, activeCount)
 	}
 	if probingExit > 0 {
-		return fmt.Sprintf("Checking speed at fewer workers (%.2f work/s · %d active)", clusterBurn, activeCount)
+		return fmt.Sprintf("Checking speed now · Measuring fewer workers (%.2f work/s · %d active)", clusterBurn, activeCount)
 	}
 	if activeCount > 0 {
-		return fmt.Sprintf("Running at %.2f work/s · %d active jobs", clusterBurn, activeCount)
+		return fmt.Sprintf("Running steadily now at %.2f work/s · %d active jobs", clusterBurn, activeCount)
 	}
-	return "Idle · Waiting for jobs"
+	return "Idle · Waiting for queued jobs"
 }
 
 // NodeStatusReason returns a finite, interpretable reason for nodeID's current concurrency and job mix.
 func (s *Scheduler) NodeStatusReason(nodeID string, isRemote, paused bool, schedState string, caps WorkerCounts, now time.Time) string {
 	if paused {
-		return "Paused"
+		return "Paused by user · Resumes when unpaused"
 	}
 	if schedState == "scheduled_off" {
-		return "Off schedule · Finishing current jobs"
+		return "Off schedule now · Finishing current jobs only"
 	}
 	active := s.countRunningJobsForNode(nodeID)
 	totalActive := active.GPU + active.CPU + active.IO
 	if !s.GetIntelligentQueuing() {
 		if totalActive > 0 {
-			return "Manual mode · Fixed worker limits"
+			return "Manual mode · Running fixed worker limits now"
 		}
-		return "Manual mode · Idle"
+		return "Manual mode · Idle until jobs are queued"
 	}
 
 	if s.burnMeter == nil || s.workModel == nil {
 		if totalActive > 0 {
-			return "Processing jobs"
+			return "Running jobs now"
 		}
-		return "Idle · Waiting for jobs"
+		return "Idle · Waiting for queued jobs"
 	}
 
 	s.burnMeter.mu.Lock()
 	mix, _ := s.burnMeter.nodeMixLocked(nodeID)
-	hasProbe := false
+	var activeProbe *admissionProbe
 	for _, p := range s.burnMeter.probes {
 		if p.NodeID == nodeID {
-			hasProbe = true
+			activeProbe = p
 			break
 		}
 	}
-	hasExitProbe := s.burnMeter.exitProbes[nodeID] != nil
+	exitProbe := s.burnMeter.exitProbes[nodeID]
 	optCap := s.burnMeter.optimalCap[nodeID]
 	atOptCap := optCap > 0 && mix.TotalJobs >= optCap
+	nextExplore := s.burnMeter.nextExploreAt[nodeID]
 	until, hasCooldown := s.burnMeter.cooldownUntil[nodeID]
 	inCooldown := hasCooldown && now.Before(until)
 	target, hasScaleBack := s.burnMeter.scaleBackTarget[nodeID]
@@ -1173,53 +1174,57 @@ func (s *Scheduler) NodeStatusReason(nodeID string, isRemote, paused bool, sched
 	atNVENCCap := hasNVENCCap && now.Before(s.burnMeter.nvencCapUntil[nodeID]) && active.GPU >= nvencCap
 	s.burnMeter.mu.Unlock()
 
-	if hasProbe {
-		return "Testing +1 worker to check speed"
+	if activeProbe != nil {
+		remSec := max(1, int(math.Ceil((probeSettleDuration - now.Sub(activeProbe.DispatchedAt)).Seconds())))
+		return fmt.Sprintf("Testing +1 worker now · Checking if speed improves (~%ds left)", remSec)
 	}
-	if hasExitProbe {
-		return "Checking speed at fewer workers"
+	if exitProbe != nil {
+		remSec := max(1, int(math.Ceil((probeSettleDuration - now.Sub(exitProbe.ExitedAt)).Seconds())))
+		return fmt.Sprintf("Checking speed at fewer workers now (~%ds left)", remSec)
 	}
 	if atNVENCCap {
-		return fmt.Sprintf("GPU session limit reached · Holding at %d GPU jobs", nvencCap)
+		return fmt.Sprintf("Holding at %d GPU jobs now · Driver session limit reached", nvencCap)
 	}
 	if inCooldown {
-		return "Extra worker didn't improve speed · Scaling down"
+		remSec := max(1, int(math.Ceil(until.Sub(now).Seconds())))
+		return fmt.Sprintf("Scaling down now · +1 worker didn't improve speed (~%ds cooldown)", remSec)
 	}
 	if scalingBack {
-		return "Scaling down as current jobs finish"
+		return fmt.Sprintf("Scaling down to %d workers as current jobs finish", target)
 	}
 	if mix.TotalJobs == 0 && totalActive == 0 {
 		if isRemote && (s.GetServerIOWait() >= 55 || s.remoteDeliveryPending.Load() >= 2) {
-			return "Waiting for server disk I/O to clear"
+			return "Holding new jobs now · Waiting for server disk I/O to clear"
 		}
 		if schedState == "throttled" {
-			return "Reduced limits on schedule"
+			return "Idle · Reduced limits on schedule"
 		}
-		return "Idle · Waiting for jobs"
+		return "Idle · Waiting for queued jobs"
 	}
 
 	if atOptCap {
-		if optCap == 1 {
-			return "Optimal at 1 worker"
+		if !nextExplore.IsZero() && nextExplore.After(now) {
+			remMin := max(1, int(math.Ceil(nextExplore.Sub(now).Minutes())))
+			return fmt.Sprintf("Holding at %d workers (best speed) · Re-checks +1 in ~%dm", optCap, remMin)
 		}
-		return fmt.Sprintf("Optimal at %d workers", optCap)
+		return fmt.Sprintf("Holding at %d workers (best speed) · Re-checking +1 soon", optCap)
 	}
 
 	maxTotal := caps.GPU + caps.CPU + caps.IO
 	if maxTotal > 0 && totalActive >= maxTotal {
-		return fmt.Sprintf("At max worker limit (%d)", maxTotal)
+		return fmt.Sprintf("Holding at max limit (%d workers) · Configured cap reached", maxTotal)
 	}
 	if caps.GPU > 0 && active.GPU >= caps.GPU && active.CPU == 0 && caps.CPU == 0 {
-		return fmt.Sprintf("At max GPU limit (%d)", caps.GPU)
+		return fmt.Sprintf("Holding at max GPU limit (%d) · Configured cap reached", caps.GPU)
 	}
 	if isRemote && (s.GetServerIOWait() >= 55 || s.remoteDeliveryPending.Load() >= 2) {
-		return "Waiting for server disk I/O"
+		return "Holding new jobs now · Waiting for server disk I/O to clear"
 	}
 	n := max(1, mix.TotalJobs)
 	if n == 1 {
-		return "Running 1 job"
+		return "Running 1 job now · Ready to add +1 when queued"
 	}
-	return fmt.Sprintf("Running %d jobs", n)
+	return fmt.Sprintf("Running %d jobs now · Ready to add +1 when queued", n)
 }
 
 func (s *Scheduler) setNodeHeadroom(nodeID string, hr NodeHeadroom) {

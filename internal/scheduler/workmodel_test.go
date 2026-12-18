@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -139,10 +140,10 @@ func TestClusterAndNodeStatusReasons(t *testing.T) {
 	sched := New(nil, nil, config.Config{}, compiler.NVENCProvider{}, "ffmpeg", "ffprobe")
 	now := time.Now()
 
-	if got := sched.ClusterStatusReason(true); got != "Queue paused" {
+	if got := sched.ClusterStatusReason(true); got != "Paused by user · No new jobs will start until resumed" {
 		t.Fatalf("expected paused cluster reason, got %q", got)
 	}
-	if got := sched.NodeStatusReason("local", false, false, "scheduled_off", WorkerCounts{GPU: 2}, now); got != "Off schedule · Finishing current jobs" {
+	if got := sched.NodeStatusReason("local", false, false, "scheduled_off", WorkerCounts{GPU: 2}, now); got != "Off schedule now · Finishing current jobs only" {
 		t.Fatalf("expected scheduled off reason, got %q", got)
 	}
 
@@ -153,14 +154,14 @@ func TestClusterAndNodeStatusReasons(t *testing.T) {
 	sched.burnMeter.optimalCap["local"] = 1
 	sched.burnMeter.mu.Unlock()
 
-	if got := sched.NodeStatusReason("local", false, false, "active", WorkerCounts{GPU: 4, CPU: 4, IO: 4}, time.Unix(0, 0)); got != "Optimal at 1 worker" {
+	if got := sched.NodeStatusReason("local", false, false, "active", WorkerCounts{GPU: 4, CPU: 4, IO: 4}, time.Unix(0, 0)); got != "Holding at 1 workers (best speed) · Re-checking +1 soon" {
 		t.Fatalf("expected optimal 1 worker reason, got %q", got)
 	}
 
-	// Pending 10s probe on remote node.
+	// Pending probe on remote node.
 	sched.burnMeter.RegisterDispatch("r-1", "remote-1", tm, 1800, true, now)
 	sched.burnMeter.RegisterDispatch("r-2", "remote-1", tm, 1800, true, now)
-	if got := sched.NodeStatusReason("remote-1", true, false, "active", WorkerCounts{GPU: 4, CPU: 4, IO: 4}, now); got != "Testing +1 worker to check speed" {
+	if got := sched.NodeStatusReason("remote-1", true, false, "active", WorkerCounts{GPU: 4, CPU: 4, IO: 4}, now); !strings.HasPrefix(got, "Testing +1 worker now") {
 		t.Fatalf("expected probing reason, got %q", got)
 	}
 }
@@ -337,7 +338,7 @@ func TestOpenCLTonemapModelAndStatusReasons(t *testing.T) {
 	sched.burnMeter.mu.Lock()
 	sched.burnMeter.optimalCap["gpu-node"] = 2
 	sched.burnMeter.mu.Unlock()
-	if got := sched.NodeStatusReason("gpu-node", true, false, "active", WorkerCounts{GPU: 4, CPU: 4, IO: 2}, now); got != "Optimal at 2 workers" {
+	if got := sched.NodeStatusReason("gpu-node", true, false, "active", WorkerCounts{GPU: 4, CPU: 4, IO: 2}, now); !strings.HasPrefix(got, "Holding at 2 workers (best speed)") {
 		t.Fatalf("expected optimal cap status reason, got %q", got)
 	}
 
@@ -349,7 +350,7 @@ func TestOpenCLTonemapModelAndStatusReasons(t *testing.T) {
 	schedCPU.burnMeter.mu.Lock()
 	schedCPU.burnMeter.optimalCap["cpu-node"] = 2
 	schedCPU.burnMeter.mu.Unlock()
-	if got := schedCPU.NodeStatusReason("cpu-node", true, false, "active", WorkerCounts{GPU: 4, CPU: 4, IO: 2}, now); got != "Optimal at 2 workers" {
+	if got := schedCPU.NodeStatusReason("cpu-node", true, false, "active", WorkerCounts{GPU: 4, CPU: 4, IO: 2}, now); !strings.HasPrefix(got, "Holding at 2 workers (best speed)") {
 		t.Fatalf("expected optimal cap status reason, got %q", got)
 	}
 
@@ -357,7 +358,7 @@ func TestOpenCLTonemapModelAndStatusReasons(t *testing.T) {
 	sched2 := New(nil, nil, config.Config{}, compiler.NVENCProvider{}, "nonexistent-ffmpeg", "ffprobe")
 	sched2.SetNodeOpenCLTonemap("gpu-node", true)
 	sched2.burnMeter.RegisterDispatch("j-local-tm", "gpu-node", gpuTM, 400, false, now)
-	if got := sched2.NodeStatusReason("gpu-node", false, false, "active", WorkerCounts{GPU: 4, CPU: 4, IO: 2}, now); got != "Running 1 job" {
+	if got := sched2.NodeStatusReason("gpu-node", false, false, "active", WorkerCounts{GPU: 4, CPU: 4, IO: 2}, now); got != "Running 1 job now · Ready to add +1 when queued" {
 		t.Fatalf("expected running 1 job status reason, got %q", got)
 	}
 }
@@ -461,13 +462,13 @@ func TestNodeStatusReasonScaleBack(t *testing.T) {
 
 	caps := WorkerCounts{GPU: 4, CPU: 2, IO: 1}
 	msgCooldown := sched.NodeStatusReason("anuhea", true, false, "active", caps, now.Add(probeSettleDuration+3*time.Second))
-	if msgCooldown != "Extra worker didn't improve speed · Scaling down" {
+	if !strings.HasPrefix(msgCooldown, "Scaling down now · +1 worker didn't improve speed") {
 		t.Fatalf("expected cooldown scale-back message, got %q", msgCooldown)
 	}
 
 	// After cooldown expires, while 2 jobs are still running (> target 1), should still report scaling back.
 	msgAfterCooldown := sched.NodeStatusReason("anuhea", true, false, "active", caps, now.Add(probeSettleDuration+probeFailCooldown+5*time.Second))
-	if msgAfterCooldown != "Scaling down as current jobs finish" {
+	if msgAfterCooldown != "Scaling down to 1 workers as current jobs finish" {
 		t.Fatalf("expected post-cooldown scale-back message, got %q", msgAfterCooldown)
 	}
 
@@ -523,7 +524,7 @@ func TestCancelAndPruneInactiveClearsGhostBurnMeterJobs(t *testing.T) {
 
 	// CancelJob on a remote job (not in activeCancels) must immediately unregister it from BurnMeter.
 	sched.CancelJob("remote-2")
-	if got := sched.ClusterStatusReason(false); got == "Running at 0.00 work/s · 2 active jobs" {
+	if got := sched.ClusterStatusReason(false); got == "Running steadily now at 0.00 work/s · 2 active jobs" {
 		t.Fatalf("expected remote-2 to be unregistered on CancelJob, got %q", got)
 	}
 	if !sched.burnMeter.CanAdmitAdditional("anuhea", now.Add(time.Second)) {
@@ -532,7 +533,7 @@ func TestCancelAndPruneInactiveClearsGhostBurnMeterJobs(t *testing.T) {
 
 	// PruneInactive must clear any remaining ghost job not in DB running set after 5s grace.
 	sched.burnMeter.PruneInactive(map[string]struct{}{}, now.Add(6*time.Second))
-	if got := sched.ClusterStatusReason(false); got != "Idle · Waiting for jobs" {
+	if got := sched.ClusterStatusReason(false); got != "Idle · Waiting for queued jobs" {
 		t.Fatalf("expected quiet cluster status after PruneInactive, got %q", got)
 	}
 }
