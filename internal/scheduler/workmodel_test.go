@@ -149,12 +149,12 @@ func TestClusterAndNodeStatusReasons(t *testing.T) {
 
 	// Single heavy 4K tonemap running at optimalCap=1.
 	tm := JobFeatures{HasVideoTranscode: 1, HasTonemap: 1, Megapixels: 8.29, DurationSec: 1800, WorkloadClass: ClassTonemap}
-	sched.burnMeter.RegisterDispatch("j-tm", "local", tm, 1800, false, now.Add(-30*time.Second))
+	sched.burnMeter.RegisterDispatch("j-tm", "local", tm, 1800, false, now.Add(-45*time.Second))
 	sched.burnMeter.mu.Lock()
 	sched.burnMeter.optimalCap["local"] = 1
 	sched.burnMeter.mu.Unlock()
 
-	if got := sched.NodeStatusReason("local", false, false, "active", WorkerCounts{GPU: 4, CPU: 4, IO: 4}, time.Unix(0, 0)); got != "Holding at 1 workers (best speed) · Re-checking +1 soon" {
+	if got := sched.NodeStatusReason("local", false, false, "active", WorkerCounts{GPU: 4, CPU: 4, IO: 4}, now); got != "Holding at 1 workers (best speed) · Re-checking +1 soon" {
 		t.Fatalf("expected optimal 1 worker reason, got %q", got)
 	}
 
@@ -227,20 +227,20 @@ func TestOverflowPrefersLightestJobsOverHeavy4K(t *testing.T) {
 	lib, _ := store.CreateLibrary("Movies", []string{"/media"}, prof.ID, false, false)
 
 	heavyMF := &db.MediaFile{
-		LibraryID: lib.ID,
-		Path:      "/media/80gb_4k.mkv",
-		SizeBytes: 80 * 1024 * 1024 * 1024,
-		MtimeNS:   1,
+		LibraryID:   lib.ID,
+		Path:        "/media/80gb_4k.mkv",
+		SizeBytes:   80 * 1024 * 1024 * 1024,
+		MtimeNS:     1,
 		FFprobeJSON: `{"format":{"duration":"7200"},"streams":[{"index":0,"codec_type":"video","codec_name":"hevc","width":3840,"height":2160,"color_transfer":"smpte2084"}]}`,
-		Status:    db.FileStatusQueued,
+		Status:      db.FileStatusQueued,
 	}
 	lightMF := &db.MediaFile{
-		LibraryID: lib.ID,
-		Path:      "/media/500mb_720p.mkv",
-		SizeBytes: 500 * 1024 * 1024,
-		MtimeNS:   2,
+		LibraryID:   lib.ID,
+		Path:        "/media/500mb_720p.mkv",
+		SizeBytes:   500 * 1024 * 1024,
+		MtimeNS:     2,
 		FFprobeJSON: `{"format":{"duration":"1200"},"streams":[{"index":0,"codec_type":"video","codec_name":"h264","width":1280,"height":720}]}`,
-		Status:    db.FileStatusQueued,
+		Status:      db.FileStatusQueued,
 	}
 	_ = store.UpsertMediaFile(heavyMF)
 	_ = store.UpsertMediaFile(lightMF)
@@ -764,11 +764,25 @@ func TestBurnMeterAIMDExponentialBackoffAndSteadyStepDown(t *testing.T) {
 		t.Fatalf("expected optimalCap=2 after N=3 fast-abort, got %d", got)
 	}
 
-	// j3 finishes -> N returns to 2. Exponential backoff (15m) blocks re-probing at 3m!
+	// j3 finishes -> N returns to 2. Holds at optimalCap=2 while same jobs are running (even at 4m),
+	// then unlocks +1 re-check after a job completes, refills, and settles for 45s.
 	bm.UnregisterJob("j3", false, 30)
-	if _, _, _, _, ok := sched.SelectBestQueuedJob("node-x", queued, true, slotOK, false, false, true, true, t3.Add(3*time.Minute)); ok {
-		t.Fatal("expected exponential backoff to keep node-x at optimalCap=2 at 3m")
+	if _, _, _, _, ok := sched.SelectBestQueuedJob("node-x", queued, true, slotOK, false, false, true, true, t3.Add(4*time.Minute)); ok {
+		t.Fatal("expected node-x to stay at optimalCap=2 until a job completes")
 	}
+	bm.mu.Lock()
+	bm.active["j2"].LastSampleAt = t3.Add(4 * time.Minute)
+	bm.mu.Unlock()
+	bm.UnregisterJob("j2", true, 180)
+	bm.RegisterDispatch("j2b", "node-x", feat, 300, true, t3.Add(4*time.Minute+time.Second))
+	if _, _, _, _, ok := sched.SelectBestQueuedJob("node-x", queued, true, slotOK, false, false, true, true, t3.Add(4*time.Minute+35*time.Second)); ok {
+		t.Fatal("expected node-x to hold at optimalCap=2 while replacement job settles")
+	}
+	if _, slot, _, _, ok := sched.SelectBestQueuedJob("node-x", queued, true, slotOK, false, false, true, true, t3.Add(4*time.Minute+50*time.Second)); !ok || slot != db.WorkerGPU {
+		t.Fatal("expected +1 re-check to unlock after a job finished and settled")
+	}
+	bm.UnregisterJob("j2b", false, 0)
+	bm.RegisterDispatch("j2", "node-x", feat, 300, true, t3.Add(3*time.Minute+3*time.Second))
 
 	// Simulate steady-state throughput at N=2 dropping from 2.0 to 1.0 (>22% drop) -> AIMD steps optimalCap down to 1!
 	tSteady := t3.Add(4 * time.Minute)

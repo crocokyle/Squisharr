@@ -18,6 +18,7 @@ const (
 	probeWarmupDuration  = 10 * time.Second
 	probeFastAbortAfter  = 18 * time.Second
 	probeSettleDuration  = 30 * time.Second
+	refillSettleDuration = 45 * time.Second
 	probeMaxWait         = 45 * time.Second
 	probeFailCooldown    = 12 * time.Second
 	probeExploreInterval = 2 * time.Minute
@@ -41,16 +42,14 @@ func requiredGainRatio(targetActive int) float64 {
 }
 
 func exploreBackoffDuration(failStreak int) time.Duration {
-	switch {
-	case failStreak <= 0:
+	if failStreak <= 0 {
 		return probeExploreInterval // 2m
-	case failStreak == 1:
-		return 6 * time.Minute
-	case failStreak == 2:
-		return 15 * time.Minute
-	default:
-		return 30 * time.Minute
 	}
+	d := probeExploreInterval + time.Duration(failStreak)*time.Minute
+	if d > 5*time.Minute {
+		return 5 * time.Minute
+	}
+	return d
 }
 
 type burnSample struct {
@@ -92,28 +91,29 @@ type exitProbe struct {
 // AIMD (Additive Increase, Multiplicative/Step Decrease) with exponential backoff to find
 // each node's optimal concurrency cap.
 type BurnMeter struct {
-	mu                   sync.Mutex
-	model                *WorkModel
-	active               map[string]*activeBurnJob
-	probes               map[string]*admissionProbe
-	exitProbes           map[string]*exitProbe
-	cooldownUntil        map[string]time.Time
-	lastExplore          map[string]time.Time
-	nextExploreAt        map[string]time.Time
-	lastExitProbeAt      map[string]time.Time
-	failStreak           map[string]int
-	scaleBackTarget      map[string]int
-	optimalCap           map[string]int
-	bestSteadyBurn       map[string]float64
-	steadyBurnByCap      map[string]map[int]float64
-	lastDominantClass    map[string]WorkloadClass
-	nodeSamples          map[string][]burnSample
-	lastActiveCount      map[string]int
-	concurrencyEnteredAt map[string]time.Time
-	nvencSessionCap      map[string]int
-	nvencCapUntil        map[string]time.Time
-	onScaleDownRequeue   func(jobID string)
-	dirty                bool
+	mu                     sync.Mutex
+	model                  *WorkModel
+	active                 map[string]*activeBurnJob
+	probes                 map[string]*admissionProbe
+	exitProbes             map[string]*exitProbe
+	cooldownUntil          map[string]time.Time
+	lastExplore            map[string]time.Time
+	nextExploreAt          map[string]time.Time
+	exploreAfterNextFinish map[string]bool
+	lastExitProbeAt        map[string]time.Time
+	failStreak             map[string]int
+	scaleBackTarget        map[string]int
+	optimalCap             map[string]int
+	bestSteadyBurn         map[string]float64
+	steadyBurnByCap        map[string]map[int]float64
+	lastDominantClass      map[string]WorkloadClass
+	nodeSamples            map[string][]burnSample
+	lastActiveCount        map[string]int
+	concurrencyEnteredAt   map[string]time.Time
+	nvencSessionCap        map[string]int
+	nvencCapUntil          map[string]time.Time
+	onScaleDownRequeue     func(jobID string)
+	dirty                  bool
 }
 
 func NewBurnMeter(model *WorkModel) *BurnMeter {
@@ -121,25 +121,26 @@ func NewBurnMeter(model *WorkModel) *BurnMeter {
 		model = NewWorkModel()
 	}
 	return &BurnMeter{
-		model:                model,
-		active:               make(map[string]*activeBurnJob),
-		probes:               make(map[string]*admissionProbe),
-		exitProbes:           make(map[string]*exitProbe),
-		cooldownUntil:        make(map[string]time.Time),
-		lastExplore:          make(map[string]time.Time),
-		nextExploreAt:        make(map[string]time.Time),
-		lastExitProbeAt:      make(map[string]time.Time),
-		failStreak:           make(map[string]int),
-		scaleBackTarget:      make(map[string]int),
-		optimalCap:           make(map[string]int),
-		bestSteadyBurn:       make(map[string]float64),
-		steadyBurnByCap:      make(map[string]map[int]float64),
-		lastDominantClass:    make(map[string]WorkloadClass),
-		nodeSamples:          make(map[string][]burnSample),
-		lastActiveCount:      make(map[string]int),
-		concurrencyEnteredAt: make(map[string]time.Time),
-		nvencSessionCap:      make(map[string]int),
-		nvencCapUntil:        make(map[string]time.Time),
+		model:                  model,
+		active:                 make(map[string]*activeBurnJob),
+		probes:                 make(map[string]*admissionProbe),
+		exitProbes:             make(map[string]*exitProbe),
+		cooldownUntil:          make(map[string]time.Time),
+		lastExplore:            make(map[string]time.Time),
+		nextExploreAt:          make(map[string]time.Time),
+		exploreAfterNextFinish: make(map[string]bool),
+		lastExitProbeAt:        make(map[string]time.Time),
+		failStreak:             make(map[string]int),
+		scaleBackTarget:        make(map[string]int),
+		optimalCap:             make(map[string]int),
+		bestSteadyBurn:         make(map[string]float64),
+		steadyBurnByCap:        make(map[string]map[int]float64),
+		lastDominantClass:      make(map[string]WorkloadClass),
+		nodeSamples:            make(map[string][]burnSample),
+		lastActiveCount:        make(map[string]int),
+		concurrencyEnteredAt:   make(map[string]time.Time),
+		nvencSessionCap:        make(map[string]int),
+		nvencCapUntil:          make(map[string]time.Time),
 	}
 }
 
@@ -164,14 +165,16 @@ func (bm *BurnMeter) RegisterDispatch(jobID, nodeID string, f JobFeatures, workS
 		if baselineBurn > 0 {
 			bm.steadyBurnByCap[nodeID][mix.TotalJobs] = baselineBurn
 		}
-		fv := BuildFeatureVector(f, mix, isRemote, clusterIO)
-		bm.probes[jobID] = &admissionProbe{
-			JobID:          jobID,
-			NodeID:         nodeID,
-			FeatureVec:     fv,
-			BaselineBurn:   baselineBurn,
-			ExpectedActive: mix.TotalJobs + 1,
-			DispatchedAt:   now,
+		if opt := bm.optimalCap[nodeID]; opt == 0 || mix.TotalJobs+1 > opt {
+			fv := BuildFeatureVector(f, mix, isRemote, clusterIO)
+			bm.probes[jobID] = &admissionProbe{
+				JobID:          jobID,
+				NodeID:         nodeID,
+				FeatureVec:     fv,
+				BaselineBurn:   baselineBurn,
+				ExpectedActive: mix.TotalJobs + 1,
+				DispatchedAt:   now,
+			}
 		}
 	}
 
@@ -185,6 +188,7 @@ func (bm *BurnMeter) RegisterDispatch(jobID, nodeID string, f JobFeatures, workS
 	}
 	bm.lastActiveCount[nodeID] = mix.TotalJobs + 1
 	bm.concurrencyEnteredAt[nodeID] = now
+	delete(bm.exitProbes, nodeID)
 	if dom := bm.dominantClassLocked(nodeID); dom != "" && bm.lastDominantClass[nodeID] != "" && bm.lastDominantClass[nodeID] != dom {
 		// Workload class shifted: reset exponential backoff so AIMD re-tunes for the new workload.
 		bm.failStreak[nodeID] = 0
@@ -274,6 +278,21 @@ func (bm *BurnMeter) UnregisterJob(jobID string, completed bool, actualDurSec fl
 			}
 			if rem <= target {
 				delete(bm.scaleBackTarget, st.NodeID)
+			}
+		}
+		if completed {
+			if bm.exploreAfterNextFinish[st.NodeID] {
+				delete(bm.exploreAfterNextFinish, st.NodeID)
+				minNext := bm.lastExplore[st.NodeID].Add(exploreBackoffDuration(bm.failStreak[st.NodeID]))
+				nowTS := st.LastSampleAt
+				if nowTS.IsZero() {
+					nowTS = time.Now()
+				}
+				if minNext.After(nowTS) {
+					bm.nextExploreAt[st.NodeID] = minNext
+				} else {
+					bm.nextExploreAt[st.NodeID] = nowTS
+				}
 			}
 		}
 		if completed && st.BurnEMA > 0 && bm.exitProbes[st.NodeID] == nil {
@@ -459,6 +478,12 @@ func (bm *BurnMeter) ShouldExplore(nodeID string, now time.Time) bool {
 	if target, has := bm.scaleBackTarget[nodeID]; has && activeOnNode >= target {
 		return false
 	}
+	if bm.exploreAfterNextFinish[nodeID] {
+		return false
+	}
+	if entered, ok := bm.concurrencyEnteredAt[nodeID]; ok && now.Sub(entered) < refillSettleDuration {
+		return false
+	}
 	if nextAt, ok := bm.nextExploreAt[nodeID]; ok && !nextAt.IsZero() {
 		return !now.Before(nextAt)
 	}
@@ -594,11 +619,9 @@ func (bm *BurnMeter) SampleAndEvaluateProbes(tracker *progress.Tracker, now time
 			bm.cooldownUntil[p.NodeID] = now.Add(probeFailCooldown)
 			bm.lastExplore[p.NodeID] = now
 			streak := bm.failStreak[p.NodeID] + 1
-			if fastAbort && streak < 2 {
-				streak = 2 // Jump straight to 15m backoff on severe thrashing
-			}
 			bm.failStreak[p.NodeID] = streak
 			bm.nextExploreAt[p.NodeID] = now.Add(exploreBackoffDuration(streak))
+			bm.exploreAfterNextFinish[p.NodeID] = true
 			target := activeOnNode - 1
 			if target < 1 {
 				target = 1
@@ -649,6 +672,7 @@ func (bm *BurnMeter) SampleAndEvaluateProbes(tracker *progress.Tracker, now time
 			streak := bm.failStreak[ep.NodeID] + 1
 			bm.failStreak[ep.NodeID] = streak
 			bm.nextExploreAt[ep.NodeID] = now.Add(exploreBackoffDuration(streak))
+			bm.exploreAfterNextFinish[ep.NodeID] = true
 			bm.bestSteadyBurn[ep.NodeID] = afterBurn
 		} else {
 			delete(bm.cooldownUntil, ep.NodeID)
@@ -709,9 +733,11 @@ func (bm *BurnMeter) SampleAndEvaluateProbes(tracker *progress.Tracker, now time
 			bm.scaleBackTarget[nodeID] = newCap
 			bm.bestSteadyBurn[nodeID] = 0
 			bm.cooldownUntil[nodeID] = now.Add(probeFailCooldown)
+			bm.lastExplore[nodeID] = now
 			streak := bm.failStreak[nodeID] + 1
 			bm.failStreak[nodeID] = streak
 			bm.nextExploreAt[nodeID] = now.Add(exploreBackoffDuration(streak))
+			bm.exploreAfterNextFinish[nodeID] = true
 			if earlyID := bm.newestEarlyJobLocked(nodeID); earlyID != "" {
 				toRequeue = append(toRequeue, earlyID)
 			}
@@ -1166,6 +1192,8 @@ func (s *Scheduler) NodeStatusReason(nodeID string, isRemote, paused bool, sched
 	optCap := s.burnMeter.optimalCap[nodeID]
 	atOptCap := optCap > 0 && mix.TotalJobs >= optCap
 	nextExplore := s.burnMeter.nextExploreAt[nodeID]
+	waitForFinish := s.burnMeter.exploreAfterNextFinish[nodeID]
+	enteredAt := s.burnMeter.concurrencyEnteredAt[nodeID]
 	until, hasCooldown := s.burnMeter.cooldownUntil[nodeID]
 	inCooldown := hasCooldown && now.Before(until)
 	target, hasScaleBack := s.burnMeter.scaleBackTarget[nodeID]
@@ -1203,9 +1231,22 @@ func (s *Scheduler) NodeStatusReason(nodeID string, isRemote, paused bool, sched
 	}
 
 	if atOptCap {
-		if !nextExplore.IsZero() && nextExplore.After(now) {
-			remMin := max(1, int(math.Ceil(nextExplore.Sub(now).Minutes())))
-			return fmt.Sprintf("Holding at %d workers (best speed) · Re-checks +1 in ~%dm", optCap, remMin)
+		if waitForFinish {
+			return fmt.Sprintf("Holding at %d workers (best speed) · Re-checks +1 after a job finishes", optCap)
+		}
+		readyAt := nextExplore
+		if !enteredAt.IsZero() {
+			settleAt := enteredAt.Add(refillSettleDuration)
+			if settleAt.After(readyAt) {
+				readyAt = settleAt
+			}
+		}
+		if !readyAt.IsZero() && readyAt.After(now) {
+			rem := readyAt.Sub(now)
+			if rem < time.Minute {
+				return fmt.Sprintf("Holding at %d workers (best speed) · Re-checks +1 in ~%ds", optCap, max(1, int(math.Ceil(rem.Seconds()))))
+			}
+			return fmt.Sprintf("Holding at %d workers (best speed) · Re-checks +1 in ~%dm", optCap, max(1, int(math.Ceil(rem.Minutes()))))
 		}
 		return fmt.Sprintf("Holding at %d workers (best speed) · Re-checking +1 soon", optCap)
 	}
