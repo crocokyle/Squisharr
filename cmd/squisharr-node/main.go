@@ -950,7 +950,9 @@ func runRemoteJob(jobCtx, rootCtx context.Context, jobCancel context.CancelFunc,
 
 	if jobCtx.Err() != nil && rootCtx.Err() == nil {
 		log.Printf("Job %s cancelled by user", job.JobID)
-		reportCompletion(rootCtx, conn, nodeID, job.JobID, -1, "cancelled by user", logBuf.String(), time.Since(start), nil)
+		cCtx, cCancel := context.WithTimeout(rootCtx, 15*time.Second)
+		reportCompletion(cCtx, conn, nodeID, job.JobID, -1, "cancelled by user", logBuf.String(), time.Since(start), nil)
+		cCancel()
 		return
 	}
 	if err != nil {

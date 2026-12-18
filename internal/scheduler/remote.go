@@ -546,7 +546,15 @@ func (s *Scheduler) CompleteRemoteJob(ctx context.Context, req *nodegrpc.Complet
 	remoteOut := filepath.Join(s.GetCacheDir(), fmt.Sprintf("%s.remote.out", req.JobID))
 	if !found {
 		_ = os.Remove(remoteOut)
-		return &nodegrpc.CompleteJobResponse{OK: false}, fmt.Errorf("running job %q not found", req.JobID)
+		if s.Tracker != nil {
+			s.Tracker.Delete(req.JobID)
+		}
+		s.liveLogMu.Lock()
+		delete(s.liveLogs, req.JobID)
+		s.liveLogMu.Unlock()
+		// Job was already cancelled or finalized on the server; acknowledge idempotently
+		// so the remote node does not retry CompleteJob for 30 minutes and block self-updates.
+		return &nodegrpc.CompleteJobResponse{OK: true}, nil
 	}
 
 	lib, mf, spec, _, diff, err := s.resolveJobContext(&job)
