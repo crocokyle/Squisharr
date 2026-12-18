@@ -301,7 +301,8 @@ export const api = {
       method: 'PUT',
       body: JSON.stringify(workers),
     }),
-  nodesUtilization: () => req<NodeUtilizationResponse>('/api/nodes/utilization'),
+  nodesUtilization: (window: '1m' | '15m' | '1h' | '1d' = '1m') =>
+    req<NodeUtilizationResponse>(`/api/nodes/utilization?window=${encodeURIComponent(window)}`),
   setNodeAutoUpdate: (id: string, auto_update: boolean) =>
     req<{ node_id: string; auto_update: boolean }>(`/api/nodes/${encodeURIComponent(id)}/auto-update`, {
       method: 'PUT',

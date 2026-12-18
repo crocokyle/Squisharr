@@ -47,9 +47,10 @@ type Server struct {
 	testCancel     context.CancelFunc
 	testJobCancels map[string]context.CancelFunc
 
-	utilMu      sync.RWMutex
-	utilHistory []map[string]any
-	cpuSampler  metrics.CPUSampler
+	utilMu     sync.RWMutex
+	utilRaw    []utilSample
+	utilMinute []utilMinuteAgg
+	cpuSampler metrics.CPUSampler
 
 	sampleLibMu   sync.RWMutex
 	sampleLibProg testmode.SampleLibraryProgress

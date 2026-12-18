@@ -5,6 +5,7 @@ import (
 	"math"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/crocokyle/Squisharr/internal/db"
@@ -302,41 +303,91 @@ func (s *Server) handleDashboardStatsForMode(isTest bool) http.HandlerFunc {
 	}
 }
 
+type utilSample struct {
+	ts   time.Time
+	vals map[string]float64
+}
+
+type utilMinuteAgg struct {
+	minute time.Time
+	sums   map[string]float64
+	counts map[string]int
+}
+
+func formatUtilPoint(label string, sums map[string]float64, counts map[string]int) map[string]any {
+	pt := map[string]any{"bucket": label}
+	for k, sum := range sums {
+		c := counts[k]
+		if c <= 0 {
+			continue
+		}
+		avg := sum / float64(c)
+		if strings.HasSuffix(k, "_work_units") {
+			pt[k] = math.Round(avg*100) / 100
+		} else {
+			pt[k] = math.Round(avg*10) / 10
+		}
+	}
+	return pt
+}
+
 func (s *Server) sampleUtilizationLoop() {
-	round1 := func(v float64) float64 { return math.Round(v*10) / 10 }
-	round2 := func(v float64) float64 { return math.Round(v*100) / 100 }
 	record := func() {
+		now := time.Now()
 		cpuPct, ioWaitPct := s.cpuSampler.SampleBreakdown()
 		gpu := metrics.SampleGPU()
 		var nodeWork map[string]float64
 		if s.sched != nil {
 			nodeWork = s.sched.ActiveBurnRateByNode()
 		}
-		point := map[string]any{
-			"bucket":           time.Now().Format("15:04:05"),
-			"local_cpu":        round1(cpuPct),
-			"local_enc":        round1(gpu.Encoder),
-			"local_gpu":        round1(gpu.GPU),
-			"local_dec":        round1(gpu.Decoder),
-			"local_iowait":     round1(ioWaitPct),
-			"local_work_units": round2(nodeWork["local"]),
+		vals := map[string]float64{
+			"local_cpu":        cpuPct,
+			"local_enc":        gpu.Encoder,
+			"local_gpu":        gpu.GPU,
+			"local_dec":        gpu.Decoder,
+			"local_iowait":     ioWaitPct,
+			"local_work_units": nodeWork["local"],
 		}
 		if s.hub != nil {
 			for _, n := range s.hub.ListNodes() {
 				if n.Online {
-					point[n.NodeID+"_cpu"] = round1(n.CPUPercent)
-					point[n.NodeID+"_enc"] = round1(n.EncoderPercent)
-					point[n.NodeID+"_gpu"] = round1(n.GPUPercent)
-					point[n.NodeID+"_dec"] = round1(n.DecoderPercent)
-					point[n.NodeID+"_iowait"] = round1(n.IOWaitPercent)
-					point[n.NodeID+"_work_units"] = round2(nodeWork[n.NodeID])
+					vals[n.NodeID+"_cpu"] = n.CPUPercent
+					vals[n.NodeID+"_enc"] = n.EncoderPercent
+					vals[n.NodeID+"_gpu"] = n.GPUPercent
+					vals[n.NodeID+"_dec"] = n.DecoderPercent
+					vals[n.NodeID+"_iowait"] = n.IOWaitPercent
+					vals[n.NodeID+"_work_units"] = nodeWork[n.NodeID]
 				}
 			}
 		}
+
+		minuteKey := now.Truncate(time.Minute)
 		s.utilMu.Lock()
-		s.utilHistory = append(s.utilHistory, point)
-		if len(s.utilHistory) > 60 {
-			s.utilHistory = s.utilHistory[len(s.utilHistory)-60:]
+		s.utilRaw = append(s.utilRaw, utilSample{ts: now, vals: vals})
+		if len(s.utilRaw) > 180 {
+			s.utilRaw = s.utilRaw[len(s.utilRaw)-180:]
+		}
+		if n := len(s.utilMinute); n > 0 && s.utilMinute[n-1].minute.Equal(minuteKey) {
+			agg := &s.utilMinute[n-1]
+			for k, v := range vals {
+				agg.sums[k] += v
+				agg.counts[k]++
+			}
+		} else {
+			sums := make(map[string]float64, len(vals))
+			counts := make(map[string]int, len(vals))
+			for k, v := range vals {
+				sums[k] = v
+				counts[k] = 1
+			}
+			s.utilMinute = append(s.utilMinute, utilMinuteAgg{
+				minute: minuteKey,
+				sums:   sums,
+				counts: counts,
+			})
+			if len(s.utilMinute) > 1440 {
+				s.utilMinute = s.utilMinute[len(s.utilMinute)-1440:]
+			}
 		}
 		s.utilMu.Unlock()
 	}
@@ -364,11 +415,95 @@ func (s *Server) handleNodesUtilization(w http.ResponseWriter, r *http.Request) 
 			nodes = append(nodes, nodeMeta{NodeID: n.NodeID, Label: label})
 		}
 	}
+
+	window := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("window")))
+	now := time.Now()
+	var series []map[string]any
+
 	s.utilMu.RLock()
-	series := make([]map[string]any, len(s.utilHistory))
-	copy(series, s.utilHistory)
+	switch window {
+	case "15m":
+		cutoff := now.Add(-15 * time.Minute)
+		var curBucket time.Time
+		var sums map[string]float64
+		var counts map[string]int
+		for _, sample := range s.utilRaw {
+			if sample.ts.Before(cutoff) {
+				continue
+			}
+			b := sample.ts.Truncate(15 * time.Second)
+			if !b.Equal(curBucket) {
+				if sums != nil {
+					series = append(series, formatUtilPoint(curBucket.Format("15:04:05"), sums, counts))
+				}
+				curBucket = b
+				sums = make(map[string]float64, len(sample.vals))
+				counts = make(map[string]int, len(sample.vals))
+			}
+			for k, v := range sample.vals {
+				sums[k] += v
+				counts[k]++
+			}
+		}
+		if sums != nil {
+			series = append(series, formatUtilPoint(curBucket.Format("15:04:05"), sums, counts))
+		}
+	case "1h":
+		cutoff := now.Add(-1 * time.Hour).Truncate(time.Minute)
+		for _, m := range s.utilMinute {
+			if m.minute.Before(cutoff) {
+				continue
+			}
+			series = append(series, formatUtilPoint(m.minute.Format("15:04"), m.sums, m.counts))
+		}
+	case "1d":
+		cutoff := now.Add(-24 * time.Hour).Truncate(time.Minute)
+		var curBucket time.Time
+		var sums map[string]float64
+		var counts map[string]int
+		for _, m := range s.utilMinute {
+			if m.minute.Before(cutoff) {
+				continue
+			}
+			b := m.minute.Truncate(20 * time.Minute)
+			if !b.Equal(curBucket) {
+				if sums != nil {
+					series = append(series, formatUtilPoint(curBucket.Format("15:04"), sums, counts))
+				}
+				curBucket = b
+				sums = make(map[string]float64, len(m.sums))
+				counts = make(map[string]int, len(m.counts))
+			}
+			for k, sum := range m.sums {
+				sums[k] += sum
+				counts[k] += m.counts[k]
+			}
+		}
+		if sums != nil {
+			series = append(series, formatUtilPoint(curBucket.Format("15:04"), sums, counts))
+		}
+	default: // "1m"
+		cutoff := now.Add(-1 * time.Minute)
+		for _, sample := range s.utilRaw {
+			if sample.ts.Before(cutoff) {
+				continue
+			}
+			pt := map[string]any{"bucket": sample.ts.Format("15:04:05")}
+			for k, v := range sample.vals {
+				if strings.HasSuffix(k, "_work_units") {
+					pt[k] = math.Round(v*100) / 100
+				} else {
+					pt[k] = math.Round(v*10) / 10
+				}
+			}
+			series = append(series, pt)
+		}
+	}
 	s.utilMu.RUnlock()
 
+	if series == nil {
+		series = []map[string]any{}
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"nodes":  nodes,
 		"series": series,

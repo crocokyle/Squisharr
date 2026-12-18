@@ -47,6 +47,15 @@ export function Dashboard({
   jobTabsNode,
 }: DashboardProps) {
   const [granularity, setGranularity] = useState<'hourly' | 'daily' | 'weekly'>('hourly');
+  const [utilWindow, setUtilWindow] = useState<'1m' | '15m' | '1h' | '1d'>(() => {
+    try {
+      const saved = localStorage.getItem('squisharr_node_util_window');
+      if (saved === '1m' || saved === '15m' || saved === '1h' || saved === '1d') return saved;
+    } catch {
+      // ignore
+    }
+    return '1m';
+  });
   const [hiddenHistorySeries, setHiddenHistorySeries] = useState<Record<string, boolean>>({ saved_gb: true });
   const [hiddenNodeSeries, setHiddenNodeSeries] = useState<Record<string, boolean>>({});
   const [stats, setStats] = useState<DashboardStats | null>(null);
@@ -89,7 +98,7 @@ export function Dashboard({
       api.getWorkers().then((w) => {
         setIntelligentQueuing(w.intelligent_queuing !== false);
       }).catch(() => {});
-      api.nodesUtilization().then(setUtil).catch(() => {});
+      api.nodesUtilization(utilWindow).then(setUtil).catch(() => {});
     }
   };
 
@@ -108,7 +117,7 @@ export function Dashboard({
     load();
     const timer = setInterval(load, 2000);
     return () => clearInterval(timer);
-  }, [granularity, mode, refreshKey]);
+  }, [granularity, utilWindow, mode, refreshKey]);
 
   const adjustNodeWorker = async (node: RemoteNode, key: 'gpu' | 'cpu' | 'io', delta: number) => {
     const base = intelligentQueuing ? (node.max_workers ?? node.workers) : node.workers;
@@ -719,7 +728,8 @@ export function Dashboard({
   })();
 
   const nodeUtilCard = mode === 'live' && (
-    <div className={`grid h-full min-h-0 auto-rows-fr gap-3 ${util.nodes.length >= 2 ? 'grid-cols-2' : 'grid-cols-1'}`}>
+    <div className="flex h-full min-h-0 flex-col gap-3">
+      <div className={`grid min-h-0 flex-1 auto-rows-fr gap-3 ${util.nodes.length >= 2 ? 'grid-cols-2' : 'grid-cols-1'}`}>
       {util.nodes.map((n, idx) => {
         const spanFullRow = util.nodes.length >= 3 && util.nodes.length % 2 === 1 && idx === 0;
         return (
@@ -815,6 +825,30 @@ export function Dashboard({
           </div>
         );
       })}
+      </div>
+      <div className="flex justify-center">
+        <div className="inline-flex rounded-lg border border-neutral-800 bg-black p-0.5 text-xs" aria-label="Node metrics window">
+          {(['1m', '15m', '1h', '1d'] as const).map((w) => (
+            <button
+              key={w}
+              type="button"
+              onClick={() => {
+                setUtilWindow(w);
+                try {
+                  localStorage.setItem('squisharr_node_util_window', w);
+                } catch {
+                  // ignore
+                }
+              }}
+              className={`rounded-md px-2.5 py-1 ${
+                utilWindow === w ? 'bg-sky-500/20 text-sky-300' : 'text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              {w}
+            </button>
+          ))}
+        </div>
+      </div>
     </div>
   );
 
